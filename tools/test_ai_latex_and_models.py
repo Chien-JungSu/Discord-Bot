@@ -24,15 +24,18 @@ from cogs.ai import (
     _resolve_provider_and_model,
     split_ai_response_chunks,
 )
+from cogs.ai_tools import ApplicationEmojiManager
 from cogs.database import AI_PROVIDER_MODELS
 from cogs.latex_formatter import format_latex_expression, format_latex_in_text
 from cogs.latex_renderer import extract_and_render_latex_formulas, render_latex_to_image
+import cogs.llm_router as llm_router_mod
 from cogs.llm_router import (
     DEPRECATED_MODEL_MAPPING,
     MultiProviderLLMRouter,
     _gemini_reasoning_effort,
     _infer_provider_from_model,
 )
+from cogs.memory import memory_manager
 from cogs.table_renderer import _split_table_pipes, extract_and_render_markdown_tables, strip_cell_markdown
 
 
@@ -219,6 +222,15 @@ def test_latex_in_text_blocks_currency_and_code_safety():
     # 句中單獨以成對 `$` 包夾之純數字常數（例如 `$24$`）應平滑轉為純數字而不殘留 `$`
     const_text = "且扣掉常數 $24$，右邊的 $24$ 相抵銷後只剩 $0$ 與 $3.14$。"
     assert format_latex_in_text(const_text) == "且扣掉常數 24，右邊的 24 相抵銷後只剩 0 與 3.14。"
+
+    # 被 `$...$` 或 `$$...$$` 包夾的百分比數值應剝除 `$` 並轉為純文字百分比（不誤渲染成 PNG）
+    pct_text = "CPU 負載約 $6.6%$、另一台 $14.3\\%$，獨立 $$6.6%$$ 與變化 $-5.2%$／$+12%$。"
+    pct_out, pct_files = _prepare_ai_output(pct_text)
+    assert pct_files == []
+    assert pct_out == "CPU 負載約 6.6%、另一台 14.3%，獨立 6.6% 與變化 -5.2%／+12%。"
+    labeled_pct_out, labeled_pct_files = _prepare_ai_output("CPU 負載：$6.6%$")
+    assert labeled_pct_files == []
+    assert labeled_pct_out == "CPU 負載：6.6%"
 
 
 def test_table_and_ai_output_pipeline_with_latex():
@@ -661,6 +673,531 @@ def test_ai_multi_container_image_chunking_and_no_ai_currency():
             f.close()
 
 
+def test_ai_same_channel_fifo_cross_channel_parallel_and_error_recovery():
+    """以真實 asyncio.gather 壓力驗證同頻道混合 FIFO、跨頻道並行、例外不死鎖與途中清空記憶防護。"""
+    import discord
+
+    bot_user = SimpleNamespace(id=999, bot=True, name="JihuiBot", display_name="炙彗JI器人")
+
+    def _make_cog():
+        cog = AI.__new__(AI)
+        cog.bot = SimpleNamespace(
+            user=bot_user,
+            get_cog=MagicMock(return_value=None),
+            fetch_application_emojis=AsyncMock(return_value=[]),
+            notify_owner_error=AsyncMock(),
+        )
+        cog._settings_cache = {
+            "10": {
+                "is_enabled": True,
+                "channel_id": None,
+                "model": "auto",
+                "instruction": "你是助理",
+                "temperature": 0.7,
+                "max_tokens": 500,
+            }
+        }
+        return cog
+
+    class _FakeTyping:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    def _make_channel(channel_id: int):
+        return SimpleNamespace(
+            id=channel_id,
+            name=f"ch-{channel_id}",
+            typing=MagicMock(side_effect=lambda: _FakeTyping()),
+            send=AsyncMock(return_value=SimpleNamespace(id=900000 + channel_id)),
+            fetch_message=AsyncMock(return_value=None),
+        )
+
+    def _make_interaction(user_id: int, user_name: str, guild, channel):
+        sent_responses = []
+        sent_followups = []
+        state = {"done": False, "counter": user_id * 1000}
+
+        async def _defer(*, thinking=False, ephemeral=False):
+            state["done"] = True
+            await asyncio.sleep(0)
+
+        async def _send_message(content=None, *, embed=None, view=None, ephemeral=False):
+            state["done"] = True
+            state["counter"] += 1
+            sent_responses.append({"content": content, "embed": embed, "view": view, "ephemeral": ephemeral})
+            return SimpleNamespace(id=state["counter"])
+
+        async def _followup_send(content=None, *, embed=None, view=None, files=None, wait=False, ephemeral=False):
+            state["counter"] += 1
+            sent_followups.append({"content": content, "embed": embed, "view": view, "files": files, "ephemeral": ephemeral})
+            return SimpleNamespace(id=state["counter"])
+
+        user = SimpleNamespace(id=user_id, bot=False, name=user_name, display_name=user_name, mention=f"<@{user_id}>")
+        return SimpleNamespace(
+            user=user,
+            guild=guild,
+            guild_id=guild.id,
+            channel=channel,
+            channel_id=channel.id,
+            response=SimpleNamespace(
+                defer=AsyncMock(side_effect=_defer),
+                send_message=AsyncMock(side_effect=_send_message),
+                is_done=lambda: state["done"],
+            ),
+            followup=SimpleNamespace(send=AsyncMock(side_effect=_followup_send)),
+            _sent_responses=sent_responses,
+            _sent_followups=sent_followups,
+        )
+
+    def _make_message(msg_id: int, user_id: int, user_name: str, guild, channel, text: str):
+        replies = []
+
+        async def _reply(content=None, *, embed=None, view=None, files=None, mention_author=False):
+            replies.append({"content": content, "embed": embed, "view": view, "files": files})
+            return SimpleNamespace(id=msg_id + 10000)
+
+        author = SimpleNamespace(id=user_id, bot=False, name=user_name, display_name=user_name, mention=f"<@{user_id}>")
+        return SimpleNamespace(
+            id=msg_id,
+            author=author,
+            guild=guild,
+            channel=channel,
+            content=f"<@{bot_user.id}> {text}",
+            mentions=[bot_user],
+            attachments=[],
+            reference=None,
+            flags=SimpleNamespace(forwarded=False),
+            message_snapshots=[],
+            reply=AsyncMock(side_effect=_reply),
+            _replies=replies,
+        )
+
+    def _extract_reply_text(payload: dict) -> str:
+        if payload.get("content"):
+            return str(payload["content"])
+        v = payload.get("view")
+        if isinstance(v, discord.ui.LayoutView):
+            return "\n".join(
+                it.content for it in v.walk_children() if isinstance(it, discord.ui.TextDisplay)
+            )
+        emb = payload.get("embed")
+        if emb is not None:
+            return str(emb.description or "")
+        return ""
+
+    async def _run_all():
+        guild = SimpleNamespace(id=10, name="併發壓力測試服")
+
+        # ------------------------------------------------------------------
+        # 1. 同頻道混合 /ai 與 on_message：嚴格 FIFO、不交錯、不覆蓋且超額友善拒收
+        # ------------------------------------------------------------------
+        cog = _make_cog()
+        ch_fifo_id = 50001
+        ch_fifo = _make_channel(ch_fifo_id)
+        memory_manager.clear_channel(ch_fifo_id)
+
+        req1_started = asyncio.Event()
+        release_req1 = asyncio.Event()
+        active_count = 0
+        max_active = 0
+        exec_records = []
+
+        async def _fifo_gen(messages, **kwargs):
+            nonlocal active_count, max_active
+            active_count += 1
+            max_active = max(max_active, active_count)
+            assert active_count == 1, f"同頻道出現併發交錯 active_count={active_count}"
+            uname = kwargs.get("user_name") or ""
+            last_text = messages[-1]["content"]
+            exec_records.append((uname, [m["content"] for m in messages]))
+            try:
+                if uname == "User1":
+                    req1_started.set()
+                    await asyncio.wait_for(release_req1.wait(), timeout=3.0)
+                else:
+                    await asyncio.sleep(0.01)
+                return (
+                    f"專屬於{uname}的答案({last_text})",
+                    None,
+                    {"model": "gemini-3.5-flash-lite", "prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20, "thinking_time": 0.01},
+                )
+            finally:
+                active_count -= 1
+
+        inter1 = _make_interaction(101, "User1", guild, ch_fifo)
+        msg2 = _make_message(202, 102, "User2", guild, ch_fifo, "問題二")
+        inter3 = _make_interaction(103, "User3", guild, ch_fifo)
+        msg4 = _make_message(204, 104, "User4", guild, ch_fifo, "問題四")
+        inter5 = _make_interaction(105, "User5", guild, ch_fifo)
+        inter6_over = _make_interaction(106, "User6", guild, ch_fifo)
+        msg7_over = _make_message(207, 107, "User7", guild, ch_fifo, "超額七")
+
+        with (
+            patch("cogs.ai.is_guild_ai_authorized", return_value=True),
+            patch("cogs.ai.router.generate_chat_completion", side_effect=_fifo_gen),
+        ):
+            t1 = asyncio.create_task(cog.ai_command.callback(cog, inter1, "問題一"))
+            await asyncio.wait_for(req1_started.wait(), timeout=2.0)
+
+            # 依序排入第 2~5 個混合請求，確保各自完成入鎖排隊
+            t2 = asyncio.create_task(cog.on_message(msg2))
+            await asyncio.sleep(0)
+            t3 = asyncio.create_task(cog.ai_command.callback(cog, inter3, "問題三"))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            t4 = asyncio.create_task(cog.on_message(msg4))
+            await asyncio.sleep(0)
+            t5 = asyncio.create_task(cog.ai_command.callback(cog, inter5, "問題五"))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+
+            # 此時排隊席次已滿 (5/5)，第 6、7 個請求應立即被拒收且不干擾前 5 個
+            await asyncio.gather(
+                cog.ai_command.callback(cog, inter6_over, "超額六"),
+                cog.on_message(msg7_over),
+            )
+            release_req1.set()
+            await asyncio.gather(t1, t2, t3, t4, t5)
+
+        assert max_active == 1
+        assert [r[0] for r in exec_records] == ["User1", "User2", "User3", "User4", "User5"]
+        # 驗證每一輪均承接前一輪已提交的歷史記憶
+        assert any("專屬於User1的答案" in c for c in exec_records[1][1])
+        assert any("專屬於User4的答案" in c for c in exec_records[4][1])
+        # 驗證每位使用者各自收到專屬回覆，絕無 target/user 互相覆蓋
+        assert "專屬於User1的答案" in _extract_reply_text(inter1._sent_followups[0])
+        assert "專屬於User2的答案" in _extract_reply_text(msg2._replies[0])
+        assert "專屬於User3的答案" in _extract_reply_text(inter3._sent_followups[0])
+        assert "專屬於User4的答案" in _extract_reply_text(msg4._replies[0])
+        assert "專屬於User5的答案" in _extract_reply_text(inter5._sent_followups[0])
+        # 超額請求立即收到友善提示且 /ai 未公開 defer
+        assert inter6_over.response.defer.call_count == 0
+        assert inter6_over._sent_responses[0]["ephemeral"] is True
+        assert "排隊中的 AI 請求較多" in inter6_over._sent_responses[0]["content"]
+        assert "排隊中的 AI 請求較多" in msg7_over._replies[0]["content"]
+        assert cog._get_channel_pending() == {}
+        assert cog._get_channel_locks() == {}
+        memory_manager.clear_channel(ch_fifo_id)
+
+        # ------------------------------------------------------------------
+        # 2. 不同頻道真正重疊並行（以雙向屏障證明非全域鎖）
+        # ------------------------------------------------------------------
+        ch_a_id, ch_b_id = 51001, 51002
+        ch_a, ch_b = _make_channel(ch_a_id), _make_channel(ch_b_id)
+        memory_manager.clear_channel(ch_a_id)
+        memory_manager.clear_channel(ch_b_id)
+
+        parallel_in_flight = 0
+        peak_parallel = 0
+        both_inside = asyncio.Event()
+
+        async def _parallel_gen(messages, **kwargs):
+            nonlocal parallel_in_flight, peak_parallel
+            parallel_in_flight += 1
+            peak_parallel = max(peak_parallel, parallel_in_flight)
+            if parallel_in_flight >= 2:
+                both_inside.set()
+            try:
+                await asyncio.wait_for(both_inside.wait(), timeout=2.0)
+                uname = kwargs.get("user_name") or ""
+                return (
+                    f"並行回覆-{uname}",
+                    None,
+                    {"model": "gemini-3.5-flash-lite", "prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10, "thinking_time": 0.01},
+                )
+            finally:
+                parallel_in_flight -= 1
+
+        inter_a = _make_interaction(301, "Alpha", guild, ch_a)
+        msg_b = _make_message(302, 302, "Beta", guild, ch_b, "跨頻道問題")
+        with (
+            patch("cogs.ai.is_guild_ai_authorized", return_value=True),
+            patch("cogs.ai.router.generate_chat_completion", side_effect=_parallel_gen),
+        ):
+            await asyncio.gather(
+                cog.ai_command.callback(cog, inter_a, "頻道A提問"),
+                cog.on_message(msg_b),
+            )
+
+        assert peak_parallel == 2, f"不同頻道應真正並行，實際 peak_parallel={peak_parallel}"
+        assert "並行回覆-Alpha" in _extract_reply_text(inter_a._sent_followups[0])
+        assert "並行回覆-Beta" in _extract_reply_text(msg_b._replies[0])
+        assert cog._get_channel_pending() == {} and cog._get_channel_locks() == {}
+        memory_manager.clear_channel(ch_a_id)
+        memory_manager.clear_channel(ch_b_id)
+
+        # ------------------------------------------------------------------
+        # 3. 單一請求拋例外絕不鎖死頻道，後續請求正常完成並自動清理鎖
+        # ------------------------------------------------------------------
+        ch_err_id = 52001
+        ch_err = _make_channel(ch_err_id)
+        memory_manager.clear_channel(ch_err_id)
+        err_entered = asyncio.Event()
+        err_release = asyncio.Event()
+
+        async def _flaky_gen(messages, **kwargs):
+            uname = kwargs.get("user_name") or ""
+            if uname == "BoomUser":
+                err_entered.set()
+                await asyncio.wait_for(err_release.wait(), timeout=2.0)
+                raise RuntimeError("模擬上游異常 api_key=SECRET_DO_NOT_LEAK")
+            return (
+                f"正常回覆-{uname}",
+                None,
+                {"model": "gemini-3.5-flash-lite", "prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10, "thinking_time": 0.01},
+            )
+
+        inter_boom = _make_interaction(401, "BoomUser", guild, ch_err)
+        msg_after = _make_message(402, 402, "AfterMsg", guild, ch_err, "緊接著提問")
+        inter_after = _make_interaction(403, "AfterSlash", guild, ch_err)
+
+        with (
+            patch("cogs.ai.is_guild_ai_authorized", return_value=True),
+            patch("cogs.ai.router.generate_chat_completion", side_effect=_flaky_gen),
+        ):
+            tb = asyncio.create_task(cog.ai_command.callback(cog, inter_boom, "會炸掉的提問"))
+            await asyncio.wait_for(err_entered.wait(), timeout=2.0)
+            tm = asyncio.create_task(cog.on_message(msg_after))
+            await asyncio.sleep(0)
+            ts = asyncio.create_task(cog.ai_command.callback(cog, inter_after, "再來一次"))
+            await asyncio.sleep(0)
+            err_release.set()
+            await asyncio.gather(tb, tm, ts)
+
+        assert "未預期錯誤" in inter_boom._sent_followups[0]["content"]
+        assert cog.bot.notify_owner_error.await_count == 1
+        assert "正常回覆-AfterMsg" in _extract_reply_text(msg_after._replies[0])
+        assert "正常回覆-AfterSlash" in _extract_reply_text(inter_after._sent_followups[0])
+        assert cog._get_channel_pending() == {} and cog._get_channel_locks() == {}
+        memory_manager.clear_channel(ch_err_id)
+
+        # ------------------------------------------------------------------
+        # 4. 執行途中呼叫 /ai_reset：舊請求不回寫污染、排隊中的下一請求以全新空上下文執行
+        # ------------------------------------------------------------------
+        ch_rst_id = 53001
+        ch_rst = _make_channel(ch_rst_id)
+        memory_manager.clear_channel(ch_rst_id)
+        memory_manager.add_user_message(ch_rst_id, "OldUser", "舊歷史")
+        memory_manager.add_assistant_message(ch_rst_id, "舊回答")
+
+        rst_entered = asyncio.Event()
+        rst_done = asyncio.Event()
+        seen_rst_contexts = {}
+
+        async def _reset_race_gen(messages, **kwargs):
+            uname = kwargs.get("user_name") or ""
+            seen_rst_contexts[uname] = [m["content"] for m in messages]
+            if uname == "BeforeReset":
+                rst_entered.set()
+                await asyncio.wait_for(rst_done.wait(), timeout=2.0)
+                return (
+                    "重置前的舊答案",
+                    None,
+                    {"model": "gemini-3.5-flash-lite", "prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10, "thinking_time": 0.01},
+                )
+            return (
+                "重置後的新答案",
+                None,
+                {"model": "gemini-3.5-flash-lite", "prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10, "thinking_time": 0.01},
+            )
+
+        inter_before = _make_interaction(501, "BeforeReset", guild, ch_rst)
+        inter_reset = _make_interaction(502, "Resetter", guild, ch_rst)
+        inter_after_rst = _make_interaction(503, "AfterReset", guild, ch_rst)
+
+        with (
+            patch("cogs.ai.is_guild_ai_authorized", return_value=True),
+            patch("cogs.ai.router.generate_chat_completion", side_effect=_reset_race_gen),
+        ):
+            t_before = asyncio.create_task(cog.ai_command.callback(cog, inter_before, "重置前提問"))
+            await asyncio.wait_for(rst_entered.wait(), timeout=2.0)
+            t_after = asyncio.create_task(cog.ai_command.callback(cog, inter_after_rst, "重置後提問"))
+            await asyncio.sleep(0)
+            # 在 t_before 執行途中透過 /ai_reset 清空頻道記憶
+            await cog.ai_reset_command.callback(cog, inter_reset)
+            rst_done.set()
+            await asyncio.gather(t_before, t_after)
+
+        # t_after 應完全看不到舊歷史或 t_before 的舊答案
+        assert seen_rst_contexts["AfterReset"] == ["[AfterReset]: 重置後提問"]
+        final_hist = memory_manager.get_context_messages(ch_rst_id)
+        assert final_hist == [
+            {"role": "user", "content": "[AfterReset]: 重置後提問"},
+            {"role": "assistant", "content": "重置後的新答案"},
+        ]
+        assert cog._get_channel_pending() == {} and cog._get_channel_locks() == {}
+        memory_manager.clear_channel(ch_rst_id)
+
+    asyncio.run(_run_all())
+
+
+def test_router_http_session_emoji_concurrency_and_hedged_cancel():
+    """以真實 asyncio.gather 驗證 10 協程併發 _get_http_session、8 協程併發 Emoji 快取與 _run_hedged_turn 取消零孤兒。"""
+
+    # 1. 10 協程併發 _get_http_session() 僅建立一次 + close() + 跨 event loop 安全重建
+    r = MultiProviderLLMRouter()
+    created_sessions = []
+
+    def _make_fake_session(**kwargs):
+        sess = SimpleNamespace(closed=False)
+
+        async def _close():
+            await asyncio.sleep(0)
+            sess.closed = True
+
+        sess.close = AsyncMock(side_effect=_close)
+        created_sessions.append(sess)
+        return sess
+
+    async def _loop1_sessions():
+        with patch.object(llm_router_mod.aiohttp, "ClientSession", side_effect=_make_fake_session):
+            sessions = await asyncio.gather(*[r._get_http_session() for _ in range(10)])
+            assert len(created_sessions) == 1
+            assert all(s is created_sessions[0] for s in sessions)
+            await r.close()
+            assert created_sessions[0].closed is True
+            assert r._session is None
+            # 再次建立（未關閉）以測試跨 event loop 重建不誤用舊 loop session
+            s_left = await r._get_http_session()
+            assert len(created_sessions) == 2 and s_left is created_sessions[1]
+
+    async def _loop2_sessions():
+        with patch.object(llm_router_mod.aiohttp, "ClientSession", side_effect=_make_fake_session):
+            sessions = await asyncio.gather(*[r._get_http_session() for _ in range(10)])
+            assert len(created_sessions) == 3
+            assert all(s is created_sessions[2] for s in sessions)
+            await r.close()
+            assert created_sessions[2].closed is True
+
+    asyncio.run(_loop1_sessions())
+    asyncio.run(_loop2_sessions())
+
+    # 2. 8 協程併發 ApplicationEmojiManager.get_emojis() 防驚群 + 途中 invalidate() 版本保護
+    async def _test_emoji_concurrency():
+        mgr = ApplicationEmojiManager(ttl_seconds=300.0)
+        fetch_calls = 0
+
+        async def _slow_fetch():
+            nonlocal fetch_calls
+            fetch_calls += 1
+            await asyncio.sleep(0.02)
+            return [
+                SimpleNamespace(id=111, name="ok_cat", animated=False),
+                SimpleNamespace(id=222, name="spin_dog", animated=True),
+            ]
+
+        fake_bot = SimpleNamespace(fetch_application_emojis=_slow_fetch)
+        results = await asyncio.gather(*[mgr.get_emojis(fake_bot) for _ in range(8)])
+        assert fetch_calls == 1, f"8 協程併發應僅拉取 1 次，實際 {fetch_calls}"
+        assert all(len(res) == 2 and res[0]["name"] == "ok_cat" for res in results)
+        # 驗證各協程取得的是獨立副本
+        results[0][0]["name"] = "tampered"
+        assert results[1][0]["name"] == "ok_cat"
+
+        # 併發競態：拉取進行中遭遇 invalidate()，不得將舊資料寫入快取
+        mgr2 = ApplicationEmojiManager(ttl_seconds=300.0)
+        in_fetch = asyncio.Event()
+        resume_fetch = asyncio.Event()
+        calls2 = 0
+
+        async def _racy_fetch():
+            nonlocal calls2
+            calls2 += 1
+            if calls2 == 1:
+                in_fetch.set()
+                await asyncio.wait_for(resume_fetch.wait(), timeout=2.0)
+                return [SimpleNamespace(id=1, name="stale_one", animated=False)]
+            await asyncio.sleep(0.01)
+            return [
+                SimpleNamespace(id=1, name="stale_one", animated=False),
+                SimpleNamespace(id=2, name="fresh_two", animated=False),
+            ]
+
+        racy_bot = SimpleNamespace(fetch_application_emojis=_racy_fetch)
+        t_first = asyncio.create_task(mgr2.get_emojis(racy_bot))
+        await asyncio.wait_for(in_fetch.wait(), timeout=2.0)
+        mgr2.invalidate()
+        resume_fetch.set()
+        res_stale = await t_first
+        assert len(res_stale) == 1 and mgr2._loaded is False
+        res_fresh_batch = await asyncio.gather(*[mgr2.get_emojis(racy_bot) for _ in range(8)])
+        assert calls2 == 2
+        assert all(len(batch) == 2 and batch[1]["name"] == "fresh_two" for batch in res_fresh_batch)
+
+    asyncio.run(_test_emoji_concurrency())
+
+    # 3. _run_hedged_turn 外部取消時正確回收 primary 與 fallback 雙背景任務，不遺留孤兒任務
+    async def _test_hedged_cancel():
+        hr = MultiProviderLLMRouter()
+        p1 = hr.providers["gemini"]
+        p2 = hr.providers["nvidia"]
+        p1.clear_cooldown()
+        p2.clear_cooldown()
+
+        started = []
+        cancelled = []
+        running = 0
+        both_started = asyncio.Event()
+
+        async def _hanging_target(prov, model, *args, **kwargs):
+            nonlocal running
+            running += 1
+            started.append(prov.id)
+            if len(started) >= 2:
+                both_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.append(prov.id)
+                raise
+            finally:
+                running -= 1
+
+        real_wait = asyncio.wait
+
+        async def _fast_wait(fs, *, timeout=None, **kw):
+            # 加速 15s 對沖預熱視窗，讓 primary 與 fallback 快速同時啟動
+            scaled = 0.03 if timeout == 15.0 else timeout
+            return await real_wait(fs, timeout=scaled, **kw)
+
+        baseline_task = asyncio.current_task()
+        with (
+            patch.object(hr, "_execute_single_target", side_effect=_hanging_target),
+            patch.object(llm_router_mod.asyncio, "wait", side_effect=_fast_wait),
+        ):
+            hedged_task = asyncio.create_task(
+                hr._run_hedged_turn(
+                    [(p1, "gemini-3.5-flash-lite"), (p2, "deepseek-ai/deepseek-v4.1-flash")],
+                    [{"role": "user", "content": "test cancel"}],
+                    temperature=0.7,
+                    max_tokens=100,
+                    is_vision=False,
+                    start_time=0.0,
+                )
+            )
+            await asyncio.wait_for(both_started.wait(), timeout=2.0)
+            hedged_task.cancel()
+            got_cancelled = False
+            try:
+                await hedged_task
+            except asyncio.CancelledError:
+                got_cancelled = True
+
+        await asyncio.sleep(0)
+        leftover_tasks = [t for t in asyncio.all_tasks() if t is not baseline_task and not t.done()]
+        assert got_cancelled is True
+        assert set(started) == {"gemini", "nvidia"}
+        assert set(cancelled) == {"gemini", "nvidia"}
+        assert running == 0
+        assert leftover_tasks == [], f"取消後遺留孤兒背景任務: {leftover_tasks}"
+        assert not p1.is_cooling_down() and not p2.is_cooling_down()
+
+    asyncio.run(_test_hedged_cancel())
+
+
 if __name__ == "__main__":
     test_gemini_models_split_and_defaults()
     test_ai_command_provider_and_model_resolution()
@@ -671,4 +1208,6 @@ if __name__ == "__main__":
     test_latex_renderer_png_and_extraction()
     test_forwarded_ai_message_does_not_trigger_canned_greeting()
     test_ai_multi_container_image_chunking_and_no_ai_currency()
+    test_ai_same_channel_fifo_cross_channel_parallel_and_error_recovery()
+    test_router_http_session_emoji_concurrency_and_hedged_cancel()
     print("✅ 所有 AI 模型與 LaTeX 格式化／圖片渲染測試皆通過！")

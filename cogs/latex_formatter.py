@@ -1254,6 +1254,10 @@ def _escape_discord_math_markdown(text: str) -> str:
     return "".join(out)
 
 
+_PLAIN_PERCENT_RE = re.compile(r"^[+\-]?\d+(?:\.\d+)?\s*(?:\\?%)$")
+_PLAIN_NUMERIC_OR_PERCENT_RE = re.compile(r"^[+\-]?\d+(?:\.\d+)?(?:\s*\\?%)?$")
+
+
 def _looks_like_inline_latex(content: str, after_char: str) -> bool:
     """嚴格區分 `$...$` 行內數學公式與常見金額寫法（例如 `$100`、`Costs $10 to $20`）。"""
     if not content or "\n" in content or "\r" in content:
@@ -1262,11 +1266,14 @@ def _looks_like_inline_latex(content: str, after_char: str) -> bool:
         return False
     if after_char.isdigit():
         return False
-    # 含千分位逗號或金額/百分比單位後綴（如 "$1,000$"、"$10k$"、"$50%"）視為非公式；
+    # 單純百分比數值被 `$...$` 包夾（如 `$6.6%$`、`$14.3\%$`、`$-5.2%$`）應剝除 `$` 並轉為純文字百分比
+    if _PLAIN_PERCENT_RE.fullmatch(content):
+        return True
+    # 含千分位逗號或金額單位後綴（如 "$1,000$"、"$10k$"）視為非公式；
     # 單純被一對緊貼的 `$` 包夾的純數字常數（如 `$24$`、`$0$`、`$3.14$`）應正常格式化移除 `$`。
-    if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:\s*[kKmMbB%])?", content):
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:\s*[kKmMbB])?", content):
         return False
-    if re.fullmatch(r"\d[\d,]*(?:\.\d+)?\s*[kKmMbB%]", content):
+    if re.fullmatch(r"\d[\d,]*(?:\.\d+)?\s*[kKmMbB]", content):
         return False
 
     has_strong_tex = bool(
@@ -1280,7 +1287,7 @@ def _looks_like_inline_latex(content: str, after_char: str) -> bool:
 
     if len(content) > 48:
         return False
-    if not re.fullmatch(r"[A-Za-z0-9α-ωΑ-ΩπθφλμσΔΣΩ∞∂∇()\[\]|.,+\-*/=<>!'′\s]+", content):
+    if not re.fullmatch(r"[A-Za-z0-9α-ωΑ-ΩπθφλμσΔΣΩ∞∂∇()\[\]|.,+\-*/=<>!'′%\s]+", content):
         return False
 
     # 拒絕含非數學英文普通單字（如 "$10 to $20"、"$5 per item$"）
@@ -1405,20 +1412,23 @@ def _format_prose_segment(
     n = len(segment)
 
     while i < n:
-        # 1. $$ ... $$ 顯示公式
+        # 1. $$ ... $$ 顯示公式（若為單純百分比數值如 $$6.6%$$，直接轉為行內純文字）
         if segment.startswith("$$", i) and (i == 0 or segment[i - 1] != "\\"):
             end = _find_unescaped(segment, "$$", i + 2)
             if end != -1:
                 expr = segment[i + 2 : end]
-                isolated = _is_isolated_on_line(segment, i, end + 2)
-                out.append(
-                    _render_display_math(
-                        expr,
-                        isolated_on_line=isolated,
-                        escape_markdown=escape_markdown,
-                        allow_multiline_block=allow_multiline_block,
+                if _PLAIN_PERCENT_RE.fullmatch(expr.strip()):
+                    out.append(format_latex_expression(expr.strip(), multiline=False))
+                else:
+                    isolated = _is_isolated_on_line(segment, i, end + 2)
+                    out.append(
+                        _render_display_math(
+                            expr,
+                            isolated_on_line=isolated,
+                            escape_markdown=escape_markdown,
+                            allow_multiline_block=allow_multiline_block,
+                        )
                     )
-                )
                 i = end + 2
                 continue
 

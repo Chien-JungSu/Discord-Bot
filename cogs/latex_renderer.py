@@ -7,12 +7,12 @@ r"""將 AI 產出之 LaTeX 數學與化學公式渲染為高解析度 Discord �
 
 from __future__ import annotations
 
+from collections.abc import Set as AbstractSet
 import functools
 import io
 import math
 import os
 import re
-import struct
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -27,6 +27,7 @@ except ImportError as exc:
 from cogs.latex_formatter import (
     _BLACKBOARD_BOLD,
     _FUNCTION_COMMANDS,
+    _PLAIN_NUMERIC_OR_PERCENT_RE,
     _SPACE_COMMANDS,
     _SUPPORTED_ENVIRONMENTS,
     _SYMBOL_COMMANDS,
@@ -42,7 +43,14 @@ from cogs.latex_formatter import (
     _split_top_level_over,
     format_latex_expression,
 )
-from cogs.table_renderer import BUNDLED_FONT, PROJECT_FONTS_DIR, UNIFONT_PATH
+from cogs.table_renderer import (
+    BUNDLED_FONT,
+    PROJECT_FONTS_DIR,
+    UNIFONT_PATH,
+    _ASCII_CMAP,
+    _CodepointRangeSet,
+    load_font_cmap_with_index,
+)
 
 # 專案內建 STIX Two 數學字型（SIL Open Font License 1.1），跨平台一致呈現 TeX 出版級質感
 STIX_TEXT_REGULAR = os.path.join(PROJECT_FONTS_DIR, "STIX2Text-Regular.otf")
@@ -124,59 +132,15 @@ _DELIM_ALIASES: Dict[str, str] = {
 }
 
 
+@functools.lru_cache(maxsize=16)
+def _load_font_cmap_with_index(font_path: str, index: int = 0) -> _CodepointRangeSet:
+    """解析 TTF/OTF/TTC 指定子字型索引的壓縮 cmap 碼位區間集合，與 table_renderer 共用快取實例。"""
+    return load_font_cmap_with_index(font_path, index)
+
+
 @functools.lru_cache(maxsize=24)
-def _load_font_cmap_with_index(font_path: str, index: int = 0) -> Set[int]:
-    """解析 TTF/OTF/TTC 指定子字型索引的 cmap 碼位集合，支援 TTC 內多字體。"""
-    if not font_path or not os.path.exists(font_path):
-        return set()
-    try:
-        with open(font_path, "rb") as f:
-            data = f.read()
-        if data[:4] == b"ttcf":
-            num_fonts = struct.unpack(">I", data[8:12])[0]
-            safe_idx = min(index, max(0, num_fonts - 1))
-            offset = struct.unpack(">I", data[12 + safe_idx * 4 : 16 + safe_idx * 4])[0]
-        else:
-            offset = 0
-        num_tables = struct.unpack(">H", data[offset + 4 : offset + 6])[0]
-        cmap_offset = None
-        for i in range(num_tables):
-            entry = offset + 12 + i * 16
-            if data[entry : entry + 4] == b"cmap":
-                cmap_offset = struct.unpack(">I", data[entry + 8 : entry + 12])[0]
-                break
-        if not cmap_offset:
-            return set()
-        num_subtables = struct.unpack(">H", data[cmap_offset + 2 : cmap_offset + 4])[0]
-        supported: Set[int] = set()
-        for i in range(num_subtables):
-            sub = cmap_offset + 4 + i * 8
-            _plat, _enc, sub_off = struct.unpack(">HHI", data[sub : sub + 8])
-            st = cmap_offset + sub_off
-            fmt = struct.unpack(">H", data[st : st + 2])[0]
-            if fmt == 4:
-                seg_count = struct.unpack(">H", data[st + 6 : st + 8])[0] // 2
-                end_codes = struct.unpack(f">{seg_count}H", data[st + 14 : st + 14 + seg_count * 2])
-                start_codes = struct.unpack(
-                    f">{seg_count}H",
-                    data[st + 16 + seg_count * 2 : st + 16 + seg_count * 4],
-                )
-                for s_c, e_c in zip(start_codes, end_codes):
-                    if s_c <= e_c < 0xFFFF:
-                        supported.update(range(s_c, e_c + 1))
-            elif fmt == 12:
-                num_groups = struct.unpack(">I", data[st + 12 : st + 16])[0]
-                for g in range(num_groups):
-                    s_c, e_c, _ = struct.unpack(">III", data[st + 16 + g * 12 : st + 28 + g * 12])
-                    supported.update(range(s_c, e_c + 1))
-        return supported
-    except Exception:
-        return set()
-
-
-@functools.lru_cache(maxsize=64)
 def _load_truetype_cached(path: str, size: int, index: int = 0) -> Optional[ImageFont.FreeTypeFont]:
-    """快取載入 FreeTypeFont 實例避免重複磁碟 I/O。"""
+    """快取載入 FreeTypeFont 實例避免重複磁碟 I/O，限制快取上限防止高字級字型長期累積。"""
     if not path or not os.path.exists(path):
         return None
     try:
@@ -188,7 +152,7 @@ def _load_truetype_cached(path: str, size: int, index: int = 0) -> Optional[Imag
 class _MathFontRunSet:
     """依樣式挑選主要字型並提供缺字自動回退（含數學符號與繁體中文）。"""
 
-    def __init__(self, entries: List[Tuple[Any, Set[int]]]):
+    def __init__(self, entries: List[Tuple[Any, AbstractSet[int]]]):
         self.entries = entries
 
     def split_runs(self, text: str) -> List[Tuple[str, Any]]:
@@ -273,11 +237,11 @@ def _build_font_candidates(style: str) -> List[Tuple[str, int]]:
     return primary
 
 
-@functools.lru_cache(maxsize=128)
+@functools.lru_cache(maxsize=16)
 def _get_math_font_set(size: int, style: str = "math") -> _MathFontRunSet:
     """建置支援數學符號、斜體變數、粗體與 CJK 中文回退之字型集合。"""
     safe_size = max(14, int(round(size)))
-    entries: List[Tuple[Any, Set[int]]] = []
+    entries: List[Tuple[Any, AbstractSet[int]]] = []
     seen: Set[Tuple[str, int]] = set()
     for path, idx in _build_font_candidates(style):
         key = (path, idx)
@@ -294,7 +258,7 @@ def _get_math_font_set(size: int, style: str = "math") -> _MathFontRunSet:
             break
 
     if not entries:
-        entries.append((ImageFont.load_default(), set(range(128))))
+        entries.append((ImageFont.load_default(), _ASCII_CMAP))
     return _MathFontRunSet(entries)
 
 
@@ -1605,28 +1569,52 @@ def render_latex_to_image(expr: str) -> io.BytesIO:
     x1, y1 = margin + card_w, margin + card_h
     radius = 8 * ssaa_scale
 
-    img = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+    img: Optional[Image.Image] = None
+    premul_img: Optional[Image.Image] = None
+    resized_img: Optional[Image.Image] = None
+    final_img: Optional[Image.Image] = None
+    try:
+        img = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
 
-    # 以 RGBA 混色模式繪製，抗鋸齒文字會與底層卡片正確疊合
-    draw = ImageDraw.Draw(img, "RGBA")
+        # 以 RGBA 混色模式繪製，抗鋸齒文字會與底層卡片正確疊合
+        draw = ImageDraw.Draw(img, "RGBA")
 
-    # 純黑圓角卡片（不加漸層、描邊或光效）
-    draw.rounded_rectangle([x0, y0, x1, y1], radius=radius, fill=(0, 0, 0, 255))
+        # 純黑圓角卡片（不加漸層、描邊或光效）
+        draw.rounded_rectangle([x0, y0, x1, y1], radius=radius, fill=(0, 0, 0, 255))
 
-    # 公式本體置中繪製（柔白主色，避免純白刺眼）
-    draw_x = x0 + (card_w - box.width) / 2.0
-    baseline_y = y0 + (card_h - box.height) / 2.0 + box.ascent
-    box.draw_fn(draw, draw_x, baseline_y, (236, 241, 250))
+        # 公式本體置中繪製（柔白主色，避免純白刺眼）
+        draw_x = x0 + (card_w - box.width) / 2.0
+        baseline_y = y0 + (card_h - box.height) / 2.0 + box.ascent
+        box.draw_fn(draw, draw_x, baseline_y, (236, 241, 250))
+        del draw
 
-    # 降採樣至 1x 高清銳利輸出（預乘 Alpha 避免透明邊緣產生暗色鋸齒）
-    out_w = max(1, canvas_w // ssaa_scale)
-    out_h = max(1, canvas_h // ssaa_scale)
-    final_img = img.convert("RGBa").resize((out_w, out_h), Image.Resampling.LANCZOS).convert("RGBA")
+        # 降採樣至 1x 高清銳利輸出（預乘 Alpha 避免透明邊緣產生暗色鋸齒）；
+        # 逐階段釋放 4x 中間畫布並在 finally 確保全部顯式關閉，降低尖峰與常駐記憶體。
+        out_w = max(1, canvas_w // ssaa_scale)
+        out_h = max(1, canvas_h // ssaa_scale)
+        premul_img = img.convert("RGBa")
+        img.close()
+        img = None
 
-    buf = io.BytesIO()
-    final_img.save(buf, format="PNG", optimize=True)
-    buf.seek(0)
-    return buf
+        resized_img = premul_img.resize((out_w, out_h), Image.Resampling.LANCZOS)
+        premul_img.close()
+        premul_img = None
+
+        final_img = resized_img.convert("RGBA")
+        resized_img.close()
+        resized_img = None
+
+        buf = io.BytesIO()
+        final_img.save(buf, format="PNG", optimize=True)
+        buf.seek(0)
+        return buf
+    finally:
+        for im in (final_img, resized_img, premul_img, img):
+            if im is not None:
+                try:
+                    im.close()
+                except Exception:
+                    pass
 
 
 # ==============================================================================
@@ -1668,6 +1656,7 @@ def _extract_prose_formulas(
         cleaned = raw_expr.strip()
         if not cleaned:
             return None
+        buf: Optional[io.BytesIO] = None
         try:
             buf = render_latex_to_image(cleaned)
             counter[0] += 1
@@ -1675,6 +1664,8 @@ def _extract_prose_formulas(
             files.append(discord.File(fp=buf, filename=fname))
             return fname
         except Exception as render_err:
+            if buf is not None:
+                buf.close()
             print(f"⚠️ LaTeX 轉圖片例外，改用文字格式化: {render_err}")
             return None
 
@@ -1686,16 +1677,17 @@ def _extract_prose_formulas(
             i += 1
             continue
 
-        # 1. $$ ... $$ 顯示公式
+        # 1. $$ ... $$ 顯示公式（單純數字或百分比不渲染成 PNG，交由行內純文字處理）
         if segment.startswith("$$", i) and (i == 0 or segment[i - 1] != "\\"):
             end = _find_unescaped(segment, "$$", i + 2)
             if end != -1:
                 expr = segment[i + 2 : end]
-                fname = _try_render_formula(expr)
-                if fname:
-                    out.append(f"\n[[MATH_IMAGE:{fname}]]\n")
-                    i = end + 2
-                    continue
+                if not _PLAIN_NUMERIC_OR_PERCENT_RE.fullmatch(expr.strip()):
+                    fname = _try_render_formula(expr)
+                    if fname:
+                        out.append(f"\n[[MATH_IMAGE:{fname}]]\n")
+                        i = end + 2
+                        continue
 
         # 2. \[ ... \] 顯示公式
         if segment.startswith("\\[", i) and (i == 0 or segment[i - 1] != "\\"):
@@ -1747,8 +1739,9 @@ def _extract_prose_formulas(
                 isolated = not before_on_line and not after_on_line
                 labeled_end = bool(before_on_line) and before_on_line.endswith((":", "：")) and len(after_on_line.rstrip(".。,，；;")) == 0
                 structural = _has_structural_math(inner)
+                is_plain_num_or_pct = bool(_PLAIN_NUMERIC_OR_PERCENT_RE.fullmatch(inner.strip()))
 
-                if isolated or labeled_end or structural:
+                if not is_plain_num_or_pct and (isolated or labeled_end or structural):
                     fname = _try_render_formula(inner)
                     if fname:
                         if isolated:

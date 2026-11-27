@@ -14,6 +14,18 @@ from discord import app_commands, ui
 from discord.ext import commands
 from dotenv import load_dotenv
 
+from cogs.ai_tools import (
+    AIToolConfirmView,
+    AIToolContext,
+    ApplicationEmojiManager,
+    build_caller_context_prompt,
+    build_confirm_embed,
+    execute_ai_tool,
+    get_ai_tool_schemas,
+    is_lightweight_tool_request,
+    is_terminal_tool_round,
+    normalize_application_emojis_in_text,
+)
 from cogs.database import (
     AI_PROVIDER_MODELS,
     DEFAULT_AI_INSTRUCTION,
@@ -28,10 +40,55 @@ from cogs.database import (
     save_guild_ai_settings,
 )
 from cogs.latex_formatter import format_latex_in_text
-from cogs.latex_renderer import extract_and_render_latex_formulas
 from cogs.llm_router import router, strip_thinking_tags, strip_roleplay_prefix
 from cogs.memory import memory_manager
-from cogs.table_renderer import extract_and_render_markdown_tables
+from cogs.sanitize import redact_secrets
+
+# 觸發延遲載入 LaTeX 圖片渲染器所需之數學標記（避免一般對話載入 Pillow 與字型模組）
+_LATEX_RENDER_MARKERS: Tuple[str, ...] = ("$", "\\(", "\\[", "\\begin{")
+
+
+def __getattr__(name: str) -> Any:
+    """按需延遲匯出表格與 LaTeX 渲染函式，維持外部匯入相容並省下啟動期常駐記憶體。"""
+    if name == "extract_and_render_markdown_tables":
+        from cogs.table_renderer import extract_and_render_markdown_tables
+
+        return extract_and_render_markdown_tables
+    if name == "extract_and_render_latex_formulas":
+        from cogs.latex_renderer import extract_and_render_latex_formulas
+
+        return extract_and_render_latex_formulas
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _close_discord_files(files: Optional[List[discord.File]]) -> None:
+    """安全關閉 discord.File 及其底層 BytesIO 緩衝區，確保圖片與語音附件送出後立即釋放記憶體。"""
+    if not files:
+        return
+    for item in files:
+        try:
+            item.close()
+        except Exception:
+            pass
+        fp = getattr(item, "fp", None)
+        if fp is not None:
+            try:
+                if not getattr(fp, "closed", False):
+                    fp.close()
+            except Exception:
+                pass
+
+
+def _try_trim_process_memory() -> None:
+    """於釋放大塊圖片暫存後，安全嘗試歸還空閒堆積記憶體至作業系統（模組不存在時自動略過）。"""
+    try:
+        from utils.memory import trim_process_memory
+    except ImportError:
+        return
+    try:
+        trim_process_memory()
+    except Exception:
+        pass
 
 
 def _build_ai_model_choices() -> List[app_commands.Choice[str]]:
@@ -78,15 +135,38 @@ def _resolve_provider_and_model(
     return None, configured
 
 
-def _prepare_ai_output(raw_text: str) -> Tuple[str, List[discord.File]]:
-    """清理推理標籤與角色前綴、轉繪表格與 2D 數學公式為圖片，並格式化行內 LaTeX。"""
+def _prepare_ai_output(
+    raw_text: str,
+    *,
+    app_emojis: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[str, List[discord.File]]:
+    """清理推理標籤與角色前綴、按需延遲轉繪表格與 2D 數學公式為圖片、格式化行內 LaTeX，並正規化應用程式表情符號。"""
     raw_clean = strip_roleplay_prefix(strip_thinking_tags(raw_text or ""))
-    clean_response, table_files = extract_and_render_markdown_tables(raw_clean)
-    clean_response, math_files = extract_and_render_latex_formulas(
-        clean_response,
-        max_images=max(0, 40 - len(table_files)),
-    )
+    clean_response = raw_clean
+    table_files: List[discord.File] = []
+    math_files: List[discord.File] = []
+
+    # 僅在文字確實包含 '|' 時才延遲載入表格渲染器，避免一般對話預載 Pillow 與字型
+    if "|" in clean_response:
+        render_tables = globals().get("extract_and_render_markdown_tables")
+        if render_tables is None:
+            from cogs.table_renderer import extract_and_render_markdown_tables as render_tables
+        clean_response, table_files = render_tables(clean_response)
+
+    # 僅在文字確實包含數學標記時才延遲載入 LaTeX 圖片渲染器
+    max_math_images = max(0, 40 - len(table_files))
+    if max_math_images > 0 and any(marker in clean_response for marker in _LATEX_RENDER_MARKERS):
+        render_latex = globals().get("extract_and_render_latex_formulas")
+        if render_latex is None:
+            from cogs.latex_renderer import extract_and_render_latex_formulas as render_latex
+        clean_response, math_files = render_latex(
+            clean_response,
+            max_images=max_math_images,
+        )
+
     clean_response = format_latex_in_text(clean_response, escape_markdown=True)
+    if app_emojis:
+        clean_response = normalize_application_emojis_in_text(clean_response, app_emojis)
     return clean_response, (table_files + math_files)
 
 
@@ -633,17 +713,139 @@ class AI(commands.Cog):
     支援文字/視覺圖片雙模態、自動限速 429 容錯容災輪詢與每頻道 15 則滑動視窗記憶。
     """
 
+    MAX_PENDING_PER_CHANNEL: int = 5
+
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._settings_cache: Dict[str, Dict[str, Any]] = {}
         # 追蹤本模組發送過的 AI 回覆訊息 ID，用於精準判定用戶回覆的是否為 AI 訊息
         self._ai_message_ids: collections.deque[int] = collections.deque(maxlen=2000)
+        # 按頻道隔離之 FIFO 序列鎖與排隊中（含執行中）請求計數，杜絕同頻道並發覆蓋與交錯
+        self._channel_locks: Dict[int, asyncio.Lock] = {}
+        self._channel_pending: Dict[int, int] = {}
+        self.emoji_manager = ApplicationEmojiManager()
         self.reload_settings()
+
+    def _get_ai_message_ids(self) -> collections.deque[int]:
+        """取得或延遲初始化 AI 訊息 ID 追蹤佇列（相容 AI.__new__ 測試實例）。"""
+        ids = getattr(self, "_ai_message_ids", None)
+        if ids is None:
+            ids = collections.deque(maxlen=2000)
+            self._ai_message_ids = ids
+        return ids
+
+    def _get_channel_locks(self) -> Dict[int, asyncio.Lock]:
+        """取得或延遲初始化頻道序列鎖字典（相容 AI.__new__ 測試實例）。"""
+        locks = getattr(self, "_channel_locks", None)
+        if locks is None:
+            locks = {}
+            self._channel_locks = locks
+        return locks
+
+    def _get_channel_pending(self) -> Dict[int, int]:
+        """取得或延遲初始化頻道排隊計數字典（相容 AI.__new__ 測試實例）。"""
+        pending = getattr(self, "_channel_pending", None)
+        if pending is None:
+            pending = {}
+            self._channel_pending = pending
+        return pending
+
+    def _get_channel_lock(self, channel_id: int) -> asyncio.Lock:
+        """取得或延遲建立指定頻道的 FIFO 序列鎖（相容 AI.__new__ 測試實例）。"""
+        locks = self._get_channel_locks()
+        lock = locks.get(channel_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[channel_id] = lock
+        return lock
+
+    def _try_reserve_channel_slot(self, channel_id: int) -> Optional[asyncio.Lock]:
+        """嘗試為指定頻道保留排隊席次；若達排隊上限回傳 None，否則遞增計數並回傳頻道鎖。"""
+        pending_map = self._get_channel_pending()
+        max_pending = max(1, int(getattr(self, "MAX_PENDING_PER_CHANNEL", 5)))
+        current_pending = pending_map.get(channel_id, 0)
+        if current_pending >= max_pending:
+            return None
+        pending_map[channel_id] = current_pending + 1
+        return self._get_channel_lock(channel_id)
+
+    def _release_channel_slot(self, channel_id: int, channel_lock: asyncio.Lock) -> None:
+        """釋放指定頻道的排隊席次，並在頻道完全閒置時清理字典以避免記憶體洩漏。"""
+        pending_map = self._get_channel_pending()
+        remaining = pending_map.get(channel_id, 1) - 1
+        if remaining <= 0:
+            pending_map.pop(channel_id, None)
+            locks = self._get_channel_locks()
+            if locks.get(channel_id) is channel_lock and not channel_lock.locked():
+                locks.pop(channel_id, None)
+        else:
+            pending_map[channel_id] = remaining
+
+    def _get_emoji_manager(self) -> ApplicationEmojiManager:
+        """取得或延遲初始化應用程式表情符號快取管理器（相容 AI.__new__ 測試實例）。"""
+        mgr = getattr(self, "emoji_manager", None)
+        if mgr is None:
+            mgr = ApplicationEmojiManager()
+            self.emoji_manager = mgr
+        return mgr
+
+    def invalidate_application_emoji_cache(self) -> None:
+        """清除機器人應用程式表情符號快取（供 /bot_steal 新增表情或重載設定後即時刷新）。"""
+        mgr = getattr(self, "emoji_manager", None)
+        if mgr is not None:
+            mgr.invalidate()
 
     def _record_ai_message(self, message_id: Optional[int]) -> None:
         """記錄由 AI 模組產生的訊息 ID。"""
         if message_id:
-            self._ai_message_ids.append(int(message_id))
+            self._get_ai_message_ids().append(int(message_id))
+
+    def _notify_music_panel_bump(
+        self,
+        message: Optional[discord.Message],
+        *,
+        fallback_guild: Optional[discord.Guild] = None,
+        fallback_channel: Any = None,
+    ) -> None:
+        """在 AI 成功送出伺服器回覆後，主動通知 Music Cog 觸發音樂面板防洗版置底。
+
+        - 涵蓋 `/ai` 先 `defer(thinking=True)` 再以 `followup.send(..., wait=True)` 編輯原思考中訊息之情境
+          （Discord 僅發送 `MESSAGE_UPDATE` 而不再派發 `on_message`）。
+        - 消除一般 `@Bot`／回覆訊息的 Gateway 抵達順序競態，並交由 Music 端依訊息 ID 去重。
+        - 全程以 `try/except` 保護，絕不干擾 AI 主流程。
+        """
+        if message is None:
+            return
+        try:
+            msg_guild = getattr(message, "guild", None)
+            if msg_guild is None and fallback_guild is not None:
+                msg_guild = fallback_guild
+                # discord.py 的 interaction.followup.send(..., wait=True) 回傳之 WebhookMessage
+                # 其 guild 屬性常為 None，安全補回伺服器參考供音樂置底檢查使用
+                try:
+                    message.guild = fallback_guild
+                except Exception:
+                    pass
+            if msg_guild is None:
+                return
+
+            if getattr(message, "channel", None) is None and fallback_channel is not None:
+                try:
+                    message.channel = fallback_channel
+                except Exception:
+                    pass
+
+            bot = getattr(self, "bot", None)
+            if bot is None:
+                return
+            music_cog = bot.get_cog("Music")
+            if music_cog is None:
+                return
+            notify_fn = getattr(music_cog, "notify_panel_bump_message", None)
+            if callable(notify_fn):
+                notify_fn(message, allow_self_bot=True)
+        except Exception:
+            pass
 
     def _is_known_non_ai_message_id(self, message_id: Optional[int]) -> bool:
         """檢查指定訊息 ID 是否屬於已知的一般非 AI 訊息（如自動回覆訊息、限時訊息）。"""
@@ -678,43 +880,68 @@ class AI(commands.Cog):
         if temp_cog is not None and hasattr(temp_cog, "is_temp_message") and temp_cog.is_temp_message(msg):
             return False
 
-        # 2. 明確排除：非 /ai 斜線指令或右鍵選單所產生的互動回覆
-        interaction_obj = getattr(msg, "interaction", None)
-        interaction_name = getattr(interaction_obj, "name", None)
-        if interaction_name and interaction_name != "ai":
-            return False
+        # 2. 讀取互動中繼資料（依 discord.py 2.4+ 規範優先存取 interaction_metadata，避免 DeprecationWarning）
+        if hasattr(msg, "interaction_metadata"):
+            meta = msg.interaction_metadata
+        else:
+            meta = getattr(msg, "interaction", None)
 
-        # 3. 記憶體追蹤命中：確認為本模組發送之 AI 訊息
-        if msg.id in self._ai_message_ids:
-            return True
+        # 若舊版 MessageInteraction 或測試 mock 帶有指令名稱且非 /ai，立即排除
+        if meta is not None:
+            meta_name = getattr(meta, "name", None)
+            if isinstance(meta_name, str) and meta_name and meta_name != "ai":
+                return False
 
-        # 4. 結構與內容特徵判定（相容機器人重啟前的歷史 AI 訊息）：
-        # (a) 檢查 Components V2 容器 (ui.Container)
+        # 3. 掃描元件結構以識別互動元件（排除含 ActionRow 按鈕／選單之非 AI 卡片，如確認卡片與音樂面板）
+        has_container = False
+        has_interactive_controls = False
+        has_container_ai_footer = False
         if msg.components:
-            has_container = False
-            has_interactive_controls = False
             for comp in msg.components:
                 comp_type = getattr(comp, "type", None)
-                if comp_type == discord.ComponentType.action_row:
+                if comp_type == discord.ComponentType.action_row or isinstance(comp, discord.components.ActionRow):
                     has_interactive_controls = True
                 elif comp_type == discord.ComponentType.container or isinstance(comp, discord.components.Container):
                     has_container = True
                     for child in getattr(comp, "children", []):
                         child_type = getattr(child, "type", None)
-                        if child_type == discord.ComponentType.action_row:
+                        if child_type == discord.ComponentType.action_row or isinstance(child, discord.components.ActionRow):
                             has_interactive_controls = True
                         elif child_type == discord.ComponentType.text_display or isinstance(child, discord.components.TextDisplay):
                             text_val = getattr(child, "content", "") or ""
                             if AI_FOOTER_PATTERN.search(text_val):
-                                return True
+                                has_container_ai_footer = True
                         elif child_type == discord.ComponentType.section or isinstance(child, discord.components.SectionComponent):
                             for sec_child in getattr(child, "children", []):
                                 sec_text = getattr(sec_child, "content", "") or ""
                                 if AI_FOOTER_PATTERN.search(sec_text):
-                                    return True
-            # AI 產生的 Components V2 Container 不包含 ActionRow 互動按鈕（排除音樂控制面板 MusicControlView）
-            if has_container and not has_interactive_controls:
-                return True
+                                    has_container_ai_footer = True
+
+        # 4. 記憶體追蹤命中：確認為本模組發送之 AI 訊息
+        #    斜線指令後續追蹤訊息僅在不含互動元件（ActionRow）時視為 AI 回覆，避免誤判二次確認卡片（AIToolConfirmView）
+        ai_message_ids = self._get_ai_message_ids()
+        if msg.id in ai_message_ids:
+            return True
+        orig_resp_id = getattr(meta, "original_response_message_id", None) if meta is not None else None
+        if orig_resp_id is not None and orig_resp_id in ai_message_ids and not has_interactive_controls:
+            return True
+
+        # 5. 互動類型過濾（新版 MessageInteractionMetadata 不含指令名稱）：
+        #    排除元件按鈕與表單提交回覆；斜線指令回覆（例如機器人重啟後的舊訊息）僅接受明確 AI 特徵
+        if meta is not None:
+            meta_type = getattr(meta, "type", None)
+            if meta_type in (
+                discord.InteractionType.component,
+                discord.InteractionType.modal_submit,
+            ):
+                return False
+            if meta_type is not None and meta_type != discord.InteractionType.application_command:
+                return False
+
+        # 6. 結構與內容特徵判定（相容機器人重啟前的歷史 AI 訊息）：
+        # (a) Components V2 Container 含明確 AI 統計 Footer
+        if has_container_ai_footer:
+            return True
 
         # (b) 檢查傳統 Embed 降級格式（含 AI 統計 Footer）
         if msg.embeds:
@@ -727,15 +954,21 @@ class AI(commands.Cog):
         if msg.content and "使用 `/ai` 指令開始智慧對話" in msg.content:
             return True
 
+        # (d) 僅在一般訊息回覆（meta is None）時允許以無互動按鈕的 Container 識別歷史 AI 訊息；
+        #     斜線指令回覆（meta is not None）必須命中明確 AI 特徵，避免將 /bus 等其他指令容器誤判為 AI 訊息
+        if meta is None and has_container and not has_interactive_controls:
+            return True
+
         # 其餘一般訊息（如自動回覆訊息、歡迎訊息、系統通知、其他指令輸出等）皆非 AI 訊息
         return False
 
     def reload_settings(self) -> None:
-        """重新載入所有伺服器的 AI 設定至記憶體快取。"""
+        """重新載入所有伺服器的 AI 設定至記憶體快取，並重設應用程式表情符號快取。"""
         try:
             load_dotenv(os.path.join(BASE_DIR, '.env'), override=True)
             self._settings_cache = load_ai_settings()
             router.reload_env_keys()
+            self.invalidate_application_emoji_cache()
         except Exception as exc:
             print(f"⚠️ 載入 AI 設定失敗: {exc}")
             self._settings_cache = {}
@@ -752,10 +985,14 @@ class AI(commands.Cog):
                 "max_tokens": DEFAULT_AI_MAX_TOKENS,
             }
         gid_str = str(guild_id)
-        if gid_str in self._settings_cache:
-            return self._settings_cache[gid_str]
+        cache = getattr(self, "_settings_cache", None)
+        if cache is None:
+            cache = {}
+            self._settings_cache = cache
+        if gid_str in cache:
+            return cache[gid_str]
         cfg = get_guild_ai_settings(gid_str)
-        self._settings_cache[gid_str] = cfg
+        cache[gid_str] = cfg
         return cfg
 
     async def cog_unload(self) -> None:
@@ -788,10 +1025,12 @@ class AI(commands.Cog):
         footer_text: Optional[str] = None,
         image_url: Optional[str] = None,
         color: int = 0x5865F2,
+        extra_file_names: Optional[List[str]] = None,
     ) -> ui.LayoutView:
         """依照圖二風格使用 Discord Components V2 建構容器、真實不可選取實體橫線與 Footer：
         - 自動將 AI 輸出的「---」分隔線轉為 Discord 原生 ui.Separator
         - 將 Markdown 表格渲染之圖片以 ui.MediaGallery 完美嵌入 Container 內部
+        - 支援以 ui.File 嵌入額外工具產生之附件（例如 TTS MP3 語音檔）
         - 不輸出任何「表格已轉換為圖片」多餘提示文字
         - 若有 footer_text，在容器最底端加上分隔線與 -# footer (僅在最後一則 container 顯示)
         """
@@ -844,6 +1083,12 @@ class AI(commands.Cog):
             thumbnail = ui.Thumbnail(image_url)
             container_children.insert(0, ui.Section(ui.TextDisplay(" "), accessory=thumbnail))
             thumbnail_added = True
+
+        # 1.5 嵌入非圖片附件（例如 TTS MP3 音檔）至 Container 內部
+        if extra_file_names:
+            for fname in extra_file_names:
+                if fname:
+                    container_children.append(ui.File(f"attachment://{fname}"))
 
         # 2. 若有傳入 footer_text (僅在最後一則 container 附加)，在最底端插入分隔線與 footer
         if footer_text and footer_text.strip():
@@ -934,6 +1179,7 @@ class AI(commands.Cog):
         image_url: Optional[str] = None,
         files: Optional[List[discord.File]] = None,
         is_interaction: bool = True,
+        extra_files: Optional[List[discord.File]] = None,
     ) -> None:
         """超出字數、圖片數或元件上限時自動切割訊息並分成多個 Container 發送，footer 永遠放在最後一則 Container。"""
         chunks = split_ai_response_chunks(
@@ -953,100 +1199,315 @@ class AI(commands.Cog):
             fname for ch in chunks for fname in MEDIA_IMAGE_TOKEN_RE.findall(ch)
         }
         allocated_files = set()
+        pending_extra = list(extra_files or [])
+        fallback_guild = getattr(target, "guild", None)
+        fallback_channel = getattr(target, "channel", None)
 
-        for idx, chunk in enumerate(chunks):
-            is_first = (idx == 0)
-            is_last = (idx == total_chunks - 1)
-            # 關鍵：footer 永遠放在訊息尾端（最後一則 container）！
-            cur_footer = footer_text if is_last else None
-            cur_image = image_url if is_first else None
+        try:
+            for idx, chunk in enumerate(chunks):
+                is_first = (idx == 0)
+                is_last = (idx == total_chunks - 1)
+                # 關鍵：footer 永遠放在訊息尾端（最後一則 container）！
+                cur_footer = footer_text if is_last else None
+                cur_image = image_url if is_first else None
 
-            # 找出此 chunk 內引用的所有 table / math image 檔名
-            needed_filenames = MEDIA_IMAGE_TOKEN_RE.findall(chunk)
-            chunk_files: List[discord.File] = []
-            for fname in needed_filenames:
-                if fname in file_map and fname not in allocated_files and len(chunk_files) < 10:
-                    chunk_files.append(file_map[fname])
-                    allocated_files.add(fname)
-
-            # 若是第一則訊息，僅補入完全未被任何 chunk 引用的孤兒附件，絕不搶走後續 Container 的圖片
-            if is_first:
-                for fname, f in file_map.items():
-                    if fname not in allocated_files and fname not in all_chunk_referenced and len(chunk_files) < 10:
-                        chunk_files.append(f)
+                # 找出此 chunk 內引用的所有 table / math image 檔名
+                needed_filenames = MEDIA_IMAGE_TOKEN_RE.findall(chunk)
+                chunk_files: List[discord.File] = []
+                for fname in needed_filenames:
+                    if fname in file_map and fname not in allocated_files and len(chunk_files) < 10:
+                        chunk_files.append(file_map[fname])
                         allocated_files.add(fname)
 
-            cur_files = chunk_files if chunk_files else None
+                # 若是第一則訊息，僅補入完全未被任何 chunk 引用的孤兒附件，絕不搶走後續 Container 的圖片
+                if is_first:
+                    for fname, f in file_map.items():
+                        if fname not in allocated_files and fname not in all_chunk_referenced and len(chunk_files) < 10:
+                            chunk_files.append(f)
+                            allocated_files.add(fname)
 
-            # 確保檔案讀取指標歸零
-            if cur_files:
-                for f in cur_files:
-                    try:
-                        f.fp.seek(0)
-                    except Exception:
-                        pass
-
-            # 優先嘗試 Components V2 LayoutView
-            sent_v2 = False
-            sent_msg = None
-            try:
-                layout_view = self._build_ai_components_v2_view(
-                    clean_response=chunk,
-                    footer_text=cur_footer,
-                    image_url=cur_image,
-                )
-                if is_interaction:
-                    if cur_files:
-                        sent_msg = await target.followup.send(view=layout_view, files=cur_files, wait=True)
-                    else:
-                        sent_msg = await target.followup.send(view=layout_view, wait=True)
-                else:
-                    if is_first:
-                        if cur_files:
-                            sent_msg = await target.reply(view=layout_view, files=cur_files, mention_author=False)
+                # 若為最後一則訊息且仍有工具產生的附件（如 TTS MP3），併入最後一則 Container 並建立 ui.File 參考
+                chunk_extra_names: List[str] = []
+                if is_last and pending_extra:
+                    remaining_extras: List[discord.File] = []
+                    for ef in pending_extra:
+                        if len(chunk_files) < 10:
+                            chunk_files.append(ef)
+                            chunk_extra_names.append(ef.filename)
                         else:
-                            sent_msg = await target.reply(view=layout_view, mention_author=False)
-                    else:
-                        if cur_files:
-                            sent_msg = await target.channel.send(view=layout_view, files=cur_files)
-                        else:
-                            sent_msg = await target.channel.send(view=layout_view)
-                sent_v2 = True
-            except Exception as v2_err:
-                print(f"⚠️ Components V2 渲染例外，降級為傳統 Embed 發送: {v2_err}")
+                            remaining_extras.append(ef)
+                    pending_extra = remaining_extras
 
-            if not sent_v2:
+                cur_files = chunk_files if chunk_files else None
+
+                # 確保檔案讀取指標歸零
                 if cur_files:
                     for f in cur_files:
                         try:
                             f.fp.seek(0)
                         except Exception:
                             pass
-                fallback_embed = self._build_ai_embed(
-                    response_text=chunk,
-                    footer_text=cur_footer,
-                    image_url=cur_image,
-                    table_files=cur_files,
-                )
-                if is_interaction:
-                    if cur_files:
-                        sent_msg = await target.followup.send(embed=fallback_embed, files=cur_files, wait=True)
-                    else:
-                        sent_msg = await target.followup.send(embed=fallback_embed, wait=True)
-                else:
-                    if is_first:
-                        if cur_files:
-                            sent_msg = await target.reply(embed=fallback_embed, files=cur_files, mention_author=False)
-                        else:
-                            sent_msg = await target.reply(embed=fallback_embed, mention_author=False)
-                    else:
-                        if cur_files:
-                            sent_msg = await target.channel.send(embed=fallback_embed, files=cur_files)
-                        else:
-                            sent_msg = await target.channel.send(embed=fallback_embed)
 
-            if sent_msg is not None:
-                self._record_ai_message(getattr(sent_msg, "id", None))
+                # 優先嘗試 Components V2 LayoutView
+                sent_v2 = False
+                sent_msg = None
+                try:
+                    layout_view = self._build_ai_components_v2_view(
+                        clean_response=chunk,
+                        footer_text=cur_footer,
+                        image_url=cur_image,
+                        extra_file_names=chunk_extra_names or None,
+                    )
+                    if is_interaction:
+                        if cur_files:
+                            sent_msg = await target.followup.send(view=layout_view, files=cur_files, wait=True)
+                        else:
+                            sent_msg = await target.followup.send(view=layout_view, wait=True)
+                    else:
+                        if is_first:
+                            if cur_files:
+                                sent_msg = await target.reply(view=layout_view, files=cur_files, mention_author=False)
+                            else:
+                                sent_msg = await target.reply(view=layout_view, mention_author=False)
+                        else:
+                            if cur_files:
+                                sent_msg = await target.channel.send(view=layout_view, files=cur_files)
+                            else:
+                                sent_msg = await target.channel.send(view=layout_view)
+                    sent_v2 = True
+                except Exception as v2_err:
+                    print(f"⚠️ Components V2 渲染例外，降級為傳統 Embed 發送: {v2_err}")
+
+                if not sent_v2:
+                    if cur_files:
+                        for f in cur_files:
+                            try:
+                                f.fp.seek(0)
+                            except Exception:
+                                pass
+                    image_only_files = [f for f in (cur_files or []) if f.filename not in set(chunk_extra_names)]
+                    fallback_embed = self._build_ai_embed(
+                        response_text=chunk,
+                        footer_text=cur_footer,
+                        image_url=cur_image,
+                        table_files=image_only_files or None,
+                    )
+                    if is_interaction:
+                        if cur_files:
+                            sent_msg = await target.followup.send(embed=fallback_embed, files=cur_files, wait=True)
+                        else:
+                            sent_msg = await target.followup.send(embed=fallback_embed, wait=True)
+                    else:
+                        if is_first:
+                            if cur_files:
+                                sent_msg = await target.reply(embed=fallback_embed, files=cur_files, mention_author=False)
+                            else:
+                                sent_msg = await target.reply(embed=fallback_embed, mention_author=False)
+                        else:
+                            if cur_files:
+                                sent_msg = await target.channel.send(embed=fallback_embed, files=cur_files)
+                            else:
+                                sent_msg = await target.channel.send(embed=fallback_embed)
+
+                if sent_msg is not None:
+                    self._record_ai_message(getattr(sent_msg, "id", None))
+                    self._notify_music_panel_bump(
+                        sent_msg,
+                        fallback_guild=fallback_guild,
+                        fallback_channel=fallback_channel,
+                    )
+
+            # 若極端情況下仍有超額附件未隨最後一則送出，補送一則附件訊息
+            if pending_extra:
+                for ef in pending_extra:
+                    try:
+                        ef.fp.seek(0)
+                    except Exception:
+                        pass
+                if is_interaction:
+                    extra_msg = await target.followup.send(files=pending_extra[:10], wait=True)
+                else:
+                    extra_msg = await target.channel.send(files=pending_extra[:10])
+                if extra_msg is not None:
+                    self._notify_music_panel_bump(
+                        extra_msg,
+                        fallback_guild=fallback_guild,
+                        fallback_channel=fallback_channel,
+                    )
+        finally:
+            # 確保送出圖片／語音附件後釋放 BytesIO 緩衝區，並於有渲染圖片時嘗試歸還堆積記憶體
+            _close_discord_files(files)
+            _close_discord_files(extra_files)
+            if files:
+                _try_trim_process_memory()
+
+    async def _send_pending_confirmations(
+        self,
+        target: Any,
+        tool_ctx: AIToolContext,
+        *,
+        is_interaction: bool,
+    ) -> None:
+        """發送需要發起者本人確認的高風險／不可逆操作按鈕卡片（不列入 AI 對話訊息追蹤以免誤觸回覆）。"""
+        initiator_id = int(getattr(tool_ctx.user, "id", 0) or 0)
+        for pending in tool_ctx.pending_confirmations[:3]:
+            view = AIToolConfirmView(initiator_id=initiator_id, pending=pending)
+            embed = build_confirm_embed(pending)
+            try:
+                if is_interaction:
+                    sent = await target.followup.send(embed=embed, view=view, wait=True)
+                else:
+                    sent = await target.reply(embed=embed, view=view, mention_author=False)
+                view.message = sent
+            except Exception as exc:
+                print(f"⚠️ 發送 AI 操作確認卡片失敗: {exc}")
+
+    async def _run_ai_turn(
+        self,
+        *,
+        target: Any,
+        user: Any,
+        guild: Optional[discord.Guild],
+        channel: Any,
+        channel_id: int,
+        base_instruction: str,
+        context_messages: List[Dict[str, Any]],
+        user_name: str,
+        user_memory_text: str,
+        prompt_summary: str,
+        img_url: Optional[str],
+        preferred_provider_id: Optional[str],
+        preferred_model: Optional[str],
+        temperature: float,
+        max_tokens: int,
+        is_interaction: bool,
+        expected_memory_epoch: Optional[int] = None,
+    ) -> None:
+        """執行單次 AI 對話（含應用程式表情符號注入、動態工具篩選與權限驗證、回覆排版與確認卡片送出）。"""
+        emoji_mgr = self._get_emoji_manager()
+        app_emojis = await emoji_mgr.get_emojis(self.bot)
+
+        tool_ctx = AIToolContext(
+            bot=self.bot,
+            user=user,
+            guild=guild,
+            channel=channel,
+            is_interaction=is_interaction,
+            interaction=target if is_interaction else None,
+            message=target if not is_interaction else None,
+            emoji_manager=emoji_mgr,
+        )
+
+        # 將歷史對話與當前輸入分開，供意圖動態篩選工具時參考近期脈絡
+        prior_history = context_messages[:-1] if len(context_messages) >= 2 else []
+        tool_schemas = get_ai_tool_schemas(
+            tool_ctx,
+            prompt_text=prompt_summary,
+            recent_context=prior_history,
+        )
+
+        # 輕量工具操作僅保留當前輸入（及緊鄰之 [引述 ...] 訊息）與最多 4 則先前歷史，降低輸入 Token
+        effective_messages = context_messages
+        if is_lightweight_tool_request(prompt_summary, tool_schemas) and len(context_messages) > 5:
+            has_quote_turn = (
+                len(context_messages) >= 2
+                and isinstance(context_messages[-2], dict)
+                and str(context_messages[-2].get("content", "")).startswith("[引述 ")
+            )
+            keep_count = 6 if has_quote_turn else 5
+            effective_messages = context_messages[-keep_count:]
+
+        prompt_parts = [
+            (base_instruction or "").strip(),
+            build_caller_context_prompt(tool_ctx, has_tools=bool(tool_schemas)),
+            emoji_mgr.build_prompt_section(app_emojis),
+        ]
+        full_instruction = "\n\n".join(part for part in prompt_parts if part)
+
+        async def _tool_exec(tool_name: str, tool_args: Dict[str, Any]) -> str:
+            return await execute_ai_tool(tool_ctx, tool_name, tool_args)
+
+        drop_tools_cb = (
+            (lambda records: is_terminal_tool_round(records, tool_schemas))
+            if tool_schemas
+            else None
+        )
+
+        response_text, error_msg, stats = await router.generate_chat_completion(
+            effective_messages,
+            system_instruction=full_instruction,
+            image_url=img_url,
+            preferred_provider_id=preferred_provider_id,
+            preferred_model=preferred_model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            user_name=user_name,
+            tools=tool_schemas or None,
+            tool_executor=_tool_exec if tool_schemas else None,
+            should_drop_tools_next_round=drop_tools_cb,
+        )
+
+        if error_msg or not response_text:
+            final_err = (
+                "請求逾時，請稍後再試"
+                if (not error_msg or "逾時" in error_msg or "Timeout" in error_msg or "timeout" in error_msg)
+                else error_msg
+            )
+            if is_interaction:
+                await target.followup.send(final_err)
+            else:
+                await target.reply(final_err, mention_author=False)
+
+            g_name = guild.name if guild else "私訊/未知伺服器"
+            g_id = str(guild.id) if guild else "DM"
+            u_id = getattr(user, "id", 0)
+            asyncio.create_task(
+                notify_owner_ai_fallback_failure(
+                    bot=self.bot,
+                    error_msg=error_msg or "請求逾時",
+                    guild_name=g_name,
+                    guild_id=g_id,
+                    user_name=user_name,
+                    user_id=u_id,
+                    prompt=prompt_summary or "[圖片提問]",
+                )
+            )
+            return
+
+        # 僅於未執行 clear_memory 工具時原子寫入本輪對話記憶；
+        # 若執行期間頻道記憶曾被外部清除（epoch 變更），則略過回寫避免覆寫已清空的記憶
+        if not tool_ctx.memory_cleared:
+            memory_manager.commit_turn(
+                channel_id,
+                user_name,
+                user_memory_text,
+                response_text,
+                expected_epoch=expected_memory_epoch,
+            )
+
+        clean_response, table_files = _prepare_ai_output(response_text or "", app_emojis=app_emojis)
+        send_entered = False
+        try:
+            footer_text = self._format_ai_footer(stats=stats)
+            send_entered = True
+            await self._send_ai_response_chunks(
+                target=target,
+                clean_response=clean_response,
+                footer_text=footer_text,
+                image_url=img_url,
+                files=table_files,
+                is_interaction=is_interaction,
+                extra_files=tool_ctx.pending_files or None,
+            )
+        finally:
+            if not send_entered:
+                _close_discord_files(table_files)
+                _close_discord_files(tool_ctx.pending_files)
+                if table_files:
+                    _try_trim_process_memory()
+
+        if tool_ctx.pending_confirmations:
+            await self._send_pending_confirmations(target, tool_ctx, is_interaction=is_interaction)
 
     # ==========================================================================
     # /ai 斜線指令 (支援文字與圖片附件)
@@ -1113,90 +1574,125 @@ class AI(commands.Cog):
             )
             return
 
-        # 3. 延遲回覆
-        await interaction.response.defer(thinking=True)
-
-        # 5. 圖片 URL 提取
+        # 3. 圖片格式驗證與 URL 提取（於 defer 與進入頻道排隊鎖前先完成，避免無效附件產生思考訊息）
         img_url = None
         if image:
             content_type = image.content_type or ""
-            filename = image.filename.lower()
+            filename = (image.filename or "").lower()
             if content_type.startswith("image/") or any(filename.endswith(ext) for ext in [".png", ".jpg", ".jpeg", ".webp", ".gif"]):
                 img_url = image.url
             else:
-                await interaction.followup.send("⚠️ 上傳的附件非支援的圖片格式 (僅支援 PNG/JPG/WebP/GIF)。", ephemeral=True)
+                await interaction.response.send_message(
+                    "⚠️ 上傳的附件非支援的圖片格式 (僅支援 PNG/JPG/WebP/GIF)。",
+                    ephemeral=True,
+                )
                 return
 
-        # 6. 人設指令與對話記憶
+        # 4. 凍結本請求獨立快照，並於 defer 前先檢查頻道排隊席次：
+        #    若排隊已滿直接以 ephemeral 初始回覆通知，避免公開 defer 後第一則 followup 忽略 ephemeral 造成公開洗版
         channel_id = interaction.channel_id
-        instruction = system_prompt or memory_manager.get_channel_persona(
-            channel_id,
-            fallback_default=cfg.get("instruction") or DEFAULT_AI_INSTRUCTION,
-        )
-        temperature = float(cfg.get("temperature", DEFAULT_AI_TEMPERATURE))
-        max_tokens = int(cfg.get("max_tokens", DEFAULT_AI_MAX_TOKENS))
-
-        # 取得歷史上下文並加入當前提問
-        context_messages = memory_manager.get_context_messages(channel_id)
         user_name = interaction.user.display_name or interaction.user.name
         prompt_text = clean_prompt or "請分析圖片"
-        context_messages.append({"role": "user", "content": f"[{user_name}]: {prompt_text}"})
+        user_memory_text = clean_prompt or "[圖片提問]"
+        prompt_summary = prompt or "[圖片提問]"
+        selected_provider = provider
+        override_system_prompt = system_prompt
 
-        # 7. 呼叫 Multi-Provider Router 執行生成
-        preferred_p, preferred_m = _resolve_provider_and_model(
-            provider,
-            str(cfg.get("model") or "auto"),
-        )
-
-        response_text, error_msg, stats = await router.generate_chat_completion(
-            context_messages,
-            system_instruction=instruction,
-            image_url=img_url,
-            preferred_provider_id=preferred_p,
-            preferred_model=preferred_m,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            user_name=user_name,
-        )
-
-        if error_msg or not response_text:
-            final_err = "請求逾時，請稍後再試" if (not error_msg or "逾時" in error_msg or "Timeout" in error_msg or "timeout" in error_msg) else error_msg
-            await interaction.followup.send(final_err)
-
-            # 同步發送 Bot Owner DM (所有模型 fallback 皆失效逾時)
-            g_name = interaction.guild.name if interaction.guild else "私訊/未知伺服器"
-            g_id = str(interaction.guild_id) if interaction.guild_id else "DM"
-            u_name = interaction.user.display_name or interaction.user.name
-            u_id = interaction.user.id
-            asyncio.create_task(
-                notify_owner_ai_fallback_failure(
-                    bot=self.bot,
-                    error_msg=error_msg or "請求逾時",
-                    guild_name=g_name,
-                    guild_id=g_id,
-                    user_name=u_name,
-                    user_id=u_id,
-                    prompt=prompt or "[圖片提問]",
-                )
+        channel_lock = self._try_reserve_channel_slot(channel_id)
+        if channel_lock is None:
+            await interaction.response.send_message(
+                "⏳ 本頻道目前排隊中的 AI 請求較多，請稍候再試！",
+                ephemeral=True,
             )
             return
 
-        # 8. 寫入頻道記憶
-        memory_manager.add_user_message(channel_id, user_name, clean_prompt or "[圖片提問]")
-        memory_manager.add_assistant_message(channel_id, response_text)
+        caught_exc: Optional[Exception] = None
+        deferred = False
+        try:
+            # 5. 保留席次後立即延遲回覆（必須在進入頻道排隊鎖前完成，避免排隊等待超過 Discord 3 秒初次 ack 逾時）
+            await interaction.response.defer(thinking=True)
+            deferred = True
 
-        # 9. 抓取表格轉換為圖片、格式化 LaTeX 並發送多 Container 回覆 (超過上限自動切割，footer 永遠在末端)
-        clean_response, table_files = _prepare_ai_output(response_text or "")
-        footer_text = self._format_ai_footer(stats=stats)
+            async with channel_lock:
+                # 6. 取得頻道鎖後才讀取最新設定、人設、記憶版本與上下文，確保嚴格 FIFO 順序不交錯
+                latest_cfg = self._get_guild_cfg(guild_id)
+                if not latest_cfg.get("is_enabled", True):
+                    await interaction.followup.send(
+                        "⚠️ 本伺服器目前已由管理員停用 AI 智慧問答功能。",
+                        ephemeral=True,
+                    )
+                    return
 
-        await self._send_ai_response_chunks(
-            target=interaction,
-            clean_response=clean_response,
-            footer_text=footer_text,
-            image_url=img_url,
-            files=table_files,
-            is_interaction=True,
-        )
+                instruction = override_system_prompt or memory_manager.get_channel_persona(
+                    channel_id,
+                    fallback_default=latest_cfg.get("instruction") or DEFAULT_AI_INSTRUCTION,
+                )
+                temperature = float(latest_cfg.get("temperature", DEFAULT_AI_TEMPERATURE))
+                max_tokens = int(latest_cfg.get("max_tokens", DEFAULT_AI_MAX_TOKENS))
+
+                # 記錄本輪起始記憶版本並取得最新歷史上下文（限制輪數與單則字元上限）
+                start_epoch = memory_manager.get_channel_epoch(channel_id)
+                context_messages = memory_manager.get_context_messages(
+                    channel_id,
+                    max_turns=12,
+                    max_chars_per_turn=600,
+                )
+                context_messages.append({"role": "user", "content": f"[{user_name}]: {prompt_text}"})
+
+                # 7. 呼叫 Multi-Provider Router（含工具呼叫與應用程式表情符號注入）執行生成與發送
+                preferred_p, preferred_m = _resolve_provider_and_model(
+                    selected_provider,
+                    str(latest_cfg.get("model") or "auto"),
+                )
+
+                await self._run_ai_turn(
+                    target=interaction,
+                    user=interaction.user,
+                    guild=interaction.guild,
+                    channel=interaction.channel,
+                    channel_id=channel_id,
+                    base_instruction=instruction,
+                    context_messages=context_messages,
+                    user_name=user_name,
+                    user_memory_text=user_memory_text,
+                    prompt_summary=prompt_summary,
+                    img_url=img_url,
+                    preferred_provider_id=preferred_p,
+                    preferred_model=preferred_m,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    is_interaction=True,
+                    expected_memory_epoch=start_epoch,
+                )
+        except Exception as exc:
+            caught_exc = exc
+            print(redact_secrets(traceback.format_exc()))
+            print(f"⚠️ /ai 對話處理例外: {redact_secrets(str(exc))}")
+            try:
+                is_done_fn = getattr(interaction.response, "is_done", None)
+                already_responded = bool(is_done_fn()) if callable(is_done_fn) else deferred
+                if already_responded:
+                    await interaction.followup.send(
+                        "❌ 處理 AI 對話時發生未預期錯誤，請稍後再試！",
+                        ephemeral=True,
+                    )
+                else:
+                    await interaction.response.send_message(
+                        "❌ 處理 AI 對話時發生未預期錯誤，請稍後再試！",
+                        ephemeral=True,
+                    )
+            except Exception:
+                pass
+        finally:
+            self._release_channel_slot(channel_id, channel_lock)
+
+        if caught_exc is not None:
+            notify_fn = getattr(self.bot, "notify_owner_error", None)
+            if callable(notify_fn):
+                try:
+                    await notify_fn(caught_exc, interaction, extra_info="/ai 指令處理例外")
+                except Exception:
+                    pass
 
     # ==========================================================================
     # /reset 與 /ai_reset: 清除頻道對話記憶
@@ -1496,7 +1992,7 @@ class AI(commands.Cog):
                     # 若被回覆的原訊息已被刪除（例如剛到期的限時訊息），檢查 ID 是否屬於已知的非 AI 訊息或 AI 訊息
                     if self._is_known_non_ai_message_id(ref_msg_id):
                         return
-                    if ref_msg_id in self._ai_message_ids:
+                    if ref_msg_id in self._get_ai_message_ids():
                         is_reply_to_bot = True
 
         dedicated_channel_id = cfg.get("channel_id")
@@ -1552,97 +2048,120 @@ class AI(commands.Cog):
             try:
                 sent_greeting = await message.reply(greeting, mention_author=False)
                 self._record_ai_message(getattr(sent_greeting, "id", None))
+                self._notify_music_panel_bump(
+                    sent_greeting,
+                    fallback_guild=message.guild,
+                    fallback_channel=message.channel,
+                )
             except Exception:
                 pass
             return
 
+        # 凍結本請求獨立快照（避免排隊等待期間受後續新訊息影響）
         channel_id = message.channel.id
-        instruction = memory_manager.get_channel_persona(
-            channel_id,
-            fallback_default=cfg.get("instruction") or DEFAULT_AI_INSTRUCTION,
-        )
-        temperature = float(cfg.get("temperature", DEFAULT_AI_TEMPERATURE))
-        max_tokens = int(cfg.get("max_tokens", DEFAULT_AI_MAX_TOKENS))
-
-        # 構建上下文列表
-        context_messages = memory_manager.get_context_messages(channel_id)
         user_name = message.author.display_name or message.author.name
-
-        # 若用戶回覆了某則訊息且該訊息有文字內容，將其附帶為參考上下文（非機器人自身訊息，避免重複記錄）
+        quoted_ref_entry: Optional[Dict[str, str]] = None
         if ref_msg and ref_msg.author.id != bot_user.id:
             ref_author = ref_msg.author.display_name or ref_msg.author.name
-            ref_text = ref_msg.clean_content.strip() if ref_msg.clean_content else ""
+            ref_text = (getattr(ref_msg, "clean_content", None) or "").strip()
             if ref_text:
-                context_messages.append({
+                quoted_ref_entry = {
                     "role": "user",
-                    "content": f"[引述 {ref_author} 的訊息]: {ref_text}"
-                })
-
+                    "content": f"[引述 {ref_author} 的訊息]: {ref_text}",
+                }
         prompt_text = clean_content or "請分析這張圖片"
-        context_messages.append({"role": "user", "content": f"[{user_name}]: {prompt_text}"})
+        user_memory_text = clean_content or "[圖片提問]"
+        prompt_summary = clean_content or "[圖片提問]"
 
-        # 解析伺服器預設模型與提供商
-        configured_p, configured_m = _resolve_provider_and_model(
-            None,
-            str(cfg.get("model") or "auto"),
-        )
-
-        # 打字動態與調用 Router
-        try:
-            async with message.channel.typing():
-                response_text, error_msg, stats = await router.generate_chat_completion(
-                    context_messages,
-                    system_instruction=instruction,
-                    image_url=img_url,
-                    preferred_provider_id=configured_p,
-                    preferred_model=configured_m,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    user_name=user_name,
+        # 進入按頻道隔離的 FIFO 序列鎖（超額時立即友善提示，不覆蓋或取消前面進行中的請求）
+        channel_lock = self._try_reserve_channel_slot(channel_id)
+        if channel_lock is None:
+            try:
+                await message.reply(
+                    "⏳ 本頻道目前排隊中的 AI 請求較多，請稍候再試！",
+                    mention_author=False,
                 )
+            except Exception:
+                pass
+            return
 
-                if error_msg or not response_text:
-                    final_err = "請求逾時，請稍後再試" if (not error_msg or "逾時" in error_msg or "Timeout" in error_msg or "timeout" in error_msg) else error_msg
-                    await message.reply(final_err, mention_author=False)
-
-                    # 同步發送 Bot Owner DM (所有模型 fallback 皆失效逾時)
-                    g_name = message.guild.name if message.guild else "私訊/未知伺服器"
-                    g_id = str(message.guild.id) if message.guild else "DM"
-                    u_name = message.author.display_name or message.author.name
-                    u_id = message.author.id
-                    asyncio.create_task(
-                        notify_owner_ai_fallback_failure(
-                            bot=self.bot,
-                            error_msg=error_msg or "請求逾時",
-                            guild_name=g_name,
-                            guild_id=g_id,
-                            user_name=u_name,
-                            user_id=u_id,
-                            prompt=clean_content or "[圖片提問]",
-                        )
-                    )
+        caught_exc: Optional[Exception] = None
+        try:
+            async with channel_lock:
+                # 取得頻道鎖後才讀取最新設定、人設、記憶版本與上下文，確保前後對話順序精確且多則 Container 不交錯
+                latest_cfg = self._get_guild_cfg(guild_id)
+                if not latest_cfg.get("is_enabled", True):
                     return
 
-                # 記錄對話歷史
-                memory_manager.add_user_message(channel_id, user_name, clean_content or "[圖片提問]")
-                memory_manager.add_assistant_message(channel_id, response_text)
+                instruction = memory_manager.get_channel_persona(
+                    channel_id,
+                    fallback_default=latest_cfg.get("instruction") or DEFAULT_AI_INSTRUCTION,
+                )
+                temperature = float(latest_cfg.get("temperature", DEFAULT_AI_TEMPERATURE))
+                max_tokens = int(latest_cfg.get("max_tokens", DEFAULT_AI_MAX_TOKENS))
 
-                # 抓取表格轉換為圖片、格式化 LaTeX 並發送多 Container 回覆 (超過上限自動切割，footer 永遠在末端)
-                clean_response, table_files = _prepare_ai_output(response_text or "")
-                footer_text = self._format_ai_footer(stats=stats)
-
-                await self._send_ai_response_chunks(
-                    target=message,
-                    clean_response=clean_response,
-                    footer_text=footer_text,
-                    image_url=img_url,
-                    files=table_files,
-                    is_interaction=False,
+                # 記錄本輪起始記憶版本並構建最新上下文列表（限制輪數與單則字元上限）
+                start_epoch = memory_manager.get_channel_epoch(channel_id)
+                context_messages = memory_manager.get_context_messages(
+                    channel_id,
+                    max_turns=12,
+                    max_chars_per_turn=600,
                 )
 
+                # 若用戶回覆了某則訊息且該訊息有文字內容，將其附帶為參考上下文（非機器人自身訊息，避免重複記錄）
+                if quoted_ref_entry is not None:
+                    context_messages.append(dict(quoted_ref_entry))
+
+                context_messages.append({"role": "user", "content": f"[{user_name}]: {prompt_text}"})
+
+                # 解析伺服器預設模型與提供商
+                configured_p, configured_m = _resolve_provider_and_model(
+                    None,
+                    str(latest_cfg.get("model") or "auto"),
+                )
+
+                # 打字動態與調用 Router（含工具呼叫與應用程式表情符號注入）
+                async with message.channel.typing():
+                    await self._run_ai_turn(
+                        target=message,
+                        user=message.author,
+                        guild=message.guild,
+                        channel=message.channel,
+                        channel_id=channel_id,
+                        base_instruction=instruction,
+                        context_messages=context_messages,
+                        user_name=user_name,
+                        user_memory_text=user_memory_text,
+                        prompt_summary=prompt_summary,
+                        img_url=img_url,
+                        preferred_provider_id=configured_p,
+                        preferred_model=configured_m,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        is_interaction=False,
+                        expected_memory_epoch=start_epoch,
+                    )
         except Exception as exc:
-            traceback.print_exc()
-            print(f"⚠️ @機器人 AI 對話處理例外: {exc}")
+            caught_exc = exc
+            print(redact_secrets(traceback.format_exc()))
+            print(f"⚠️ @機器人 AI 對話處理例外: {redact_secrets(str(exc))}")
+            try:
+                await message.reply(
+                    "❌ 處理 AI 對話時發生未預期錯誤，請稍後再試！",
+                    mention_author=False,
+                )
+            except Exception:
+                pass
+        finally:
+            self._release_channel_slot(channel_id, channel_lock)
+
+        if caught_exc is not None:
+            notify_fn = getattr(self.bot, "notify_owner_error", None)
+            if callable(notify_fn):
+                try:
+                    await notify_fn(caught_exc, None, extra_info="@機器人 AI 對話處理例外")
+                except Exception:
+                    pass
 
 
 async def setup(bot: commands.Bot):
