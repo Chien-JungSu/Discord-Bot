@@ -598,6 +598,305 @@ async def test_sticky_panel_auto_bump():
         music_mod.PANEL_BUMP_COOLDOWN = old_cooldown
 
 
+# ---------- 測試 9B：AI 回覆置底整合、防誤觸鐵律、零 DeprecationWarning 與長期記憶體邊界 ----------
+async def test_sticky_panel_ai_and_memory_bounds():
+    print("\n--- 測試 9B: AI 回覆觸發面板置底、安全防護鐵律與長期記憶體邊界 ---")
+    import warnings
+    import discord
+
+    player = FakePlayer()
+    player.current = fake_track("AIStickySong")
+
+    bot = MagicMock()
+    guild = SimpleNamespace(id=GID, voice_client=player)
+    channel = MagicMock()
+    channel.id = 10
+    channel.guild = guild
+    bot.get_guild = lambda gid: guild if gid == GID else None
+    bot.get_channel = lambda cid: channel if cid == 10 else None
+    bot.user = SimpleNamespace(id=999)
+
+    # 配置可控的假 AI Cog，模擬判斷 AI 訊息
+    ai_msg_ids = {201, 202}
+    fake_ai_cog = SimpleNamespace(_is_ai_generated_message=lambda msg: getattr(msg, "id", None) in ai_msg_ids)
+    bot.get_cog = MagicMock(side_effect=lambda name: fake_ai_cog if name == "AI" else None)
+
+    cog = Music(bot)
+    cog.panel_messages[GID] = (10, 20)
+
+    old_delay = music_mod.PANEL_BUMP_DELAY
+    old_cooldown = music_mod.PANEL_BUMP_COOLDOWN
+    music_mod.PANEL_BUMP_DELAY = 0.2
+    music_mod.PANEL_BUMP_COOLDOWN = 0.2
+    try:
+        # 1. @Bot / 一般 AI 回覆透過 Music.on_message 觸發音樂面板置底排程（含零 DeprecationWarning 驗證）
+        class _GuardV27Message:
+            def __init__(self, msg_id: int, *, interaction_metadata=None, flags=None, components=None):
+                self.id = msg_id
+                self.guild = guild
+                self.channel = SimpleNamespace(id=10, guild=guild)
+                self.author = SimpleNamespace(id=999, bot=True)
+                self.interaction_metadata = interaction_metadata
+                self.embeds = []
+                self.components = components or []
+                self.flags = flags or SimpleNamespace(ephemeral=False, loading=False)
+                self.deprecated_interaction_accessed = False
+
+            @property
+            def interaction(self):
+                self.deprecated_interaction_accessed = True
+                warnings.warn("Message.interaction is deprecated", DeprecationWarning)
+                return None
+
+        ai_reply_msg = _GuardV27Message(201)
+        with warnings.catch_warnings(record=True) as caught_warn:
+            warnings.simplefilter("always", DeprecationWarning)
+            await cog.on_message(ai_reply_msg)
+        dep_warns = [w for w in caught_warn if issubclass(w.category, DeprecationWarning)]
+        check(
+            len(dep_warns) == 0 and not ai_reply_msg.deprecated_interaction_accessed,
+            "Music.on_message 優先存取 interaction_metadata，零 DeprecationWarning 且不觸碰 .interaction",
+        )
+        check(
+            GID in cog._panel_bump_tasks and 201 in cog._bump_trigger_msgs.get(GID, set()),
+            "@Bot / 一般 AI 回覆透過 Music.on_message 正確寫入 _bump_trigger_msgs 並排程置底",
+        )
+        # 重複經由主動通知同一則訊息 ID 應去重不重複排程
+        dup_scheduled = cog.notify_panel_bump_message(ai_reply_msg, allow_self_bot=True)
+        check(dup_scheduled is False, "相同 AI 訊息同時走 on_message 與主動通知時正確去重（不重複排程）")
+        cog._cancel_panel_bump(GID, force=True)
+
+        # 2. /ai 斜線指令回傳 WebhookMessage(guild=None, interaction_metadata 存在) 經 notify_panel_bump_message 觸發並去重
+        wh_msg = discord.WebhookMessage.__new__(discord.WebhookMessage)
+        wh_msg.id = 210
+        wh_msg.guild = None
+        wh_msg.webhook_id = 777888
+        wh_msg.channel = SimpleNamespace(id=10, guild=None)
+        wh_msg.author = SimpleNamespace(id=999, bot=True)
+        wh_msg.components = []
+        wh_msg.flags = SimpleNamespace(ephemeral=False, loading=False)
+        wh_msg.interaction_metadata = SimpleNamespace(
+            type=discord.InteractionType.application_command,
+            original_response_message_id=210,
+        )
+
+        orig_schedule = cog._schedule_panel_bump
+        schedule_calls = []
+
+        def _spy_schedule(gid: int) -> None:
+            schedule_calls.append(gid)
+            orig_schedule(gid)
+
+        cog._schedule_panel_bump = _spy_schedule
+        try:
+            first_wh = cog.notify_panel_bump_message(wh_msg, allow_self_bot=True)
+            second_wh = cog.notify_panel_bump_message(wh_msg, allow_self_bot=True)
+            check(
+                first_wh is True
+                and second_wh is False
+                and schedule_calls == [GID]
+                and 210 in cog._bump_trigger_msgs.get(GID, set())
+                and GID in cog._panel_bump_tasks,
+                "/ai WebhookMessage(guild=None) 透過頻道快取還原伺服器並觸發置底，同 ID 重複通知精準去重",
+            )
+        finally:
+            cog._schedule_panel_bump = orig_schedule
+            cog._cancel_panel_bump(GID, force=True)
+
+        # DM 訊息（guild=None、非 WebhookMessage、channel 無 guild）絕不誤觸伺服器置底
+        dm_channel = SimpleNamespace(id=10, guild=None)
+        dm_msg = SimpleNamespace(
+            id=211,
+            guild=None,
+            channel=dm_channel,
+            author=SimpleNamespace(id=12345, bot=False),
+            flags=SimpleNamespace(ephemeral=False, loading=False),
+            components=[],
+        )
+        check(
+            cog.notify_panel_bump_message(dm_msg, allow_self_bot=True) is False and GID not in cog._panel_bump_tasks,
+            "DM 訊息（非 WebhookMessage）不會經由頻道 ID 誤還原為伺服器並誤觸置底",
+        )
+
+        # 3. 安全防護鐵律：面板本身、_sending_panel_guilds、ephemeral、loading、非 AI 自身訊息與未配置 MagicMock 絕不觸發置底
+        # (a) 已知面板 ID
+        cog._known_panel_msg_ids.append(220)
+        known_panel_msg = SimpleNamespace(
+            id=220, guild=guild, channel=SimpleNamespace(id=10, guild=guild),
+            author=SimpleNamespace(id=999, bot=True), components=[],
+            flags=SimpleNamespace(ephemeral=False, loading=False),
+        )
+        # (b) 帶 music:* 元件之面板訊息（即使 allow_self_bot=True）
+        comp_panel_msg = SimpleNamespace(
+            id=221, guild=guild, channel=SimpleNamespace(id=10, guild=guild),
+            author=SimpleNamespace(id=999, bot=True),
+            components=[SimpleNamespace(children=[SimpleNamespace(custom_id="music:pause")])],
+            flags=SimpleNamespace(ephemeral=False, loading=False),
+        )
+        # (c) _sending_panel_guilds 進行中
+        sending_blocked_msg = SimpleNamespace(
+            id=222, guild=guild, channel=SimpleNamespace(id=10, guild=guild),
+            author=SimpleNamespace(id=123, bot=False), components=[],
+            flags=SimpleNamespace(ephemeral=False, loading=False),
+        )
+        # (d) ephemeral=True / loading=True
+        ephemeral_msg = SimpleNamespace(
+            id=223, guild=guild, channel=SimpleNamespace(id=10, guild=guild),
+            author=SimpleNamespace(id=999, bot=True), components=[],
+            flags=SimpleNamespace(ephemeral=True, loading=False),
+        )
+        loading_msg = SimpleNamespace(
+            id=224, guild=guild, channel=SimpleNamespace(id=10, guild=guild),
+            author=SimpleNamespace(id=999, bot=True), components=[],
+            flags=SimpleNamespace(ephemeral=False, loading=True),
+        )
+        # (e) 非 AI 的本機器人一般訊息（例如自動回覆 / 音樂提示）
+        non_ai_self_msg = _GuardV27Message(225)
+
+        r_known = cog.notify_panel_bump_message(known_panel_msg, allow_self_bot=True)
+        r_comp = cog.notify_panel_bump_message(comp_panel_msg, allow_self_bot=True)
+        cog._sending_panel_guilds.add(GID)
+        try:
+            r_sending = cog.notify_panel_bump_message(sending_blocked_msg, allow_self_bot=True)
+        finally:
+            cog._sending_panel_guilds.discard(GID)
+        r_eph = cog.notify_panel_bump_message(ephemeral_msg, allow_self_bot=True)
+        r_load = cog.notify_panel_bump_message(loading_msg, allow_self_bot=True)
+        await cog.on_message(non_ai_self_msg)
+        r_non_ai_triggered = GID in cog._panel_bump_tasks
+
+        # (f) bot.get_cog("AI") 回傳未設定 return_value 之 MagicMock（truthy 但非 `is True`）絕不誤觸
+        bot.get_cog = MagicMock(return_value=MagicMock())
+        unconfigured_mock_msg = _GuardV27Message(226)
+        await cog.on_message(unconfigured_mock_msg)
+        r_mock_triggered = GID in cog._panel_bump_tasks
+
+        check(
+            r_known is False
+            and r_comp is False
+            and r_sending is False
+            and r_eph is False
+            and r_load is False
+            and r_non_ai_triggered is False
+            and r_mock_triggered is False
+            and GID not in cog._panel_bump_tasks,
+            "面板本身、_sending_panel_guilds、ephemeral、loading、非 AI 自身訊息與未配置 MagicMock 均嚴格攔截不觸發置底",
+        )
+
+        # 4. 長期記憶體邊界：KNOWN_PANEL_MSG_IDS_MAX、_record_bump_trigger_msg、history/rejected/locks 與 on_guild_remove
+        mem_cog = Music(MagicMock())
+        # 4a. _known_panel_msg_ids 容量上限
+        for idx in range(music_mod.KNOWN_PANEL_MSG_IDS_MAX + 50):
+            mem_cog._known_panel_msg_ids.append(10000 + idx)
+        check(
+            len(mem_cog._known_panel_msg_ids) == music_mod.KNOWN_PANEL_MSG_IDS_MAX
+            and (10000 not in mem_cog._known_panel_msg_ids)
+            and (10000 + music_mod.KNOWN_PANEL_MSG_IDS_MAX + 49 in mem_cog._known_panel_msg_ids),
+            f"_known_panel_msg_ids 遵守上限 KNOWN_PANEL_MSG_IDS_MAX={music_mod.KNOWN_PANEL_MSG_IDS_MAX} 並保留最新項目",
+        )
+
+        # 4b. _record_bump_trigger_msg 容量修剪與去重
+        cap = music_mod.BUMP_TRIGGER_MSGS_MAX_PER_GUILD
+        for mid in range(1, cap + 1):
+            mem_cog._record_bump_trigger_msg(9001, mid)
+        dup_mid = mem_cog._record_bump_trigger_msg(9001, cap)
+        added_over = mem_cog._record_bump_trigger_msg(9001, cap + 1)
+        triggers_9001 = mem_cog._bump_trigger_msgs.get(9001, set())
+        check(
+            dup_mid is False
+            and added_over is True
+            and len(triggers_9001) == (cap // 2) + 1
+            and (1 not in triggers_9001)
+            and ((cap + 1) in triggers_9001),
+            f"_record_bump_trigger_msg 達上限 {cap} 時正確去重並修剪保留較新半數",
+        )
+
+        # 4c. _record_guild_panel_history 與 _record_rejected_track 與 _prune_idle_guild_caches 上限
+        hist_cap = music_mod.GUILD_PANEL_HISTORY_MAX_PER_GUILD
+        for mid in range(1, hist_cap + 10):
+            mem_cog._record_guild_panel_history(9002, 10, mid)
+        hist_9002 = mem_cog._guild_panel_history.get(9002, set())
+
+        rej_cap = music_mod.REJECTED_TRACK_KEYS_MAX
+        for idx in range(rej_cap + 25):
+            mem_cog._record_rejected_track(SimpleNamespace(identifier=f"trk_{idx}"), guild_id=9002)
+
+        lock_cap = music_mod.GUILD_LOCKS_MAX_IDLE
+        for gid_i in range(1, lock_cap + 15):
+            mem_cog._panel_locks[gid_i] = asyncio.Lock()
+            mem_cog._guild_failover_locks[gid_i] = asyncio.Lock()
+        mem_cog.panel_messages[1] = (10, 20)  # 活躍伺服器鎖必須保留
+        mem_cog._guild_active_node[2] = "node1"
+        mem_cog._prune_idle_guild_caches()
+
+        check(
+            len(hist_9002) == hist_cap
+            and (10, hist_cap + 9) in hist_9002
+            and len(mem_cog._rejected_track_keys) == rej_cap
+            and (9002, "trk_0") not in mem_cog._rejected_track_keys
+            and (9002, f"trk_{rej_cap + 24}") in mem_cog._rejected_track_keys
+            and 1 in mem_cog._panel_locks
+            and len(mem_cog._panel_locks) == 1
+            and 2 in mem_cog._guild_failover_locks
+            and len(mem_cog._guild_failover_locks) == 1,
+            "_record_guild_panel_history、_record_rejected_track 與 _prune_idle_guild_caches 均確實收斂上限",
+        )
+
+        # 4d. on_guild_remove 徹底回收離服伺服器快取與任務
+        leave_gid = 9099
+        mem_cog.panel_messages[leave_gid] = (10, 50)
+        mem_cog._guild_panel_history[leave_gid] = {(10, 50)}
+        mem_cog._bump_trigger_msgs[leave_gid] = {51, 52}
+        mem_cog._bump_due_at[leave_gid] = 123.0
+        mem_cog._last_bump_at[leave_gid] = 100.0
+        mem_cog._last_progress_str[leave_gid] = "bar"
+        mem_cog._rate_limit_until[leave_gid] = 200.0
+        mem_cog._last_panel_edit_at[leave_gid] = 100.0
+        mem_cog._last_panel_state[leave_gid] = ("sig",)
+        mem_cog._track_overdue_since[leave_gid] = (fake_track("old"), 1.0)
+        mem_cog._panel_notices[leave_gid] = "notice"
+        mem_cog._panel_locks[leave_gid] = asyncio.Lock()
+        mem_cog._guild_failover_locks[leave_gid] = asyncio.Lock()
+        mem_cog._bumping_guilds.add(leave_gid)
+        mem_cog._sending_panel_guilds.add(leave_gid)
+        mem_cog._connecting_guilds.add(leave_gid)
+        mem_cog._failing_over_guilds.add(leave_gid)
+        dummy_notice_task = asyncio.create_task(asyncio.sleep(10))
+        dummy_bump_task = asyncio.create_task(asyncio.sleep(10))
+        mem_cog._panel_notice_tasks[leave_gid] = dummy_notice_task
+        mem_cog._panel_bump_tasks[leave_gid] = dummy_bump_task
+
+        await mem_cog.on_guild_remove(SimpleNamespace(id=leave_gid))
+        await asyncio.sleep(0)
+
+        check(
+            leave_gid not in mem_cog.panel_messages
+            and leave_gid not in mem_cog._guild_panel_history
+            and leave_gid not in mem_cog._bump_trigger_msgs
+            and leave_gid not in mem_cog._bump_due_at
+            and leave_gid not in mem_cog._last_bump_at
+            and leave_gid not in mem_cog._last_progress_str
+            and leave_gid not in mem_cog._rate_limit_until
+            and leave_gid not in mem_cog._last_panel_edit_at
+            and leave_gid not in mem_cog._last_panel_state
+            and leave_gid not in mem_cog._track_overdue_since
+            and leave_gid not in mem_cog._panel_notices
+            and leave_gid not in mem_cog._panel_locks
+            and leave_gid not in mem_cog._guild_failover_locks
+            and leave_gid not in mem_cog._bumping_guilds
+            and leave_gid not in mem_cog._sending_panel_guilds
+            and leave_gid not in mem_cog._connecting_guilds
+            and leave_gid not in mem_cog._failing_over_guilds
+            and dummy_notice_task.cancelled()
+            and dummy_bump_task.cancelled(),
+            "on_guild_remove 徹底清理離服伺服器的所有面板快取、鎖字典與背景任務",
+        )
+    finally:
+        cog._cancel_panel_bump(GID, force=True)
+        music_mod.PANEL_BUMP_DELAY = old_delay
+        music_mod.PANEL_BUMP_COOLDOWN = old_cooldown
+
+
 async def main_async():
     await test_panel_abandon()
     await test_import_flow()
@@ -607,8 +906,10 @@ async def main_async():
     await test_track_end_guard()
     await test_loop_button_and_no_autoskip()
     await test_sticky_panel_auto_bump()
+    await test_sticky_panel_ai_and_memory_bounds()
     await test_session_lost_recovery()
     await test_bug_fixes()
+    await test_youtube_playlist_full_merge()
 
 
 # ---------- 測試 10：Lavalink Session 失效（404）自動復原 ----------
@@ -1904,6 +2205,369 @@ def test_youtube_playlist_helpers():
     check(res.tracks[0].playable.identifier == "a1", "YouTube 曲目攜帶 Lavalink Playable，不需再搜尋")
     yt_fallback_trk = music_mod.YouTubeTrack(title="測試備援曲", playable=None, search_text="https://www.youtube.com/watch?v=fallback123")
     check(yt_fallback_trk.search_query() == "https://www.youtube.com/watch?v=fallback123", "YouTubeTrack 支援 search_text 備援搜尋文字")
+
+    # 新版 lockupViewModel + continuationItemViewModel 解析與多頁補齊回歸測試
+    def _mk_lockup(vid: str, title: str, author: str = "作者", duration_str: str = "3:26", *, is_live: bool = False):
+        badges = []
+        if is_live:
+            badges.append({"thumbnailBadgeViewModel": {"badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE", "text": "LIVE"}})
+        elif duration_str:
+            badges.append({"thumbnailBadgeViewModel": {"badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT", "text": duration_str}})
+        return {
+            "lockupViewModel": {
+                "contentId": vid,
+                "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                "contentImage": {
+                    "thumbnailViewModel": {
+                        "overlays": [{"thumbnailBottomOverlayViewModel": {"badges": badges}}]
+                    }
+                },
+                "metadata": {
+                    "lockupMetadataViewModel": {
+                        "title": {"content": title},
+                        "metadata": {
+                            "contentMetadataViewModel": {
+                                "metadataRows": [
+                                    {"metadataParts": [{"text": {"content": author}}]}
+                                ]
+                            }
+                        },
+                    }
+                },
+            }
+        }
+
+    def _mk_cont_vm(token: str, ctp: str = "ctp_tok"):
+        return {
+            "continuationItemViewModel": {
+                "continuationCommand": {
+                    "innertubeCommand": {
+                        "clickTrackingParams": ctp,
+                        "continuationCommand": {"token": token},
+                    }
+                }
+            }
+        }
+
+    # 測試 initial JSON：itemSectionRenderer 有 100 筆影片 + 真正接續 token；sectionListRenderer 尾端另有推薦清單 token 不可誤採
+    sample_page1 = {
+        "contents": {
+            "twoColumnBrowseResultsRenderer": {
+                "tabs": [
+                    {
+                        "tabRenderer": {
+                            "selected": True,
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "itemSectionRenderer": {
+                                                "contents": [
+                                                    _mk_lockup(f"vid_{i:03d}", f"Song {i}", f"Artist {i}", "3:26")
+                                                    for i in range(1, 101)
+                                                ]
+                                                + [
+                                                    _mk_lockup("[Deleted video]" if False else "del_1", "[Deleted video]"),
+                                                    _mk_lockup("live_1", "24h Stream", is_live=True),
+                                                    _mk_cont_vm("TOKEN_PAGE_2", "ctp_p2"),
+                                                ]
+                                            }
+                                        },
+                                        _mk_cont_vm("WRONG_SHELF_TOKEN", "ctp_wrong"),
+                                    ]
+                                }
+                            },
+                        }
+                    }
+                ]
+            }
+        }
+    }
+    p1_items, p1_cont = music_mod._extract_yt_page_items_and_token(sample_page1)
+    check(len(p1_items) == 103, "新版 lockupViewModel 初始頁正確擷取 itemSectionRenderer 項目（含過濾項與續頁項）")
+    check(p1_cont == ("TOKEN_PAGE_2", "ctp_p2"), "僅採納播放清單容器的 continuationItemViewModel，不誤抓頁尾推薦分頁")
+
+    parsed_ok, skipped_ok = music_mod._parse_yt_playlist_item_renderer(p1_items[0])
+    check(
+        parsed_ok is not None
+        and skipped_ok is False
+        and parsed_ok.identifier == "vid_001"
+        and parsed_ok.author == "Artist 1"
+        and parsed_ok.length == 206000
+        and parsed_ok.uri == "https://www.youtube.com/watch?v=vid_001",
+        "lockupViewModel 正確萃取標題、作者、時長(206,000 ms)、影片 ID 與網址",
+    )
+    _, skipped_del = music_mod._parse_yt_playlist_item_renderer(p1_items[100])
+    _, skipped_live = music_mod._parse_yt_playlist_item_renderer(p1_items[101])
+    _, skipped_cont = music_mod._parse_yt_playlist_item_renderer(p1_items[102])
+    check(skipped_del is True and skipped_live is True and skipped_cont is False, "刪除影片與直播標記正確記為略過，分頁物件不計入略過")
+
+    # 測試傳統 playlistVideoRenderer + continuationItemRenderer 亦維持相容
+    classic_pvr = {
+        "playlistVideoRenderer": {
+            "videoId": "classic_111",
+            "title": {"runs": [{"text": "Classic Song"}]},
+            "shortBylineText": {"runs": [{"text": "Classic Artist"}]},
+            "lengthText": {"simpleText": "1:02:05"},
+        }
+    }
+    parsed_classic, skipped_classic = music_mod._parse_yt_playlist_item_renderer(classic_pvr)
+    check(
+        parsed_classic is not None
+        and not skipped_classic
+        and parsed_classic.title == "Classic Song"
+        and parsed_classic.author == "Classic Artist"
+        and parsed_classic.length == 3725000,
+        "相容解析傳統 playlistVideoRenderer（含超過 1 小時之 h:mm:ss 時長）",
+    )
+
+    # 測試三頁（共 250 首）continuationItemViewModel 分頁抓取
+    import yt_dlp as _real_ytdlp
+
+    class _FakeTabIE:
+        def _extract_data(self, url, pid):
+            return sample_page1, {"INNERTUBE_API_KEY": "k"}
+
+        def _extract_delegated_session_id(self, ytcfg, data):
+            return None
+
+        def _extract_visitor_data(self, data, ytcfg=None):
+            return "vis_1"
+
+        def generate_api_headers(self, **kw):
+            return {}
+
+        def _build_api_continuation_query(self, token, ctp):
+            return {"continuation": token}
+
+        def _extract_response(self, *, item_id, query, headers, ytcfg, check_get_keys):
+            tok = query.get("continuation")
+            if tok == "TOKEN_PAGE_2":
+                return {
+                    "onResponseReceivedActions": [
+                        {
+                            "appendContinuationItemsAction": {
+                                "continuationItems": [
+                                    _mk_lockup(f"vid_{i:03d}", f"Song {i}", f"Artist {i}", "3:40")
+                                    for i in range(101, 201)
+                                ]
+                                + [_mk_cont_vm("TOKEN_PAGE_3", "ctp_p3")]
+                            }
+                        }
+                    ]
+                }
+            if tok == "TOKEN_PAGE_3":
+                return {
+                    "onResponseReceivedEndpoints": [
+                        {
+                            "appendContinuationItemsAction": {
+                                "continuationItems": [
+                                    _mk_lockup(f"vid_{i:03d}", f"Song {i}", f"Artist {i}", "4:10")
+                                    for i in range(201, 251)
+                                ]
+                            }
+                        }
+                    ]
+                }
+            raise AssertionError(f"unexpected continuation token: {tok}")
+
+    class _FakeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get_info_extractor(self, name):
+            return _FakeTabIE()
+
+        def extract_info(self, *a, **kw):
+            raise AssertionError("不應退回會遺漏 continuationItemViewModel 的舊 extract_info")
+
+    orig_ydl_cls = _real_ytdlp.YoutubeDL
+    _real_ytdlp.YoutubeDL = _FakeYDL
+    try:
+        all_tracks, trunc_all, skip_all = Music._fetch_youtube_playlist_via_ytdlp(
+            "https://www.youtube.com/playlist?list=PLTEST123", 500
+        )
+        check(
+            len(all_tracks) == 250
+            and not trunc_all
+            and skip_all == 2
+            and all_tracks[0].identifier == "vid_001"
+            and all_tracks[199].identifier == "vid_200"
+            and all_tracks[249].identifier == "vid_250",
+            "YouTubeTab 分頁擷取可跨過第 1 頁 100 首上限完整取回第 2、3 頁共 250 首曲目",
+        )
+    finally:
+        _real_ytdlp.YoutubeDL = orig_ydl_cls
+
+
+async def test_youtube_playlist_full_merge():
+    import yt_dlp as _real_ytdlp
+
+    def _mk_lockup(vid: str, title: str, author: str = "作者", duration_str: str = "4:10"):
+        return {
+            "lockupViewModel": {
+                "contentId": vid,
+                "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                "contentImage": {
+                    "thumbnailViewModel": {
+                        "overlays": [
+                            {"thumbnailBottomOverlayViewModel": {"badges": [{"thumbnailBadgeViewModel": {"text": duration_str}}]}}
+                        ]
+                    }
+                },
+                "metadata": {
+                    "lockupMetadataViewModel": {
+                        "title": {"content": title},
+                        "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [{"text": {"content": author}}]}]}},
+                    }
+                },
+            }
+        }
+
+    def _mk_cont_vm(token: str, ctp: str = "ctp_tok"):
+        return {
+            "continuationItemViewModel": {
+                "continuationCommand": {
+                    "innertubeCommand": {"clickTrackingParams": ctp, "continuationCommand": {"token": token}}
+                }
+            }
+        }
+
+    p1 = {
+        "contents": {
+            "twoColumnBrowseResultsRenderer": {
+                "tabs": [
+                    {
+                        "tabRenderer": {
+                            "selected": True,
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "itemSectionRenderer": {
+                                                "contents": [
+                                                    _mk_lockup(f"vid_{i:03d}", f"Song {i}", f"Artist {i}", "3:26")
+                                                    for i in range(1, 101)
+                                                ]
+                                                + [_mk_cont_vm("TOKEN_P2", "ctp_p2")]
+                                            }
+                                        }
+                                    ]
+                                }
+                            },
+                        }
+                    }
+                ]
+            }
+        }
+    }
+
+    class _FakeTabIE:
+        def _extract_data(self, url, pid):
+            return p1, {"INNERTUBE_API_KEY": "k"}
+
+        def _extract_delegated_session_id(self, ytcfg, data):
+            return None
+
+        def _extract_visitor_data(self, data, ytcfg=None):
+            return "vis_1"
+
+        def generate_api_headers(self, **kw):
+            return {}
+
+        def _build_api_continuation_query(self, token, ctp):
+            return {"continuation": token}
+
+        def _extract_response(self, *, item_id, query, headers, ytcfg, check_get_keys):
+            return {
+                "onResponseReceivedActions": [
+                    {
+                        "appendContinuationItemsAction": {
+                            "continuationItems": [
+                                _mk_lockup(f"vid_{i:03d}", f"Song {i}", f"Artist {i}", "4:10")
+                                for i in range(101, 251)
+                            ]
+                        }
+                    }
+                ]
+            }
+
+    class _FakeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get_info_extractor(self, name):
+            return _FakeTabIE()
+
+    orig_ydl_cls = _real_ytdlp.YoutubeDL
+    _real_ytdlp.YoutubeDL = _FakeYDL
+    try:
+        # 模擬 Lavalink 僅回傳前 100 首，_fetch_youtube_playlist 自動合併補齊第 101–250 首並保留前 100 首 Playable
+        cog_merge = make_cog(FakePlayer())
+        ll_first_100 = [
+            SimpleNamespace(
+                title=f"Song {i}",
+                author=f"LL Artist {i}",
+                identifier=f"vid_{i:03d}",
+                uri=f"https://www.youtube.com/watch?v=vid_{i:03d}",
+                length=200000,
+                is_stream=False,
+                encoded=f"enc_{i:03d}",
+                source="youtube",
+            )
+            for i in range(1, 101)
+        ]
+        fake_pl_cls = music_mod.wavelink.Playlist
+
+        class _FakePlaylist(fake_pl_cls):
+            def __init__(self, tracks):
+                self._tracks = tracks
+
+            @property
+            def tracks(self):
+                return self._tracks
+
+        cog_merge._fetch_tracks_with_fallback = AsyncMock(return_value=_FakePlaylist(ll_first_100))
+
+        merged_res = await cog_merge._fetch_youtube_playlist(
+            "https://www.youtube.com/playlist?list=PLTEST123", 1000, supplement_all=True
+        )
+        check(
+            len(merged_res.tracks) == 250
+            and merged_res.tracks[0].playable is not None
+            and merged_res.tracks[99].playable is not None
+            and merged_res.tracks[100].playable is None
+            and merged_res.tracks[100].identifier == "vid_101"
+            and merged_res.tracks[249].identifier == "vid_250",
+            "_fetch_youtube_playlist 保留 Lavalink 前 100 首 Playable 並自動補齊第 101–250 首",
+        )
+        td_ll = cog_merge._youtube_track_to_playlist_dict(merged_res.tracks[0])
+        td_sup = cog_merge._youtube_track_to_playlist_dict(merged_res.tracks[249])
+        check(
+            td_ll is not None
+            and td_ll.get("encoded") == "enc_001"
+            and td_sup is not None
+            and td_sup.get("title") == "Song 250"
+            and td_sup.get("author") == "Artist 250"
+            and td_sup.get("length") == 250000
+            and td_sup.get("identifier") == "vid_250"
+            and td_sup.get("uri") == "https://www.youtube.com/watch?v=vid_250",
+            "_youtube_track_to_playlist_dict 完整保留補齊曲目之作者、時長、ID 與網址",
+        )
+    finally:
+        _real_ytdlp.YoutubeDL = orig_ydl_cls
 
 
 def main():

@@ -20,6 +20,7 @@ import discord
 from discord import app_commands, ui
 from discord.ext import commands, tasks
 
+import cogs.database as _db_mod
 from cogs.sanitize import redact_secrets
 from utils.nodes import (
     LavalinkNodeConfig,
@@ -133,6 +134,13 @@ PANEL_RATE_LIMIT_BACKOFF = 15.0
 PANEL_BUMP_DELAY = float(os.getenv('PANEL_BUMP_DELAY', '6.0'))
 PANEL_BUMP_COOLDOWN = float(os.getenv('PANEL_BUMP_COOLDOWN', '12.0'))
 
+# 長期運行記憶體邊界上限（避免快取、歷史面板與鎖集合隨長期跨服播放無限成長）
+KNOWN_PANEL_MSG_IDS_MAX = 200
+BUMP_TRIGGER_MSGS_MAX_PER_GUILD = 256
+GUILD_PANEL_HISTORY_MAX_PER_GUILD = 20
+REJECTED_TRACK_KEYS_MAX = 500
+GUILD_LOCKS_MAX_IDLE = 128
+
 # Lavalink Session 失效（REST 回傳 404 /v4/sessions/...）時，強制重連 WebSocket 後等待新 Session 就緒的逾時秒數；
 # 超過這個時間仍未收到 node_ready，就允許下一次偵測再觸發一次重置。
 SESSION_RESET_TIMEOUT = float(os.getenv('SESSION_RESET_TIMEOUT', '30'))
@@ -199,14 +207,19 @@ def parse_youtube_playlist_url(text: str | None) -> str | None:
 
 @dataclass(slots=True)
 class YouTubeTrack:
-    """YouTube 清單中的單一曲目：直接攜帶 Lavalink 已解析好的 Playable，或 search_text 供備援解析。"""
+    """YouTube 清單中的單一曲目：直接攜帶 Lavalink 已解析好的 Playable，或備援中繼資料與搜尋文字。"""
 
     title: str
     playable: Any = None
     search_text: str | None = None
+    author: str = ""
+    uri: str | None = None
+    identifier: str = ""
+    length: int = 0
+    artwork: str | None = None
 
     def search_query(self) -> str:
-        return self.search_text or self.title
+        return self.search_text or self.uri or self.title
 
 
 @dataclass(slots=True)
@@ -216,6 +229,302 @@ class YouTubeFetchResult:
     tracks: list[YouTubeTrack]
     truncated: bool
     skipped: int
+
+
+def _yt_extract_text(node: Any) -> str:
+    """從 YouTube Innertube JSON 的文字節點（content / simpleText / runs）安全取出純文字。"""
+    if isinstance(node, str):
+        return node
+    if not isinstance(node, dict):
+        return ""
+    if isinstance(node.get("content"), str):
+        return node["content"]
+    if isinstance(node.get("simpleText"), str):
+        return node["simpleText"]
+    runs = node.get("runs")
+    if isinstance(runs, list):
+        return "".join(str(r.get("text") or "") for r in runs if isinstance(r, dict))
+    return ""
+
+
+def _parse_yt_duration_ms(raw: Any) -> int:
+    """將 YouTube 時間字串（例如 4:31、1:02:15）或秒數換算為毫秒；無效或非時間字串回傳 0。"""
+    if raw is None or isinstance(raw, bool):
+        return 0
+    if isinstance(raw, (int, float)):
+        return max(0, int(round(float(raw) * 1000)))
+    s = str(raw).strip()
+    if not s:
+        return 0
+    if ":" in s:
+        parts = s.split(":")
+        if 2 <= len(parts) <= 4 and all(p.isdigit() for p in parts):
+            secs = 0
+            for p in parts:
+                secs = secs * 60 + int(p)
+            return secs * 1000
+        return 0
+    if s.isdigit():
+        return int(s) * 1000
+    try:
+        val = float(s)
+        return max(0, int(round(val * 1000))) if val >= 0 else 0
+    except ValueError:
+        return 0
+
+
+def _extract_yt_continuation_token(obj: Any, *, max_depth: int = 10) -> tuple[str, str | None] | None:
+    """從 YouTube 新舊分頁物件（continuationItemViewModel / continuationItemRenderer / nextContinuationData）取出 (token, clickTrackingParams)。"""
+    if max_depth <= 0 or obj is None:
+        return None
+    if isinstance(obj, dict):
+        cc = obj.get("continuationCommand")
+        if isinstance(cc, dict):
+            tok = cc.get("token")
+            if isinstance(tok, str) and tok:
+                return tok, obj.get("clickTrackingParams")
+        ncd = obj.get("nextContinuationData")
+        if isinstance(ncd, dict):
+            tok = ncd.get("continuation")
+            if isinstance(tok, str) and tok:
+                return tok, ncd.get("clickTrackingParams")
+        for val in obj.values():
+            if isinstance(val, (dict, list)):
+                found = _extract_yt_continuation_token(val, max_depth=max_depth - 1)
+                if found is not None:
+                    return found
+    elif isinstance(obj, list):
+        for val in obj:
+            if isinstance(val, (dict, list)):
+                found = _extract_yt_continuation_token(val, max_depth=max_depth - 1)
+                if found is not None:
+                    return found
+    return None
+
+
+def _parse_yt_playlist_item_renderer(item: Any) -> tuple[YouTubeTrack | None, bool]:
+    """解析單筆 YouTube 播放清單項目，相容新版 lockupViewModel 與舊版 playlistVideoRenderer。
+
+    回傳 (YouTubeTrack | None, was_skipped)：
+    - 有效一般影片回傳 (YouTubeTrack, False)。
+    - 已刪除／私人／無效／直播或即將首播影片回傳 (None, True)。
+    - 分頁標記或非影片容器項目回傳 (None, False)。
+    """
+    if not isinstance(item, dict):
+        return None, False
+
+    _live_labels = frozenset({"LIVE", "直播", "UPCOMING", "PREMIERE", "即將首播", "首播"})
+
+    lvm = item.get("lockupViewModel")
+    if isinstance(lvm, dict):
+        ctype = str(lvm.get("contentType") or "")
+        if ctype and ctype != "LOCKUP_CONTENT_TYPE_VIDEO":
+            return None, False
+        vid = str(lvm.get("contentId") or "").strip()
+        lmeta = ((lvm.get("metadata") or {}).get("lockupMetadataViewModel") or {})
+        title = _yt_extract_text(lmeta.get("title")).strip()
+        if not title or title.lower() in YT_INVALID_TITLES or not vid:
+            return None, True
+
+        overlays = (((lvm.get("contentImage") or {}).get("thumbnailViewModel") or {}).get("overlays")) or []
+        duration_ms = 0
+        is_live = False
+        for ov in overlays:
+            if not isinstance(ov, dict):
+                continue
+            badges = ((ov.get("thumbnailBottomOverlayViewModel") or {}).get("badges")) or []
+            for badge in badges:
+                tbm = (badge.get("thumbnailBadgeViewModel") or {}) if isinstance(badge, dict) else {}
+                b_style = str(tbm.get("badgeStyle") or "").upper()
+                b_text = str(tbm.get("text") or "").strip()
+                icon_names = " ".join(
+                    str((src.get("clientResource") or {}).get("imageName") or "")
+                    for src in ((tbm.get("icon") or {}).get("sources") or [])
+                    if isinstance(src, dict)
+                ).upper()
+                if "LIVE" in b_style or b_text.upper() in _live_labels or "LIVE" in icon_names:
+                    is_live = True
+                    break
+                parsed_ms = _parse_yt_duration_ms(b_text)
+                if parsed_ms > 0 and duration_ms == 0:
+                    duration_ms = parsed_ms
+            if is_live:
+                break
+        if is_live:
+            return None, True
+
+        author = ""
+        rows = ((((lmeta.get("metadata") or {}).get("contentMetadataViewModel") or {}).get("metadataRows")) or [])
+        for row in rows:
+            parts = (row.get("metadataParts") or []) if isinstance(row, dict) else []
+            for part in parts:
+                if isinstance(part, dict):
+                    cand = _yt_extract_text(part.get("text")).strip()
+                    if cand:
+                        author = cand
+                        break
+            if author:
+                break
+        if not author:
+            a11y = str(((lmeta.get("image") or {}).get("decoratedAvatarViewModel") or {}).get("a11yLabel") or "").strip()
+            for prefix in ("Go to channel ", "前往頻道 "):
+                if a11y.startswith(prefix):
+                    author = a11y[len(prefix):].strip()
+                    break
+
+        uri = f"https://www.youtube.com/watch?v={vid}"
+        return (
+            YouTubeTrack(
+                title=title,
+                playable=None,
+                search_text=uri,
+                author=author,
+                uri=uri,
+                identifier=vid,
+                length=duration_ms,
+                artwork=f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+            ),
+            False,
+        )
+
+    pvr = item.get("playlistVideoRenderer") or item.get("playlistPanelVideoRenderer")
+    if isinstance(pvr, dict):
+        vid = str(pvr.get("videoId") or "").strip()
+        title = _yt_extract_text(pvr.get("title")).strip()
+        if not title or title.lower() in YT_INVALID_TITLES or not vid:
+            return None, True
+        if pvr.get("upcomingEventData"):
+            return None, True
+        for ov in (pvr.get("thumbnailOverlays") or []):
+            if not isinstance(ov, dict):
+                continue
+            tsr = ov.get("thumbnailOverlayTimeStatusRenderer")
+            if isinstance(tsr, dict):
+                ov_style = str(tsr.get("style") or "").upper()
+                ov_text = _yt_extract_text(tsr.get("text")).strip().upper()
+                if ov_style in ("LIVE", "UPCOMING") or ov_text in _live_labels:
+                    return None, True
+        author = (_yt_extract_text(pvr.get("shortBylineText")) or _yt_extract_text(pvr.get("longBylineText"))).strip()
+        duration_ms = _parse_yt_duration_ms(pvr.get("lengthSeconds")) or _parse_yt_duration_ms(
+            _yt_extract_text(pvr.get("lengthText"))
+        )
+        uri = f"https://www.youtube.com/watch?v={vid}"
+        return (
+            YouTubeTrack(
+                title=title,
+                playable=None,
+                search_text=uri,
+                author=author,
+                uri=uri,
+                identifier=vid,
+                length=duration_ms,
+                artwork=f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+            ),
+            False,
+        )
+
+    return None, False
+
+
+def _extract_yt_page_items_and_token(data: Any) -> tuple[list[Any], tuple[str, str | None] | None]:
+    """從 YouTube 初始網頁 JSON 或續頁 Innertube 回應擷取 (曲目原始項目清單, 下一頁 token 資訊)。
+
+    刻意只提取實際承載播放清單曲目容器（playlistVideoListRenderer / 含影片項目的 itemSectionRenderer）
+    所附帶的 continuation token，避免誤抓頁尾推薦清單（sectionListRenderer）的分頁權杖。
+    """
+    if not isinstance(data, dict):
+        return [], None
+
+    def _find_cont_in_list(seq: Any, extra_conts: Any = None) -> tuple[str, str | None] | None:
+        if isinstance(seq, list):
+            for elem in seq:
+                if isinstance(elem, dict) and (
+                    "continuationItemViewModel" in elem or "continuationItemRenderer" in elem
+                ):
+                    tok = _extract_yt_continuation_token(elem)
+                    if tok is not None:
+                        return tok
+        if extra_conts is not None:
+            return _extract_yt_continuation_token(extra_conts)
+        return None
+
+    # 1. 續頁回應格式：onResponseReceivedActions / onResponseReceivedEndpoints
+    for action_key in ("onResponseReceivedActions", "onResponseReceivedEndpoints"):
+        actions = data.get(action_key)
+        if isinstance(actions, list):
+            for act in actions:
+                if not isinstance(act, dict):
+                    continue
+                ci = (act.get("appendContinuationItemsAction") or {}).get("continuationItems")
+                if isinstance(ci, list):
+                    return ci, _find_cont_in_list(ci)
+
+    # 2. 傳統續頁格式：continuationContents
+    cc = data.get("continuationContents")
+    if isinstance(cc, dict):
+        for cont_key in ("playlistVideoListContinuation", "itemSectionContinuation", "gridContinuation"):
+            block = cc.get(cont_key)
+            if isinstance(block, dict):
+                items = block.get("contents") or block.get("items") or []
+                if isinstance(items, list):
+                    return items, _find_cont_in_list(items, block.get("continuations"))
+
+    # 3. 初始頁面格式：tabs -> selected tab -> sectionListRenderer -> itemSectionRenderer
+    tabs = ((data.get("contents") or {}).get("twoColumnBrowseResultsRenderer") or {}).get("tabs") or []
+    selected_tab = None
+    for tab_wrap in tabs:
+        if not isinstance(tab_wrap, dict):
+            continue
+        tab = tab_wrap.get("tabRenderer") or tab_wrap.get("expandableTabRenderer")
+        if not isinstance(tab, dict):
+            continue
+        if tab.get("selected"):
+            selected_tab = tab
+            break
+        if selected_tab is None and tab.get("content"):
+            selected_tab = tab
+
+    if isinstance(selected_tab, dict):
+        tab_content = selected_tab.get("content") or {}
+        slr = tab_content.get("sectionListRenderer") or {}
+        for sec in (slr.get("contents") or []):
+            if not isinstance(sec, dict):
+                continue
+            isr = sec.get("itemSectionRenderer")
+            if not isinstance(isr, dict):
+                continue
+            ic = isr.get("contents") or []
+            if not isinstance(ic, list):
+                continue
+            # 3a. 舊版 playlistVideoListRenderer
+            for elem in ic:
+                if isinstance(elem, dict) and isinstance(elem.get("playlistVideoListRenderer"), dict):
+                    pvl = elem["playlistVideoListRenderer"]
+                    pvl_items = pvl.get("contents") or []
+                    tok = _find_cont_in_list(pvl_items, pvl.get("continuations")) or _find_cont_in_list(
+                        ic, isr.get("continuations")
+                    )
+                    return pvl_items, tok
+            # 3b. 新版直接在 itemSectionRenderer.contents 放置 lockupViewModel + continuationItemViewModel
+            has_video_items = any(
+                isinstance(elem, dict)
+                and (
+                    "lockupViewModel" in elem
+                    or "playlistVideoRenderer" in elem
+                    or "playlistPanelVideoRenderer" in elem
+                )
+                for elem in ic
+            )
+            if has_video_items:
+                return ic, _find_cont_in_list(ic, isr.get("continuations"))
+
+        rgr = tab_content.get("richGridRenderer")
+        if isinstance(rgr, dict):
+            rg_items = rgr.get("contents") or []
+            if isinstance(rg_items, list):
+                return rg_items, _find_cont_in_list(rg_items, rgr.get("continuations"))
+
+    return [], None
 
 
 def filter_youtube_tracks(playables: list[Any] | None, limit: int) -> YouTubeFetchResult:
@@ -2321,7 +2630,7 @@ class Music(commands.Cog):
         self._bump_trigger_msgs: dict[int, set[int]] = {}
         self._bumping_guilds: set[int] = set()
         self._sending_panel_guilds: set[int] = set()
-        self._known_panel_msg_ids: deque[int] = deque(maxlen=200)
+        self._known_panel_msg_ids: deque[int] = deque(maxlen=KNOWN_PANEL_MSG_IDS_MAX)
         self._guild_panel_history: dict[int, set[tuple[int, int]]] = {}
         self._panel_locks: dict[int, asyncio.Lock] = {}
         # 第 7 週新增：Spotify 服務（整個 Cog 共用一個 aiohttp session）與各伺服器的背景匯入任務。
@@ -3647,6 +3956,7 @@ class Music(commands.Cog):
                 f"▶️ [Session 復原] {'重新銜接直播' if is_stream else f'從 {format_position(start_ms)} 恢復播放'}"
                 f"「{getattr(track, 'title', '?')}」 (guild_id={guild_id})"
             )
+            player._suppress_next_track_stat = True
             await player.play(
                 track,
                 replace=True,
@@ -4342,6 +4652,7 @@ class Music(commands.Cog):
         new_player._play_seq = getattr(new_player, "_play_seq", 0) + 1
         new_player._is_current_stream = is_stream
         self._reset_player_position_state(new_player, start_ms=seek_ms)
+        new_player._suppress_next_track_stat = True
 
         try:
             await new_player.play(
@@ -4734,6 +5045,13 @@ class Music(commands.Cog):
         started_track = getattr(payload, "track", None)
         if started_track is not None:
             player._started_track = started_track
+        if getattr(player, "_suppress_next_track_stat", False):
+            player._suppress_next_track_stat = False
+        else:
+            try:
+                _db_mod.increment_bot_stat("songs_played")
+            except Exception as exc:
+                print(f"⚠️ [統計] 更新累計播放歌曲數失敗: {exc}")
         node_obj = getattr(player, "node", None)
         if node_obj is not None and getattr(node_obj, "identifier", None):
             self._guild_active_node[player.guild.id] = str(node_obj.identifier)
@@ -5756,8 +6074,13 @@ class Music(commands.Cog):
     def _fetch_youtube_playlist_via_ytdlp(
         url: str, limit: int
     ) -> tuple[list[YouTubeTrack], bool, int]:
-        """在背景執行緒中使用 yt-dlp 進行平坦解析（extract_flat），快速取得播放清單曲目列表。"""
+        """在背景執行緒中解析 YouTube 播放清單完整分頁，支援新版 lockupViewModel + continuationItemViewModel 接續抓取。"""
+        from urllib.parse import parse_qs, urlparse
         import yt_dlp
+
+        parsed = urlparse(url)
+        list_ids = parse_qs(parsed.query).get("list") or []
+        playlist_id = list_ids[0].strip() if list_ids else ""
 
         ydl_opts = {
             "extract_flat": "in_playlist",
@@ -5771,6 +6094,65 @@ class Music(commands.Cog):
         truncated = False
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                if playlist_id:
+                    try:
+                        ie = ydl.get_info_extractor("YoutubeTab")
+                        data, ytcfg = ie._extract_data(url, playlist_id)
+                        if isinstance(data, dict):
+                            raw_items, cont_info = _extract_yt_page_items_and_token(data)
+                            delegated_sid = ie._extract_delegated_session_id(ytcfg, data)
+                            visitor_data = ie._extract_visitor_data(data, ytcfg)
+                            seen_tokens: set[str] = set()
+                            max_pages = 30
+                            for page_num in range(1, max_pages + 1):
+                                for raw_item in raw_items:
+                                    trk, was_skipped = _parse_yt_playlist_item_renderer(raw_item)
+                                    if was_skipped:
+                                        skipped += 1
+                                        continue
+                                    if trk is None:
+                                        continue
+                                    if len(tracks) >= limit:
+                                        truncated = True
+                                        break
+                                    tracks.append(trk)
+                                if truncated or not cont_info:
+                                    break
+                                token, ctp = cont_info
+                                if not token or token in seen_tokens:
+                                    break
+                                seen_tokens.add(token)
+                                headers = ie.generate_api_headers(
+                                    ytcfg=ytcfg,
+                                    delegated_session_id=delegated_sid,
+                                    visitor_data=visitor_data,
+                                )
+                                query = ie._build_api_continuation_query(token, ctp)
+                                resp = ie._extract_response(
+                                    item_id=f"{playlist_id} page {page_num + 1}",
+                                    query=query,
+                                    headers=headers,
+                                    ytcfg=ytcfg,
+                                    check_get_keys=(
+                                        "continuationContents",
+                                        "onResponseReceivedActions",
+                                        "onResponseReceivedEndpoints",
+                                    ),
+                                )
+                                if not resp:
+                                    break
+                                visitor_data = ie._extract_visitor_data(resp) or visitor_data
+                                raw_items, cont_info = _extract_yt_page_items_and_token(resp)
+                                if not raw_items and not cont_info:
+                                    break
+                            if tracks or skipped > 0:
+                                return tracks, truncated, skipped
+                    except Exception as page_exc:
+                        print(f">>> YouTube 分頁直連解析失敗，改用標準 yt-dlp extract_info：{page_exc}")
+                        tracks = []
+                        skipped = 0
+                        truncated = False
+
                 info = ydl.extract_info(url, download=False)
                 if not info:
                     return [], False, 0
@@ -5789,15 +6171,31 @@ class Music(commands.Cog):
                     if len(tracks) >= limit:
                         truncated = True
                         break
-                    vid = entry.get("id")
+                    vid = str(entry.get("id") or "").strip()
                     url_item = f"https://www.youtube.com/watch?v={vid}" if vid else entry.get("url")
-                    tracks.append(YouTubeTrack(title=title, playable=None, search_text=url_item or title))
+                    author = str(entry.get("channel") or entry.get("uploader") or "").strip()
+                    duration_ms = _parse_yt_duration_ms(entry.get("duration"))
+                    artwork = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else None
+                    tracks.append(
+                        YouTubeTrack(
+                            title=title,
+                            playable=None,
+                            search_text=url_item or title,
+                            author=author,
+                            uri=url_item,
+                            identifier=vid,
+                            length=duration_ms,
+                            artwork=artwork,
+                        )
+                    )
         except Exception as e:
             print(f">>> yt-dlp extract_info 例外：{e}")
         return tracks, truncated, skipped
 
-    async def _fetch_youtube_playlist(self, url: str, limit: int) -> YouTubeFetchResult:
-        """透過 Lavalink 解析 YouTube 播放清單；若 Lavalink 節點失敗或未回傳完整清單，自動以 yt-dlp 平坦解析備援。"""
+    async def _fetch_youtube_playlist(
+        self, url: str, limit: int, *, supplement_all: bool = False
+    ) -> YouTubeFetchResult:
+        """透過 Lavalink 解析 YouTube 播放清單；若節點僅回傳單頁（如 100 首）或失敗，自動以分頁解析補齊全部曲目。"""
         playables = None
         try:
             found = await asyncio.wait_for(self._fetch_tracks_with_fallback(url), timeout=IMPORT_SEARCH_TIMEOUT * 2)
@@ -5809,20 +6207,76 @@ class Music(commands.Cog):
         except Exception as e:
             print(f">>> Lavalink 播放清單解析失敗，準備切換至 yt-dlp 備援：{e}")
 
-        if playables:
-            filtered = filter_youtube_tracks(list(playables), limit)
-            if filtered.tracks:
-                return filtered
+        filtered = (
+            filter_youtube_tracks(list(playables), limit)
+            if playables
+            else YouTubeFetchResult(tracks=[], truncated=False, skipped=0)
+        )
+        raw_count = len(playables) if playables else 0
+        need_supplement = not filtered.tracks or (
+            len(filtered.tracks) < limit and (supplement_all or raw_count >= 80)
+        )
+        if not need_supplement:
+            return filtered
 
-        # Lavalink 無法載入或回傳空清單時，使用 yt-dlp flat 模式備援解析
         try:
-            tracks, truncated, skipped = await asyncio.to_thread(
+            yt_tracks, yt_truncated, yt_skipped = await asyncio.to_thread(
                 self._fetch_youtube_playlist_via_ytdlp, url, limit
             )
-            return YouTubeFetchResult(tracks=tracks, truncated=truncated, skipped=skipped)
         except Exception as e:
             print(f">>> yt-dlp 備援解析播放清單失敗：{e}")
-            return YouTubeFetchResult(tracks=[], truncated=False, skipped=0)
+            return filtered if filtered.tracks else YouTubeFetchResult(tracks=[], truncated=False, skipped=0)
+
+        if not filtered.tracks:
+            return YouTubeFetchResult(tracks=yt_tracks, truncated=yt_truncated, skipped=yt_skipped)
+        if not yt_tracks:
+            return filtered
+
+        live_ids = {
+            str(getattr(pl, "identifier", "") or "").strip()
+            for pl in (playables or [])
+            if getattr(pl, "is_stream", False) and getattr(pl, "identifier", None)
+        }
+        playable_by_id: dict[str, YouTubeTrack] = {}
+        for yt in filtered.tracks:
+            ident = str(getattr(yt.playable, "identifier", None) or yt.identifier or "").strip()
+            if ident and ident not in playable_by_id:
+                playable_by_id[ident] = yt
+
+        if len(yt_tracks) >= len(filtered.tracks):
+            merged: list[YouTubeTrack] = []
+            truncated = yt_truncated or filtered.truncated
+            for yt in yt_tracks:
+                ident = str(yt.identifier or "").strip()
+                if ident and ident in live_ids:
+                    continue
+                if len(merged) >= limit:
+                    truncated = True
+                    break
+                if ident and ident in playable_by_id:
+                    merged.append(playable_by_id[ident])
+                else:
+                    merged.append(yt)
+            return YouTubeFetchResult(
+                tracks=merged,
+                truncated=truncated,
+                skipped=max(filtered.skipped, yt_skipped),
+            )
+
+        seen_ids = set(playable_by_id.keys()) | live_ids
+        combined = list(filtered.tracks)
+        truncated = filtered.truncated
+        for yt in yt_tracks:
+            ident = str(yt.identifier or "").strip()
+            if ident and ident in seen_ids:
+                continue
+            if len(combined) >= limit:
+                truncated = True
+                break
+            if ident:
+                seen_ids.add(ident)
+            combined.append(yt)
+        return YouTubeFetchResult(tracks=combined, truncated=truncated, skipped=filtered.skipped)
 
     @staticmethod
     def _classify_search_exception(error: Exception) -> tuple[str, bool]:
@@ -6159,7 +6613,7 @@ class Music(commands.Cog):
                     new_msg = await target_channel.send(view=view)
                     self._known_panel_msg_ids.append(new_msg.id)
                     self.panel_messages[guild_id] = (target_channel.id, new_msg.id)
-                    self._guild_panel_history.setdefault(guild_id, set()).add((target_channel.id, new_msg.id))
+                    self._record_guild_panel_history(guild_id, target_channel.id, new_msg.id)
                     self._cancel_panel_bump(guild_id)
                     pos = getattr(player, "position", 0)
                     length = getattr(player.current, "length", 0)
@@ -6219,6 +6673,7 @@ class Music(commands.Cog):
         self._rate_limit_until.pop(guild_id, None)
         self._last_panel_edit_at.pop(guild_id, None)
         self._last_panel_state.pop(guild_id, None)
+        self._track_overdue_since.pop(guild_id, None)
         task = self._panel_notice_tasks.pop(guild_id, None)
         if task and not task.done():
             task.cancel()
@@ -6251,6 +6706,7 @@ class Music(commands.Cog):
         if keep_id is not None:
             await self._cleanup_old_panels(guild_id, keep_message_id=keep_id)
         self._guild_panel_history.pop(guild_id, None)
+        self._prune_idle_guild_caches()
         return had_panel
 
     # ---------- 控制面板防洗版自動置底（Sticky Panel） ----------
@@ -6271,6 +6727,57 @@ class Music(commands.Cog):
             lock = asyncio.Lock()
             self._panel_locks[guild_id] = lock
         return lock
+
+    def _record_guild_panel_history(self, guild_id: int, channel_id: int, message_id: int) -> None:
+        """記錄伺服器同場播放曾發送之面板 (channel_id, message_id)，並維持單伺服器上限避免長期殘留膨脹。"""
+        history = self._guild_panel_history.setdefault(guild_id, set())
+        history.add((channel_id, message_id))
+        if len(history) > GUILD_PANEL_HISTORY_MAX_PER_GUILD:
+            newest = sorted(history, key=lambda item: item[1])[-GUILD_PANEL_HISTORY_MAX_PER_GUILD:]
+            history.clear()
+            history.update(newest)
+
+    def _record_bump_trigger_msg(self, guild_id: int, message_id: int) -> bool:
+        """記錄觸發置底的訊息 ID 並進行去重與容量修剪；若該 ID 已記錄過則回傳 False。"""
+        triggers = self._bump_trigger_msgs.setdefault(guild_id, set())
+        if message_id in triggers:
+            return False
+        if len(triggers) >= BUMP_TRIGGER_MSGS_MAX_PER_GUILD:
+            keep_recent = sorted(triggers)[-(BUMP_TRIGGER_MSGS_MAX_PER_GUILD // 2):]
+            triggers.clear()
+            triggers.update(keep_recent)
+        triggers.add(message_id)
+        return True
+
+    def _prune_idle_guild_caches(self) -> None:
+        """清理閒置且不再活躍的每伺服器鎖，避免長期跨服運行導致鎖字典無限成長。"""
+        if len(self._panel_locks) > GUILD_LOCKS_MAX_IDLE:
+            active_panel_guilds = (
+                set(self.panel_messages.keys())
+                | self._bumping_guilds
+                | self._sending_panel_guilds
+                | set(self._panel_bump_tasks.keys())
+                | set(self._import_tasks.keys())
+            )
+            for gid in list(self._panel_locks.keys()):
+                if gid in active_panel_guilds:
+                    continue
+                lock = self._panel_locks.get(gid)
+                if lock is not None and not lock.locked():
+                    self._panel_locks.pop(gid, None)
+
+        if len(self._guild_failover_locks) > GUILD_LOCKS_MAX_IDLE:
+            active_failover_guilds = (
+                self._failing_over_guilds
+                | set(self._active_guild_snapshots.keys())
+                | set(self._guild_active_node.keys())
+            )
+            for gid in list(self._guild_failover_locks.keys()):
+                if gid in active_failover_guilds:
+                    continue
+                lock = self._guild_failover_locks.get(gid)
+                if lock is not None and not lock.locked():
+                    self._guild_failover_locks.pop(gid, None)
 
     def _is_panel_message(self, message: discord.Message) -> bool:
         """檢查訊息是否為音樂控制面板（透過已知 ID 或內部按鈕 custom_id 辨識）。"""
@@ -6351,6 +6858,8 @@ class Music(commands.Cog):
                 continue
             if await self._delete_panel_message(ch, old_mid):
                 history.discard((old_cid, old_mid))
+        if not history:
+            self._guild_panel_history.pop(guild_id, None)
 
     def _cancel_panel_bump(self, guild_id: int, force: bool = False) -> None:
         """取消指定伺服器的面板自動置底等待任務並清空觸發訊息紀錄。
@@ -6426,7 +6935,7 @@ class Music(commands.Cog):
                 return
 
             channel_id, old_message_id = panel_info
-            self._guild_panel_history.setdefault(guild_id, set()).add((channel_id, old_message_id))
+            self._record_guild_panel_history(guild_id, channel_id, old_message_id)
             trigger_msgs = self._bump_trigger_msgs.get(guild_id)
             if trigger_msgs is not None:
                 trigger_msgs = {mid for mid in trigger_msgs if mid > old_message_id}
@@ -6481,7 +6990,7 @@ class Music(commands.Cog):
 
                 self._last_bump_at[guild_id] = time.monotonic()
                 self.panel_messages[guild_id] = (channel_id, new_msg.id)
-                self._guild_panel_history.setdefault(guild_id, set()).add((channel_id, new_msg.id))
+                self._record_guild_panel_history(guild_id, channel_id, new_msg.id)
                 remaining = {
                     mid for mid in (self._bump_trigger_msgs.get(guild_id) or set()) if mid > new_msg.id
                 }
@@ -6518,20 +7027,107 @@ class Music(commands.Cog):
             # 新面板發送成功後刪除所有舊面板（含本次 old_message_id 與任何先前未刪成功的舊面板）
             await self._cleanup_old_panels(guild_id, keep_message_id=new_msg.id, default_channel=channel)
 
+    def notify_panel_bump_message(
+        self,
+        message: discord.Message,
+        *,
+        allow_self_bot: bool = False,
+    ) -> bool:
+        """評估指定訊息是否應觸發控制面板防洗版自動置底（Sticky Panel），通過時排程置底並回傳 True。
+
+        提供予 on_message 與 AI Cog 主動通知共用（涵蓋 /ai defer 後編輯回覆與 Gateway 競態），
+        並透過所有安全防護與訊息 ID 去重，徹底杜絕自我置底無限迴圈與重複排程。
+        """
+        if message is None:
+            return False
+
+        msg_id = getattr(message, "id", None)
+        if msg_id is None:
+            return False
+
+        channel = getattr(message, "channel", None)
+        channel_id = getattr(channel, "id", None)
+        guild = getattr(message, "guild", None)
+        if guild is None:
+            if channel is not None:
+                guild = getattr(channel, "guild", None)
+            # discord.py 的 interaction.followup.send(..., wait=True) 回傳之 WebhookMessage
+            # 可能因 webhook 回應不含 guild_id 導致 message.guild 為 None，安全以頻道快取補回伺服器參考
+            if (
+                guild is None
+                and channel_id is not None
+                and (
+                    isinstance(message, discord.WebhookMessage)
+                    or getattr(message, "webhook_id", None) is not None
+                )
+            ):
+                resolved_ch = self.bot.get_channel(channel_id)
+                cand_guild = getattr(resolved_ch, "guild", None) if resolved_ch is not None else None
+                if isinstance(getattr(cand_guild, "id", None), int):
+                    guild = cand_guild
+        if guild is None:
+            return False
+
+        guild_id = getattr(guild, "id", None)
+        if guild_id is None:
+            return False
+
+        # 1. 正在發送面板期間，或訊息本身就是控制面板訊息時，絕不觸發置底（鐵律防自我置底無限迴圈）
+        if guild_id in self._sending_panel_guilds:
+            return False
+        if self._is_panel_message(message):
+            return False
+
+        # 2. 檢查該伺服器是否已有追蹤面板，且訊息位於同頻道並出現在面板下方
+        panel_info = self.panel_messages.get(guild_id)
+        if not panel_info:
+            return False
+        panel_channel_id, panel_msg_id = panel_info
+        if channel_id != panel_channel_id or msg_id <= panel_msg_id:
+            return False
+
+        # 3. 忽略 ephemeral 或互動 defer「思考中」（loading）的暫時訊息
+        flags = getattr(message, "flags", None)
+        if flags is not None and (getattr(flags, "ephemeral", False) or getattr(flags, "loading", False)):
+            return False
+
+        # 4. 非白名單（非 /music_queue 與 AI 回覆）時，忽略本機器人自己發送的訊息，
+        #    避免音樂狀態訊息、錯誤提示或自動回覆誤觸置底；其他機器人訊息照常觸發置底
+        if not allow_self_bot:
+            author = getattr(message, "author", None)
+            bot_user = getattr(self.bot, "user", None)
+            if (
+                author is not None
+                and bot_user is not None
+                and getattr(author, "id", None) == getattr(bot_user, "id", None)
+            ):
+                return False
+
+        # 5. 檢查播放器是否處於有效播放／暫停狀態
+        player = getattr(guild, "voice_client", None)
+        if not self._is_playback_active(player):
+            return False
+
+        # 6. 以訊息 ID 去重（避免 on_message 與 AI 主動通知重複排程）並啟動防抖置底
+        if not self._record_bump_trigger_msg(guild_id, msg_id):
+            return False
+        self._schedule_panel_bump(guild_id)
+        return True
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        """監聽點歌頻道的新訊息：當普通訊息出現在控制面板下方時，啟動防抖自動置底。"""
+        """監聽點歌頻道的新訊息：當普通訊息、播放佇列或 AI 回覆出現在控制面板下方時，啟動防抖自動置底。"""
         if message.guild is None:
             return
         guild_id = message.guild.id
 
-        # 1. 正在發送面板期間，或訊息本身就是控制面板訊息時，絕不觸發置底（防止自我觸發無限迴圈）
-        if guild_id in self._sending_panel_guilds:
+        # 尚未建立面板、正在發送面板或訊息本身就是控制面板時，立即略過（免去多餘判定與防自我觸發）
+        if guild_id not in self.panel_messages:
             return
-        if self._is_panel_message(message):
+        if guild_id in self._sending_panel_guilds or self._is_panel_message(message):
             return
 
-        # 檢查是否為 /music_queue 產生的公開佇列訊息（雖然為機器人訊息，但出現於面板下方時應觸發面板置底）
+        # 檢查是否為 /music_queue 產生的公開佇列訊息（優先存取 interaction_metadata，遵守 discord.py 2.4+ 規範）
         is_queue_message = False
         if hasattr(message, "interaction_metadata"):
             interaction_meta = message.interaction_metadata
@@ -6546,31 +7142,60 @@ class Music(commands.Cog):
                     is_queue_message = True
                     break
 
-        author = getattr(message, "author", None)
-        if not is_queue_message and author is not None:
-            # 僅忽略本機器人自己發送的非 queue 訊息（避免自我觸發置底迴圈）；
-            # 其他機器人（如 Jockie Music、Mee6 等）發送的訊息出現在面板下方時照常觸發置底
-            if self.bot.user is not None and getattr(author, "id", None) == getattr(self.bot.user, "id", None):
-                return
+        # 檢查是否為 AI 模組產生的回覆訊息（嚴格以 `is True` 判定，避免未配置之 MagicMock 誤判）
+        is_ai_message = False
+        if not is_queue_message:
+            author = getattr(message, "author", None)
+            bot_user = getattr(self.bot, "user", None)
+            if (
+                author is not None
+                and bot_user is not None
+                and getattr(author, "id", None) == getattr(bot_user, "id", None)
+            ):
+                try:
+                    ai_cog = self.bot.get_cog("AI")
+                    is_ai_fn = getattr(ai_cog, "_is_ai_generated_message", None) if ai_cog is not None else None
+                    if callable(is_ai_fn):
+                        is_ai_message = (is_ai_fn(message) is True)
+                except Exception:
+                    is_ai_message = False
 
-        panel_info = self.panel_messages.get(guild_id)
-        if not panel_info:
-            return
-        panel_channel_id, panel_msg_id = panel_info
-        if message.channel.id != panel_channel_id or message.id <= panel_msg_id:
-            return
+        self.notify_panel_bump_message(message, allow_self_bot=(is_queue_message or is_ai_message))
 
-        # 2. 忽略 ephemeral 或互動 defer「思考中」（loading）的暫時訊息
-        flags = getattr(message, "flags", None)
-        if flags is not None and (getattr(flags, "ephemeral", False) or getattr(flags, "loading", False)):
+    @commands.Cog.listener()
+    async def on_guild_remove(self, guild: discord.Guild):
+        """機器人離開伺服器時清理該伺服器之所有音樂執行期快取與任務，避免記憶體長期殘留。"""
+        guild_id = getattr(guild, "id", None)
+        if guild_id is None:
             return
-
-        player = getattr(message.guild, "voice_client", None)
-        if not self._is_playback_active(player):
-            return
-
-        self._bump_trigger_msgs.setdefault(guild_id, set()).add(message.id)
-        self._schedule_panel_bump(guild_id)
+        self._cancel_import(guild_id)
+        self._cancel_empty_channel_timer(guild_id)
+        self._cancel_panel_bump(guild_id, force=True)
+        self._cancel_guild_control_views(guild_id)
+        self._clear_guild_snapshot(guild_id)
+        self.panel_messages.pop(guild_id, None)
+        self._pending_panel_interaction.pop(guild_id, None)
+        self._guild_panel_history.pop(guild_id, None)
+        self._last_bump_at.pop(guild_id, None)
+        self._last_progress_str.pop(guild_id, None)
+        self._rate_limit_until.pop(guild_id, None)
+        self._last_panel_edit_at.pop(guild_id, None)
+        self._last_panel_state.pop(guild_id, None)
+        self._track_overdue_since.pop(guild_id, None)
+        self._panel_notices.pop(guild_id, None)
+        notice_task = self._panel_notice_tasks.pop(guild_id, None)
+        if notice_task is not None and not notice_task.done():
+            notice_task.cancel()
+        self._bumping_guilds.discard(guild_id)
+        self._sending_panel_guilds.discard(guild_id)
+        self._connecting_guilds.discard(guild_id)
+        self._failing_over_guilds.discard(guild_id)
+        panel_lock = self._panel_locks.get(guild_id)
+        if panel_lock is not None and not panel_lock.locked():
+            self._panel_locks.pop(guild_id, None)
+        failover_lock = self._guild_failover_locks.get(guild_id)
+        if failover_lock is not None and not failover_lock.locked():
+            self._guild_failover_locks.pop(guild_id, None)
 
     def _handle_trigger_message_deleted(self, guild_id: int | None, message_id: int | None) -> None:
         """當面板下方的暫時訊息被刪除且無其他觸發訊息時，取消不必要的置底重發。"""
@@ -6919,6 +7544,36 @@ class Music(commands.Cog):
     # ==========================================================
     # 用戶歌單（User Playlists）曲目序列化與解析輔助方法
     # ==========================================================
+    def _youtube_track_to_playlist_dict(self, yt_trk: YouTubeTrack) -> dict | None:
+        """將 YouTubeTrack（含 Lavalink Playable 或分頁補齊中繼資料）轉換為可存入個人歌單的字典。"""
+        if yt_trk is None:
+            return None
+        if yt_trk.playable:
+            if self._is_live_track(yt_trk.playable):
+                return None
+            return self._playable_to_playlist_dict(yt_trk.playable)
+        uri = (yt_trk.uri or yt_trk.search_text or "").strip()
+        ident = (yt_trk.identifier or "").strip()
+        if not ident and uri:
+            m = re.search(r"(?:v=|youtu\.be/|shorts/|embed/|live/)([a-zA-Z0-9_-]{11})", uri)
+            if m:
+                ident = m.group(1)
+        if not uri and ident:
+            uri = f"https://www.youtube.com/watch?v={ident}"
+        artwork = yt_trk.artwork or get_track_artwork(
+            {"uri": uri, "identifier": ident, "source": "youtube"}
+        )
+        return {
+            "title": yt_trk.title,
+            "author": yt_trk.author or "未知作者",
+            "uri": uri,
+            "length": max(0, int(yt_trk.length or 0)),
+            "identifier": ident,
+            "source": "youtube",
+            "artwork": artwork,
+            "query": uri or yt_trk.title,
+        }
+
     @staticmethod
     def _playable_to_playlist_dict(track, fallback_query: str | None = None) -> dict:
         """將 wavelink.Playable（或相容曲目物件）轉為可寫入 SQLite user_playlists 的 dict。"""
@@ -7613,8 +8268,8 @@ class Music(commands.Cog):
                     curr_ch_id = getattr(interaction, "channel_id", None) or getattr(getattr(interaction, "channel", None), "id", None)
                     if (curr_ch_id is None or curr_ch_id == p_channel_id) and queue_msg_id > p_msg_id:
                         if self._is_playback_active(player):
-                            self._bump_trigger_msgs.setdefault(g_id, set()).add(queue_msg_id)
-                            self._schedule_panel_bump(g_id)
+                            if self._record_bump_trigger_msg(g_id, queue_msg_id):
+                                self._schedule_panel_bump(g_id)
         except Exception:
             pass
 
@@ -7851,6 +8506,10 @@ class Music(commands.Cog):
         if not getattr(player, "_retrying_mid_track", False):
             player._mid_track_retry_count = 0
             player._mid_track_retry_pos = 0
+        player._suppress_next_track_stat = bool(
+            getattr(player, "_retrying_live_stream", False)
+            or getattr(player, "_retrying_mid_track", False)
+        )
         # 開始播放時清除這首歌之前的拒絕鎖（例如上次播放被拒、這次重新播出）
         guild_obj = getattr(player, "guild", None)
         guild_id = guild_obj.id if guild_obj is not None else None
@@ -7989,6 +8648,15 @@ class Music(commands.Cog):
             "view": view,
         }
 
+    def _record_rejected_track(self, track, guild_id: int | None = None) -> None:
+        """記錄遭拒絕操作之曲目鎖，並維持全域容量上限避免長期殘留膨脹。"""
+        if track is None:
+            return
+        key = self._rejection_key(track, guild_id)
+        self._rejected_track_keys[key] = True
+        while len(self._rejected_track_keys) > REJECTED_TRACK_KEYS_MAX:
+            self._rejected_track_keys.pop(next(iter(self._rejected_track_keys)), None)
+
     def _resolve_control_request(
         self, requester_id: int, allowed: bool, view=None, guild_id: int | None = None
     ) -> None:
@@ -8000,7 +8668,7 @@ class Music(commands.Cog):
         self._pending_requests.pop(self._control_request_key(guild_id, requester_id), None)
         track = getattr(view, "track", None) if view is not None else None
         if not allowed and track is not None:
-            self._rejected_track_keys[self._rejection_key(track, guild_id)] = True
+            self._record_rejected_track(track, guild_id)
 
     def _register_stop_vote(self, guild_id: int, view) -> None:
         self._stop_votes[guild_id] = view
@@ -8013,7 +8681,7 @@ class Music(commands.Cog):
         self._stop_votes.pop(guild_id, None)
         track = getattr(view, "track", None) if view is not None else None
         if not approved and track is not None:
-            self._rejected_track_keys[self._rejection_key(track, guild_id)] = True
+            self._record_rejected_track(track, guild_id)
 
     @staticmethod
     def _track_key(track) -> object:
@@ -8932,9 +9600,9 @@ class Music(commands.Cog):
 
         yt_url = parse_youtube_playlist_url(query)
         if yt_url:
-            rem_cap = PLAYLIST_MAX_TRACKS - len(current_tracks)
+            scan_limit = max(PLAYLIST_MAX_TRACKS, 1000)
             try:
-                fetch_res = await self._fetch_youtube_playlist(yt_url, rem_cap)
+                fetch_res = await self._fetch_youtube_playlist(yt_url, scan_limit, supplement_all=True)
             except Exception as e:
                 print(f">>> YouTube 歌單批次匯入失敗：{e}")
                 fetch_res = YouTubeFetchResult(tracks=[], truncated=False, skipped=0)
@@ -8948,19 +9616,9 @@ class Music(commands.Cog):
 
             track_dicts = []
             for yt_trk in fetch_res.tracks:
-                if yt_trk.playable and self._is_live_track(yt_trk.playable):
-                    continue
-                if yt_trk.playable:
-                    td = self._playable_to_playlist_dict(yt_trk.playable)
-                else:
-                    td = {
-                        "title": yt_trk.title,
-                        "author": "",
-                        "uri": yt_trk.search_text or "",
-                        "length": 0,
-                        "identifier": "",
-                    }
-                track_dicts.append(td)
+                td = self._youtube_track_to_playlist_dict(yt_trk)
+                if td is not None:
+                    track_dicts.append(td)
 
             if not track_dicts:
                 await self._ephemeral_error(
