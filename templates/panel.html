@@ -302,6 +302,10 @@
             <span class="tab-icon">🤖</span>
             <span>AI 智慧助手設定</span>
           </button>
+          <button class="nav-tab" data-tab="tab-manage">
+            <span class="tab-icon">🛡️</span>
+            <span>伺服器管理</span>
+          </button>
           <button class="nav-tab" data-tab="tab-commands">
             <span class="tab-icon">📜</span>
             <span>可用指令狀態</span>
@@ -502,6 +506,93 @@
               </button>
             </div>
           </form>
+        </div>
+
+        <!-- Tab: 伺服器管理模組 (Manage Module) -->
+        <div id="tab-manage" class="tab-pane">
+          <div class="pane-header">
+            <div class="tag">Manage Module</div>
+            <h2>🛡️ 伺服器管理</h2>
+          </div>
+
+          <div class="manage-sections-stack">
+            <!-- 訊息修改與刪除紀錄設定 -->
+            <section class="manage-section-card" aria-labelledby="manage-msg-history-heading">
+              <div class="manage-section-header">
+                <h3 id="manage-msg-history-heading" class="manage-section-title">📜 訊息修改與刪除紀錄</h3>
+                <div id="manage-msg-history-badges" class="manage-status-badges"></div>
+              </div>
+
+              <form id="form-manage-msg-history" class="panel-form" autocomplete="off">
+                <div class="form-group checkbox-group">
+                  <label class="custom-checkbox-label">
+                    <input type="checkbox" id="manage-msg-history-enabled" />
+                    <span>啟用訊息編輯與刪除紀錄</span>
+                  </label>
+                </div>
+
+                <div class="form-group">
+                  <label for="select-manage-msg-history-channel">訊息紀錄頻道</label>
+                  <div class="manage-channel-row">
+                    <select id="select-manage-msg-history-channel" class="form-control">
+                      <option value="">-- 未設定 --</option>
+                    </select>
+                    <button type="button" id="btn-create-manage-msg-channel" class="btn secondary manage-btn-auto-create">
+                      <span>✨ 自動建立</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="form-group checkbox-group">
+                  <label class="custom-checkbox-label">
+                    <input type="checkbox" id="manage-msg-history-admin-only" checked />
+                    <span>儲存時預設僅管理員可見（隱藏 @everyone）</span>
+                  </label>
+                </div>
+
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-save-setting">
+                    <span>儲存設定</span>
+                  </button>
+                  <button type="button" id="btn-clear-manage-msg-history" class="btn btn-clear-setting">
+                    <span>停用紀錄</span>
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            <!-- 成員警告紀錄管理 -->
+            <section class="manage-section-card" aria-labelledby="manage-warnings-heading">
+              <div class="manage-section-header pane-header-flex">
+                <h3 id="manage-warnings-heading" class="manage-section-title">⚠️ 成員警告紀錄</h3>
+                <button type="button" id="btn-open-manage-warn-modal" class="btn primary">
+                  <span>＋ 新增警告</span>
+                </button>
+              </div>
+
+              <div class="manage-warnings-toolbar">
+                <div class="manage-filter-member-wrap">
+                  <select id="select-manage-warn-filter-member" class="form-control" aria-label="篩選成員">
+                    <option value="">-- 所有成員 --</option>
+                  </select>
+                </div>
+                <input
+                  type="text"
+                  id="input-manage-warn-search"
+                  class="form-control manage-warn-search-input"
+                  autocomplete="off"
+                  placeholder="🔍 搜尋成員或警告原因..."
+                />
+                <button type="button" id="btn-manage-warnings-clear" class="btn btn-clear-setting manage-btn-clear-member" style="display: none;">
+                  <span>清空該成員警告</span>
+                </button>
+              </div>
+
+              <div id="manage-warnings-list-container" class="rule-cards-list">
+                <div class="empty-rules-hint">載入中...</div>
+              </div>
+            </section>
+          </div>
         </div>
 
         <!-- Tab 5: 可用指令清單 -->
@@ -968,6 +1059,7 @@
                     <label for="status-rotation-online-status">機器人上線狀態</label>
                     <select id="status-rotation-online-status" class="form-control">
                       <option value="online">🟢 線上 (Online)</option>
+                      <option value="mobile">📱 手機上線 (Mobile)</option>
                       <option value="idle">🌙 閒置 (Idle)</option>
                       <option value="dnd">⛔ 請勿打擾 (Do Not Disturb)</option>
                       <option value="invisible">👻 隱身 (Invisible)</option>
@@ -981,6 +1073,10 @@
                   <code>{users}</code><span>總成員數</span>
                   <code>{commands}</code><span>指令數</span>
                   <code>{latency}</code><span>延遲(ms)</span>
+                  <code>{command_uses}</code><span>指令累計使用次數</span>
+                  <code>{songs_played}</code><span>累計播放歌曲數</span>
+                  <code>{uptime}</code><span>運行時間</span>
+                  <code>{daily_checkins}</code><span>今日簽到人數</span>
                 </div>
 
                 <div class="status-items-header">
@@ -1406,6 +1502,44 @@
               <span>儲存設定</span>
             </button>
             <button type="button" id="modal-rr-cancel" class="btn secondary">
+              <span>取消</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- 新增成員警告 Modal 彈出視窗 -->
+    <div id="modal-manage-warn" class="modal-backdrop" style="display: none;" aria-hidden="true">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>⚠️ 新增成員警告</h3>
+          <button id="modal-manage-warn-close" class="btn-close-modal" type="button">&times;</button>
+        </div>
+        <form id="form-modal-manage-warn" class="modal-body" autocomplete="off">
+          <div class="form-group">
+            <label for="modal-manage-warn-member">目標成員</label>
+            <select id="modal-manage-warn-member" class="form-control" required>
+              <option value="">-- 請選擇成員 --</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="modal-manage-warn-reason">警告原因（最多 500 字）</label>
+            <textarea
+              id="modal-manage-warn-reason"
+              class="form-control"
+              rows="3"
+              maxlength="500"
+              autocomplete="off"
+              placeholder="請輸入警告原因..."
+              required
+            ></textarea>
+          </div>
+          <div class="modal-footer">
+            <button type="submit" id="btn-modal-manage-warn-submit" class="btn btn-save-setting">
+              <span>新增警告</span>
+            </button>
+            <button type="button" id="modal-manage-warn-cancel" class="btn secondary">
               <span>取消</span>
             </button>
           </div>

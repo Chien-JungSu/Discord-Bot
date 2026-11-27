@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import traceback
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -19,6 +20,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+import cogs.database as _db_mod
 from cogs.database import (
     build_panel_link_button,
     build_panel_link_view,
@@ -333,6 +335,123 @@ class FunView(discord.ui.View):
             await interaction.response.send_message("❌ 發生未知錯誤，已回報開發者。", ephemeral=True)
 
 
+def install_mobile_status_gateway_patch() -> None:
+    """掛載 Gateway IDENTIFY 補丁：當設定為手機上線狀態 (mobile) 時使用 Discord Android 客戶端識別。"""
+    try:
+        import discord.gateway as _gw
+        gw_cls = getattr(_gw, 'DiscordWebSocket', None)
+    except Exception:
+        return
+    if gw_cls is None or getattr(gw_cls, '_mobile_status_patched', False):
+        return
+
+    orig_from_client_desc = gw_cls.__dict__.get('from_client')
+    if not isinstance(orig_from_client_desc, classmethod):
+        return
+    orig_from_client_func = orig_from_client_desc.__func__
+    orig_identify = gw_cls.identify
+
+    @classmethod
+    async def _patched_from_client(cls, client, *args, **kwargs):
+        if getattr(client, '_force_gateway_identify', False):
+            client._force_gateway_identify = False
+            kwargs['resume'] = False
+            kwargs['session'] = None
+            kwargs['sequence'] = None
+            kwargs['gateway'] = None
+        return await orig_from_client_func(cls, client, *args, **kwargs)
+
+    async def _patched_identify(self):
+        try:
+            settings = _db_mod.get_bot_status_rotation_settings()
+            is_mobile = str(settings.get('online_status') or 'online').strip().lower() == 'mobile'
+        except Exception:
+            is_mobile = False
+
+        self._identify_mobile = is_mobile
+        desired_browser = 'Discord Android' if is_mobile else 'discord.py'
+        desired_device = 'Discord Android' if is_mobile else 'discord.py'
+
+        orig_send = self.send_as_json
+
+        async def _patched_send(payload, *send_args, **send_kwargs):
+            if isinstance(payload, dict) and payload.get('op') == getattr(self, 'IDENTIFY', 2):
+                d_obj = payload.get('d')
+                if isinstance(d_obj, dict):
+                    props = d_obj.get('properties')
+                    if isinstance(props, dict):
+                        props['browser'] = desired_browser
+                        props['device'] = desired_device
+                    if is_mobile:
+                        presence = d_obj.get('presence')
+                        if isinstance(presence, dict):
+                            presence['status'] = 'online'
+                        else:
+                            d_obj['presence'] = {
+                                'status': 'online',
+                                'game': None,
+                                'since': 0,
+                                'afk': False,
+                            }
+            return await orig_send(payload, *send_args, **send_kwargs)
+
+        self.send_as_json = _patched_send
+        try:
+            return await orig_identify(self)
+        finally:
+            self.send_as_json = orig_send
+
+    gw_cls.from_client = _patched_from_client
+    gw_cls.identify = _patched_identify
+    gw_cls._mobile_status_patched = True
+
+
+def format_uptime_short(total_seconds: float | None, *, connected: bool = True) -> str:
+    """將運行秒數格式化為單行精簡中文時間字串，供 Discord 狀態訊息使用。"""
+    if not connected or total_seconds is None:
+        return '離線中'
+    secs = max(0, int(total_seconds))
+    days, rem = divmod(secs, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, seconds = divmod(rem, 60)
+    if days > 0:
+        parts = [f'{days}天']
+        if hours > 0:
+            parts.append(f'{hours}小時')
+        if minutes > 0:
+            parts.append(f'{minutes}分')
+        return ''.join(parts)
+    if hours > 0:
+        parts = [f'{hours}小時']
+        if minutes > 0:
+            parts.append(f'{minutes}分')
+        return ''.join(parts)
+    if minutes > 0:
+        return f'{minutes}分{seconds}秒' if seconds > 0 else f'{minutes}分'
+    return f'{seconds}秒'
+
+
+def _resolve_bot_uptime_text(bot: commands.Bot | None) -> str:
+    """依優先順序取得機器人本次連線運行時間文字。"""
+    if bot is not None:
+        explicit_uptime = getattr(bot, 'uptime_seconds', None)
+        if isinstance(explicit_uptime, (int, float)) and math.isfinite(explicit_uptime):
+            return format_uptime_short(explicit_uptime, connected=True)
+    try:
+        from cogs.web_server import get_bot_uptime
+        uptime_secs, connected = get_bot_uptime()
+        if connected and uptime_secs is not None:
+            return format_uptime_short(uptime_secs, connected=True)
+    except Exception:
+        pass
+    if bot is not None:
+        started_mono = getattr(bot, '_status_started_monotonic', None)
+        is_ready_fn = getattr(bot, 'is_ready', None)
+        if isinstance(started_mono, (int, float)) and callable(is_ready_fn) and is_ready_fn():
+            return format_uptime_short(max(0.0, time.monotonic() - started_mono), connected=True)
+    return format_uptime_short(None, connected=False)
+
+
 def format_status_template(text: str, bot: commands.Bot | None = None) -> str:
     """將狀態訊息模板中的動態變數安全替換為即時統計數據（最多 128 字元）。"""
     raw = str(text or '').strip()
@@ -367,6 +486,21 @@ def format_status_template(text: str, bot: commands.Bot | None = None) -> str:
         .replace('{commands}', str(commands_count))
         .replace('{latency}', str(latency_ms))
     )
+
+    if '{uptime}' in rendered:
+        rendered = rendered.replace('{uptime}', _resolve_bot_uptime_text(bot))
+
+    if any(tok in rendered for tok in ('{command_uses}', '{songs_played}', '{daily_checkins}')):
+        try:
+            metrics = _db_mod.get_bot_runtime_metrics()
+        except Exception:
+            metrics = {'command_uses': 0, 'songs_played': 0, 'daily_checkins': 0}
+        rendered = (
+            rendered.replace('{command_uses}', str(metrics.get('command_uses', 0)))
+            .replace('{songs_played}', str(metrics.get('songs_played', 0)))
+            .replace('{daily_checkins}', str(metrics.get('daily_checkins', 0)))
+        )
+
     return rendered[:128]
 
 
@@ -386,9 +520,10 @@ def build_discord_activity(activity_type: str, text: str) -> discord.BaseActivit
 
 
 def resolve_discord_status(online_status: str) -> discord.Status:
-    """將狀態字串對應為 discord.Status。"""
+    """將狀態字串對應為 discord.Status（手機上線狀態需送出 Status.online 配合 Gateway Android 識別）。"""
     mapping = {
         'online': discord.Status.online,
+        'mobile': discord.Status.online,
         'idle': discord.Status.idle,
         'dnd': discord.Status.dnd,
         'invisible': discord.Status.invisible,
@@ -398,19 +533,77 @@ def resolve_discord_status(online_status: str) -> discord.Status:
 
 class General(commands.Cog):
     def __init__(self, bot: commands.Bot):
+        install_mobile_status_gateway_patch()
         self.bot = bot
         self._status_index = 0
+        self._last_gateway_reidentify_mono = 0.0
+        self._reapply_status_on_ready = False
+        if bot is not None and not hasattr(bot, '_status_started_monotonic'):
+            try:
+                bot._status_started_monotonic = time.monotonic()
+            except Exception:
+                pass
         self.status_settings = get_bot_status_rotation_settings()
         interval = max(10, int(self.status_settings.get('interval', 30)))
         self._status_rotation_loop.change_interval(seconds=interval)
 
     async def cog_load(self):
+        install_mobile_status_gateway_patch()
         if not self._status_rotation_loop.is_running():
             self._status_rotation_loop.start()
 
     def cog_unload(self):
         if self._status_rotation_loop.is_running():
             self._status_rotation_loop.cancel()
+
+    @commands.Cog.listener()
+    async def on_app_command_completion(self, interaction: discord.Interaction, command: Any = None):
+        """累計斜線與右鍵選單指令使用次數（嚴格排除按鈕、選單與自動補全等非指令互動）。"""
+        if interaction is None or getattr(interaction, 'type', None) != discord.InteractionType.application_command:
+            return
+        try:
+            _db_mod.increment_bot_stat('command_uses')
+        except Exception as exc:
+            print(f"⚠️ [統計] 更新指令累計使用次數失敗: {exc}")
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if self._reapply_status_on_ready:
+            self._reapply_status_on_ready = False
+            await self.apply_next_status()
+
+    async def _maybe_reidentify_for_mobile_toggle(self) -> bool:
+        """當手機圖示狀態與目前 Gateway session 不一致時，在安全條件下觸發重新 IDENTIFY。"""
+        if self.bot is None or self.bot.is_closed() or not self.bot.is_ready():
+            return False
+        ws = getattr(self.bot, 'ws', None)
+        current_mobile = getattr(ws, '_identify_mobile', None)
+        settings = self.status_settings or get_bot_status_rotation_settings()
+        target_mobile = str(settings.get('online_status') or 'online').strip().lower() == 'mobile'
+        if not isinstance(current_mobile, bool) or current_mobile == target_mobile:
+            return False
+        voice_clients = getattr(self.bot, 'voice_clients', None)
+        if isinstance(voice_clients, (list, tuple, set)) and len(voice_clients) > 0:
+            return False
+        now = time.monotonic()
+        if now - self._last_gateway_reidentify_mono < 6.0:
+            return False
+        close_fn = getattr(ws, 'close', None)
+        if getattr(ws, 'socket', None) is None or not callable(close_fn):
+            return False
+
+        self._last_gateway_reidentify_mono = now
+        self.bot._force_gateway_identify = True
+        self.bot._skip_next_uptime_reset_until = now + 15.0
+        self._reapply_status_on_ready = True
+        try:
+            await close_fn(code=4000)
+            return True
+        except Exception as exc:
+            self.bot._force_gateway_identify = False
+            self._reapply_status_on_ready = False
+            print(f"⚠️ [狀態輪替] 切換手機圖示重連失敗: {exc}")
+            return False
 
     async def apply_next_status(self) -> bool:
         """依序切換下一則機器人狀態訊息並更新 Discord Presence。"""
@@ -450,6 +643,11 @@ class General(commands.Cog):
         if self.bot is not None:
             await self.bot.wait_until_ready()
 
+    async def _apply_reloaded_settings_async(self):
+        reidentified = await self._maybe_reidentify_for_mobile_toggle()
+        if not reidentified:
+            await self.apply_next_status()
+
     def reload_settings(self):
         """從資料庫重新載入狀態訊息輪替設定，並立即套用最新狀態與輪替間隔。"""
         self.status_settings = get_bot_status_rotation_settings()
@@ -460,7 +658,7 @@ class General(commands.Cog):
         if self.bot is not None:
             loop = getattr(self.bot, 'loop', None)
             if loop is not None and loop.is_running() and self.bot.is_ready():
-                asyncio.run_coroutine_threadsafe(self.apply_next_status(), loop)
+                asyncio.run_coroutine_threadsafe(self._apply_reloaded_settings_async(), loop)
 
     @app_commands.command(name="ping", description="查看延遲")
     @app_commands.checks.cooldown(1, 10.0, key=lambda i: i.user.id)
@@ -660,6 +858,10 @@ class General(commands.Cog):
 
             preview = ' '.join(formatted)
             if to_bot:
+                get_cog = getattr(self.bot, "get_cog", None)
+                ai_cog = get_cog("AI") if callable(get_cog) else None
+                if ai_cog is not None and hasattr(ai_cog, "invalidate_application_emoji_cache"):
+                    ai_cog.invalidate_application_emoji_cache()
                 message = f"✅ 成功偷到{len(created)}個機器人表情符號: {preview}"
             else:
                 message = f"✅ 成功偷到{len(created)}個表情符號: {preview}"

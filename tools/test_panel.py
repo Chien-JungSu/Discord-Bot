@@ -243,11 +243,13 @@ def test_panel_user_without_manageable_guilds():
     assert 'tab-music' not in html
     assert 'tab-auto-reply' not in html
     assert 'tab-reaction-roles' not in html
+    assert 'tab-manage' not in html
     assert 'tab-commands' not in html
     assert 'tab-owner' not in html
     assert 'btn-save-setting' not in html
     assert 'btn-clear-setting' not in html
     assert 'modal-auto-reply' not in html
+    assert 'modal-manage-warn' not in html
 
 
 def test_panel_server_selection_navigation_and_confirm_modal():
@@ -704,6 +706,19 @@ class FakeElement {
   set innerHTML(val) {
     this._innerHTML = String(val || '');
     this.children = [];
+    if (this.tagName === 'SELECT') {
+      this.value = '';
+      const optRe = /<option\b([^>]*)>([\s\S]*?)<\/option>/gi;
+      let m;
+      while ((m = optRe.exec(this._innerHTML)) !== null) {
+        const opt = new FakeElement('option');
+        const valMatch = m[1].match(/\bvalue=["']([^"']*)["']/i);
+        opt.value = valMatch ? valMatch[1] : '';
+        opt.selected = /\bselected\b/i.test(m[1]);
+        opt.textContent = m[2];
+        this.appendChild(opt);
+      }
+    }
   }
   get innerHTML() {
     return this._innerHTML;
@@ -712,6 +727,12 @@ class FakeElement {
   getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }
   removeAttribute(k) { delete this.attributes[k]; }
   appendChild(child) {
+    if (child && child.tagName === '#FRAGMENT') {
+      const items = [...child.children];
+      child.children = [];
+      for (const item of items) this.appendChild(item);
+      return child;
+    }
     child.parentNode = this;
     this.children.push(child);
     if (this.tagName === 'SELECT' && child.tagName === 'OPTION' && (child.selected || this.children.length === 1)) {
@@ -836,6 +857,7 @@ global.document = {
     return [];
   },
   createElement: (tag) => new FakeElement(tag),
+  createDocumentFragment: () => new FakeElement('#fragment'),
   addEventListener: (type, fn) => {
     if (!docListeners[type]) docListeners[type] = [];
     docListeners[type].push(fn);
@@ -1533,6 +1555,9 @@ def test_status_rotation_owner_api_and_ui():
         assert 'status-rotation-items-list' in owner_html
         assert 'btn-add-status-item' in owner_html
         assert 'btn-reset-status-rotation' in owner_html
+        assert '<option value="mobile">' in owner_html
+        for token in ('{command_uses}', '{songs_played}', '{uptime}', '{daily_checkins}'):
+            assert token in owner_html
 
         res_get = owner_client.get('/api/panel/owner/status-rotation')
         assert res_get.status_code == 200
@@ -1573,7 +1598,33 @@ def test_status_rotation_owner_api_and_ui():
         fake_bot.get_cog.assert_called_with('General')
         assert fake_general_cog.reload_settings.called
 
-        # 5. 重設為預設清單
+        # 5. 重設為預設清單並支援儲存手機上線圖示狀態
+        res_mobile = owner_client.post(
+            '/api/panel/owner/status-rotation',
+            json={
+                'enabled': True,
+                'interval': 30,
+                'online_status': 'mobile',
+                'items': [{'type': 'playing', 'text': '運行 {uptime} | 指令 {command_uses}'}],
+            },
+        )
+        assert res_mobile.status_code == 200
+        assert res_mobile.get_json()['settings']['online_status'] == 'mobile'
+
+        fake_bot.voice_clients = [object()]
+        res_voice_defer = owner_client.post(
+            '/api/panel/owner/status-rotation',
+            json={
+                'enabled': True,
+                'interval': 30,
+                'online_status': 'online',
+                'items': [{'type': 'playing', 'text': '測試語音不中斷'}],
+            },
+        )
+        assert res_voice_defer.status_code == 200
+        assert '語音頻道播放中' in res_voice_defer.get_json()['message']
+        fake_bot.voice_clients = []
+
         res_reset = owner_client.post('/api/panel/owner/status-rotation', json={'action': 'reset'})
         assert res_reset.status_code == 200
         reset_settings = res_reset.get_json()['settings']
@@ -1586,6 +1637,1697 @@ def test_status_rotation_owner_api_and_ui():
         db._db_initialized = orig_db_init
         db._wal_initialized = orig_wal_init
         shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_status_rotation_metrics_and_mobile_status():
+    """驗證指令次數(排除按鈕)、累計播放歌曲、uptime、每日簽到歸零及手機圖示 Gateway 識別。"""
+    import datetime
+    import os
+    import shutil
+    import tempfile
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    import discord
+    import discord.gateway as gw
+    import cogs.database as db
+    from cogs.general import (
+        General,
+        format_status_template,
+        format_uptime_short,
+        install_mobile_status_gateway_patch,
+        resolve_discord_status,
+    )
+    from cogs.music import Music
+
+    def _run_coro(coro):
+        try:
+            while True:
+                yielded = coro.send(None)
+                if yielded is not None:
+                    raise RuntimeError(f'測試 coroutine 意外等待非同步物件: {yielded!r}')
+        except StopIteration as exc:
+            return exc.value
+
+    tmpdir = tempfile.mkdtemp()
+    orig_db_file = db.DB_FILE
+    orig_db_init = db._db_initialized
+    orig_wal_init = db._wal_initialized
+    try:
+        db.DB_FILE = os.path.join(tmpdir, 'test_status_metrics_mobile.db')
+        db._db_initialized = False
+        db._wal_initialized = False
+
+        fake_bot = SimpleNamespace(
+            guilds=[],
+            tree=SimpleNamespace(get_commands=lambda: []),
+            latency=0.025,
+            uptime_seconds=90061,  # 1天1小時1分1秒 -> 1天1小時1分
+            voice_clients=[],
+            ws=None,
+            is_closed=lambda: False,
+            is_ready=lambda: True,
+            loop=None,
+            change_presence=AsyncMock(),
+        )
+        cog = General(fake_bot)
+
+        # 1. {command_uses}：僅計算 application_command，嚴格排除 embed/container 按鈕 (component)、modal 與 autocomplete
+        _run_coro(cog.on_app_command_completion(SimpleNamespace(type=discord.InteractionType.application_command)))
+        _run_coro(cog.on_app_command_completion(SimpleNamespace(type=discord.InteractionType.application_command)))
+        _run_coro(cog.on_app_command_completion(SimpleNamespace(type=discord.InteractionType.component)))
+        _run_coro(cog.on_app_command_completion(SimpleNamespace(type=discord.InteractionType.modal_submit)))
+        _run_coro(cog.on_app_command_completion(SimpleNamespace(type=discord.InteractionType.autocomplete)))
+        _run_coro(cog.on_app_command_completion(None))
+        assert db.get_bot_stat('command_uses') == 2
+
+        # 2. {songs_played}：僅於實際開播計算，斷點續播/故障轉移不重複計算
+        music_bot = MagicMock()
+        music_bot.guilds = []
+        music_bot.user = SimpleNamespace(id=999)
+        music_cog = Music(music_bot)
+        music_cog._sync_panel = AsyncMock()
+        music_cog._snapshot_player_state = MagicMock()
+
+        normal_player = SimpleNamespace(guild=SimpleNamespace(id=123), node=None)
+        _run_coro(music_cog.on_wavelink_track_start(SimpleNamespace(player=normal_player, track=SimpleNamespace(title='Song A'))))
+        _run_coro(music_cog.on_wavelink_track_start(SimpleNamespace(player=normal_player, track=SimpleNamespace(title='Song B'))))
+        assert db.get_bot_stat('songs_played') == 2
+
+        # 模擬故障轉移/斷點續播抑制旗標
+        normal_player._suppress_next_track_stat = True
+        _run_coro(music_cog.on_wavelink_track_start(SimpleNamespace(player=normal_player, track=SimpleNamespace(title='Song B Resume'))))
+        assert db.get_bot_stat('songs_played') == 2
+        assert normal_player._suppress_next_track_stat is False
+
+        _run_coro(music_cog.on_wavelink_track_start(SimpleNamespace(player=normal_player, track=SimpleNamespace(title='Song C'))))
+        assert db.get_bot_stat('songs_played') == 3
+
+        # 3. {daily_checkins}：UTC+8 每日 00:00 歸零驗證
+        tz8 = datetime.timezone(datetime.timedelta(hours=8))
+        today_midnight_dt = datetime.datetime.now(tz8).replace(hour=0, minute=0, second=0, microsecond=0)
+        yesterday_ts = (today_midnight_dt - datetime.timedelta(seconds=10)).timestamp()
+        today_early_ts = (today_midnight_dt + datetime.timedelta(seconds=5)).timestamp()
+        today_later_ts = (today_midnight_dt + datetime.timedelta(seconds=60)).timestamp()
+        today_eval_ts = (today_midnight_dt + datetime.timedelta(hours=23, minutes=59, seconds=59)).timestamp()
+        next_midnight_ts = (today_midnight_dt + datetime.timedelta(days=1)).timestamp()
+
+        db.claim_economy_daily(1001, yesterday_ts, 100, 20, 200)
+        db.claim_economy_daily(1002, today_early_ts, 100, 20, 200)
+        db.claim_economy_daily(1003, today_later_ts, 100, 20, 200)
+        assert db.get_daily_checkin_count(today_eval_ts) == 2
+        assert db.get_daily_checkin_count(next_midnight_ts) == 0
+
+        # 4. {uptime} 格式化與四種新動態變數整體模板渲染
+        assert format_uptime_short(42) == '42秒'
+        assert format_uptime_short(60) == '1分'
+        assert format_uptime_short(95) == '1分35秒'
+        assert format_uptime_short(3600) == '1小時'
+        assert format_uptime_short(90061) == '1天1小時1分'
+        assert format_uptime_short(None, connected=False) == '離線中'
+
+        rendered = format_status_template(
+            '指令 {command_uses} 次 | 播歌 {songs_played} 首 | 上線 {uptime} | 今日簽到 {daily_checkins} 人',
+            fake_bot,
+        )
+        assert rendered == '指令 2 次 | 播歌 3 首 | 上線 1天1小時1分 | 今日簽到 2 人'
+
+        # 5. 手機圖示狀態：resolve_discord_status、IDENTIFY properties['browser']='Discord Android' 與切換重連
+        assert resolve_discord_status('mobile') == discord.Status.online
+        install_mobile_status_gateway_patch()
+
+        sent_payloads = []
+
+        async def _capture_send(payload, *args, **kwargs):
+            sent_payloads.append(payload)
+
+        def _make_fake_ws():
+            ws = object.__new__(gw.DiscordWebSocket)
+            ws.token = 'fake_token'
+            ws.shard_id = None
+            ws.shard_count = None
+            ws._initial_identify = True
+            ws._connection = SimpleNamespace(_activity=None, _status='online', _intents=None)
+            ws.call_hooks = AsyncMock()
+            ws.send_as_json = _capture_send
+            ws.socket = object()
+            ws.close = AsyncMock()
+            return ws
+
+        db.save_bot_status_rotation_settings({
+            'enabled': True,
+            'interval': 30,
+            'online_status': 'mobile',
+            'items': [{'type': 'playing', 'text': '手機上線中'}],
+        })
+        ws_mobile = _make_fake_ws()
+        _run_coro(ws_mobile.identify())
+        assert ws_mobile._identify_mobile is True
+        assert sent_payloads[-1]['d']['properties']['browser'] == 'Discord Android'
+        assert sent_payloads[-1]['d']['properties']['device'] == 'Discord Android'
+        assert sent_payloads[-1]['d']['presence']['status'] == 'online'
+
+        db.save_bot_status_rotation_settings({
+            'enabled': True,
+            'interval': 30,
+            'online_status': 'online',
+            'items': [{'type': 'playing', 'text': '桌面上線中'}],
+        })
+        ws_desktop = _make_fake_ws()
+        _run_coro(ws_desktop.identify())
+        assert ws_desktop._identify_mobile is False
+        assert sent_payloads[-1]['d']['properties']['browser'] == 'discord.py'
+
+        # 測試無語音播放時切換回手機模式會觸發 Gateway 重新 IDENTIFY（且關閉碼為 4000 以允許重連）
+        cog.status_settings = {'enabled': True, 'interval': 30, 'online_status': 'mobile', 'items': []}
+        fake_bot.ws = ws_desktop
+        fake_bot.voice_clients = [object()]
+        assert _run_coro(cog._maybe_reidentify_for_mobile_toggle()) is False
+        assert ws_desktop.close.await_count == 0
+
+        fake_bot.voice_clients = []
+        assert _run_coro(cog._maybe_reidentify_for_mobile_toggle()) is True
+        ws_desktop.close.assert_awaited_once_with(code=4000)
+        assert fake_bot._force_gateway_identify is True
+        assert cog._reapply_status_on_ready is True
+    finally:
+        db.DB_FILE = orig_db_file
+        db._db_initialized = orig_db_init
+        db._wal_initialized = orig_wal_init
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_commits_cache_sync_and_failover():
+    """驗證託管伺服器在無 .git、過期 .git、ETag 304 與離線降級情境下的 commits_cache 同步機制。"""
+    import copy
+    import json
+    import os
+    import shutil
+    import ssl
+    import tempfile
+    import time
+    import urllib.error
+    from email.message import Message
+    from unittest.mock import patch
+    import cogs.web_server as ws_mod
+
+    for _ in range(50):
+        with ws_mod._commits_cache_lock:
+            if not ws_mod._commits_cache.get('refreshing'):
+                break
+        time.sleep(0.02)
+
+    tmpdir = tempfile.mkdtemp()
+    orig_cache_file = ws_mod.COMMITS_CACHE_FILE
+    orig_local_fn = ws_mod._fetch_commits_from_local_git
+    with ws_mod._commits_cache_lock:
+        orig_cache_state = copy.deepcopy(ws_mod._commits_cache)
+
+    def _reset_mem_cache():
+        with ws_mod._commits_cache_lock:
+            ws_mod._commits_cache.clear()
+            ws_mod._commits_cache.update({
+                'timestamp': 0.0,
+                'remote_timestamp': 0.0,
+                'commits': [],
+                'limit': 0,
+                'remote_commits': [],
+                'remote_etag': '',
+                'refreshing': False,
+                'source': '',
+            })
+
+    def _make_gh_item(sha: str, subject: str, iso_date: str):
+        return {
+            'sha': sha,
+            'commit': {
+                'message': subject,
+                'author': {'name': 'Tester', 'date': iso_date},
+            },
+        }
+
+    class _FakeHttpResp:
+        def __init__(self, payload, etag='', status=200):
+            self._raw = json.dumps(payload).encode('utf-8')
+            self.status = status
+            hdrs = Message()
+            if etag:
+                hdrs['ETag'] = etag
+            self.headers = hdrs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self._raw
+
+    try:
+        ws_mod.COMMITS_CACHE_FILE = os.path.join(tmpdir, 'commits_cache.json')
+        _reset_mem_cache()
+
+        # 1. 無 .git 的託管伺服器：從 GitHub API 拉取並原子寫入 commits_cache.json，且使用 verified SSLContext 與 ETag
+        ws_mod._fetch_commits_from_local_git = lambda limit=10: []
+        gh_calls = []
+
+        def _fake_urlopen_stage1(req, timeout=8.0, context=None):
+            assert isinstance(context, ssl.SSLContext)
+            if_none_match = req.headers.get('If-none-match') or req.headers.get('If-None-Match') or ''
+            gh_calls.append({'url': req.full_url, 'etag': if_none_match})
+            if len(gh_calls) == 1:
+                return _FakeHttpResp(
+                    [_make_gh_item('1111111aaaaaaaa', 'feat: initial remote commit', '2026-11-17T01:00:00Z')],
+                    etag='W/"etag-v1"',
+                )
+            if len(gh_calls) == 2:
+                assert if_none_match == 'W/"etag-v1"'
+                hdrs = Message()
+                hdrs['ETag'] = 'W/"etag-v1"'
+                raise urllib.error.HTTPError(req.full_url, 304, 'Not Modified', hdrs, None)
+            assert if_none_match == 'W/"etag-v1"'
+            return _FakeHttpResp(
+                [
+                    _make_gh_item('2222222bbbbbbbb', 'fix: hosted commits sync', '2026-11-17T03:00:00Z'),
+                    _make_gh_item('1111111aaaaaaaa', 'feat: initial remote commit', '2026-11-17T01:00:00Z'),
+                ],
+                etag='W/"etag-v2"',
+            )
+
+        with patch('urllib.request.urlopen', side_effect=_fake_urlopen_stage1):
+            commits1 = ws_mod.get_latest_commits(10)
+            assert len(commits1) == 1
+            assert commits1[0]['full_hash'] == '1111111aaaaaaaa'
+            assert os.path.isfile(ws_mod.COMMITS_CACHE_FILE)
+            with open(ws_mod.COMMITS_CACHE_FILE, 'r', encoding='utf-8') as f:
+                disk_data1 = json.load(f)
+            assert disk_data1[0]['full_hash'] == '1111111aaaaaaaa'
+
+            # 模擬 ETag 304 未變更：仍保留快取不報錯
+            commits2 = ws_mod.refresh_commits_cache(10)
+            assert commits2[0]['full_hash'] == '1111111aaaaaaaa'
+
+            # 模擬 GitHub 有新提交：立即更新記憶體與磁碟 commits_cache.json
+            commits3 = ws_mod.refresh_commits_cache(10)
+            assert commits3[0]['full_hash'] == '2222222bbbbbbbb'
+            with open(ws_mod.COMMITS_CACHE_FILE, 'r', encoding='utf-8') as f:
+                disk_data3 = json.load(f)
+            assert [c['full_hash'] for c in disk_data3] == ['2222222bbbbbbbb', '1111111aaaaaaaa']
+
+        # 2. 託管端留有過時 .git 時，GitHub 較新提交應勝出，且 GitHub 短暫失敗時不得讓過時 .git 覆寫磁碟快取
+        old_local = [
+            ws_mod._format_commit_info('1111111aaaaaaaa', '1111111', 'feat: initial remote commit', 'Tester', '2026-11-17 09:00:00', '2026-11-17T01:00:00Z'),
+        ]
+        ws_mod._fetch_commits_from_local_git = lambda limit=10: old_local
+        _reset_mem_cache()
+
+        with patch(
+            'urllib.request.urlopen',
+            return_value=_FakeHttpResp(
+                [
+                    _make_gh_item('2222222bbbbbbbb', 'fix: hosted commits sync', '2026-11-17T03:00:00Z'),
+                    _make_gh_item('1111111aaaaaaaa', 'feat: initial remote commit', '2026-11-17T01:00:00Z'),
+                ],
+                etag='W/"etag-v2"',
+            ),
+        ):
+            synced = ws_mod.refresh_commits_cache(10)
+            assert synced[0]['full_hash'] == '2222222bbbbbbbb'
+            assert ws_mod._commits_cache['source'] == 'github'
+
+        # 模擬重啟後記憶體為空、GitHub 暫時 403、但磁碟 commits_cache.json 已有 2222222bbbbbbbb：不得退回 old_local
+        _reset_mem_cache()
+        with patch(
+            'urllib.request.urlopen',
+            side_effect=urllib.error.HTTPError('https://api.github.com', 403, 'rate limit', Message(), None),
+        ):
+            preserved = ws_mod.refresh_commits_cache(10)
+            assert preserved[0]['full_hash'] == '2222222bbbbbbbb'
+            assert ws_mod._commits_cache['source'] == 'disk'
+            with open(ws_mod.COMMITS_CACHE_FILE, 'r', encoding='utf-8') as f:
+                disk_preserved = json.load(f)
+            assert disk_preserved[0]['full_hash'] == '2222222bbbbbbbb'
+
+        # 3. 開發機本機 .git 領先尚未 push 時，保留本機最新提交
+        ahead_local = [
+            ws_mod._format_commit_info('3333333cccccccc', '3333333', 'feat: local unpushed', 'Tester', '2026-11-17 15:00:00', '2026-11-17T07:00:00Z'),
+            ws_mod._format_commit_info('2222222bbbbbbbb', '2222222', 'fix: hosted commits sync', 'Tester', '2026-11-17 11:00:00', '2026-11-17T03:00:00Z'),
+        ]
+        ws_mod._fetch_commits_from_local_git = lambda limit=10: ahead_local
+        _reset_mem_cache()
+        with patch(
+            'urllib.request.urlopen',
+            return_value=_FakeHttpResp(
+                [_make_gh_item('2222222bbbbbbbb', 'fix: hosted commits sync', '2026-11-17T03:00:00Z')],
+                etag='W/"etag-v2"',
+            ),
+        ):
+            dev_res = ws_mod.refresh_commits_cache(10)
+            assert dev_res[0]['full_hash'] == '3333333cccccccc'
+            assert ws_mod._commits_cache['source'] == 'local'
+
+        ws_mod._fetch_commits_from_local_git = lambda limit=10: []
+        _reset_mem_cache()
+        with patch('urllib.request.urlopen', side_effect=OSError('network unreachable')):
+            disk_res = ws_mod.get_latest_commits(10)
+            assert disk_res[0]['full_hash'] == '3333333cccccccc'
+            assert ws_mod._commits_cache['source'] == 'disk'
+
+        atom_xml = '''<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Grit::Commit/4444444dddddddd</id>
+    <link type="text/html" rel="alternate" href="https://github.com/Chien-JungSu/Discord-Bot/commit/4444444dddddddd"/>
+    <title>fix(web): atom fallback sync commit</title>
+    <updated>2026-11-17T12:00:00Z</updated>
+    <author><name>Chien-JungSu</name></author>
+    <content type="html">&lt;pre&gt;fix(web): atom fallback sync commit&lt;/pre&gt;</content>
+  </entry>
+</feed>'''
+
+        class _FakeAtomResp:
+            def __init__(self, text_body):
+                self.status = 200
+                self._raw = text_body.encode('utf-8')
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return self._raw
+
+        def _fake_api_403_atom_200(req, timeout=10.0, context=None):
+            if 'api.github.com' in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 403, 'rate limit', Message(), None)
+            if '.atom' in req.full_url:
+                return _FakeAtomResp(atom_xml)
+            raise AssertionError(f'Unexpected URL: {req.full_url}')
+
+        _reset_mem_cache()
+        with patch('urllib.request.urlopen', side_effect=_fake_api_403_atom_200):
+            atom_res = ws_mod.refresh_commits_cache(10)
+            assert atom_res[0]['full_hash'] == '4444444dddddddd'
+            assert atom_res[0]['display_subject'] == 'atom fallback sync commit'
+            assert atom_res[0]['scope'] == 'web'
+            assert ws_mod._commits_cache['source'] == 'github'
+            with open(ws_mod.COMMITS_CACHE_FILE, 'r', encoding='utf-8') as f:
+                disk_atom = json.load(f)
+            assert disk_atom[0]['full_hash'] == '4444444dddddddd'
+    finally:
+        for _ in range(50):
+            with ws_mod._commits_cache_lock:
+                if not ws_mod._commits_cache.get('refreshing'):
+                    break
+            time.sleep(0.02)
+        ws_mod.COMMITS_CACHE_FILE = orig_cache_file
+        ws_mod._fetch_commits_from_local_git = orig_local_fn
+        with ws_mod._commits_cache_lock:
+            ws_mod._commits_cache.clear()
+            ws_mod._commits_cache.update(orig_cache_state)
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_manage_module_panel_integration():
+    """驗證 Web 控制面板「伺服器管理模組（Manage）」HTML、資料聚合、跨服權限隔離、訊息紀錄與警告 CRUD。"""
+    import os
+    import shutil
+    import tempfile
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import cogs.database as db
+    import cogs.web_server as ws_mod
+
+    tmpdir = tempfile.mkdtemp(prefix='test_manage_panel_')
+    orig_db_file = db.DB_FILE
+    orig_db_init = db._db_initialized
+    orig_wal_init = db._wal_initialized
+    orig_bot = ws_mod.app.config.get('BOT')
+
+    try:
+        db.DB_FILE = os.path.join(tmpdir, 'test_manage_panel.db')
+        db._db_initialized = False
+        db._wal_initialized = False
+        db.init_db()
+
+        guild_id = '222222222222222222'
+        other_guild_id = '1477930950288478262'
+        admin_uid = 999999999999999999
+        member_uid = 300100000000000001
+
+        fake_default_role = SimpleNamespace(
+            id=int(guild_id),
+            name='@everyone',
+            position=0,
+            is_default=lambda: True,
+            managed=False,
+        )
+
+        import discord
+
+        class _FakeTextChannel:
+            def __init__(self, cid, name, position, view_channel=None):
+                self.id = cid
+                self.name = name
+                self.position = position
+                self._view_channel = view_channel
+
+            @property
+            def __class__(self):
+                return discord.TextChannel
+
+            def overwrites_for(self, role):
+                return SimpleNamespace(view_channel=self._view_channel)
+
+            def permissions_for(self, role):
+                return SimpleNamespace(view_channel=(self._view_channel is not False))
+
+        ch_logs = _FakeTextChannel(700100000000000001, 'mod-logs', 0, view_channel=False)
+        ch_general = _FakeTextChannel(700200000000000002, 'general', 1, view_channel=True)
+
+        fake_member = SimpleNamespace(
+            id=member_uid,
+            bot=False,
+            display_name='Alice',
+            name='alice',
+            top_role=SimpleNamespace(position=1),
+            guild_permissions=SimpleNamespace(administrator=False, manage_guild=False),
+        )
+        fake_admin = SimpleNamespace(
+            id=admin_uid,
+            bot=False,
+            display_name='AdminTester',
+            name='admintester',
+            top_role=SimpleNamespace(position=10),
+            guild_permissions=SimpleNamespace(administrator=True, manage_guild=True),
+        )
+        fake_members = {fake_member.id: fake_member, fake_admin.id: fake_admin}
+        fake_channels = {ch_logs.id: ch_logs, ch_general.id: ch_general}
+        fake_manage_cog = SimpleNamespace(reload_settings=MagicMock())
+
+        fake_guild = SimpleNamespace(
+            id=int(guild_id),
+            name='測試伺服器',
+            default_role=fake_default_role,
+            text_channels=[ch_logs, ch_general],
+            roles=[fake_default_role],
+            emojis=[],
+            members=[fake_member, fake_admin],
+            get_channel=lambda cid: fake_channels.get(int(cid)),
+            get_member=lambda uid: fake_members.get(int(uid)),
+        )
+        fake_bot = SimpleNamespace(
+            guilds=[fake_guild],
+            get_guild=lambda gid: fake_guild if int(gid) == int(guild_id) else None,
+            get_cog=lambda name: fake_manage_cog if name == 'Manage' else None,
+            user=SimpleNamespace(id=111111111111111111, name='TestBot'),
+            tree=SimpleNamespace(get_commands=lambda: []),
+        )
+        ws_mod.app.config['BOT'] = fake_bot
+
+        client = app.test_client()
+
+        # 1. 未登入或無該伺服器權限者，不可呼叫任何 Manage 端點（403）
+        assert client.post(f'/api/panel/guild/{guild_id}/manage/msg-history', json={'action': 'save'}).status_code == 403
+        assert client.post(f'/api/panel/guild/{guild_id}/manage/warnings/add', json={'user_id': str(member_uid), 'reason': 'x'}).status_code == 403
+        assert client.post(f'/api/panel/guild/{guild_id}/manage/warnings/delete', json={'warning_id': 1, 'user_id': str(member_uid)}).status_code == 403
+        assert client.post(f'/api/panel/guild/{guild_id}/manage/warnings/clear', json={'user_id': str(member_uid)}).status_code == 403
+
+        # 登入為伺服器 222222222222222222 管理員
+        assert client.get('/api/auth/dev-login?role=admin').status_code == 302
+
+        # 跨服權限隔離：無法存取未管理之伺服器 1477930950288478262
+        assert client.post(f'/api/panel/guild/{other_guild_id}/manage/msg-history', json={'action': 'save'}).status_code == 403
+        assert client.post(f'/api/panel/guild/{other_guild_id}/manage/warnings/add', json={'user_id': str(member_uid), 'reason': 'x'}).status_code == 403
+
+        # 2. /panel HTML 需包含伺服器管理模組分頁與警告 Modal，且文字輸入框具 autocomplete="off"
+        panel_html = client.get('/panel').data.decode('utf-8')
+        assert 'data-tab="tab-manage"' in panel_html
+        assert 'id="tab-manage"' in panel_html
+        assert 'id="form-manage-msg-history"' in panel_html
+        assert 'id="modal-manage-warn"' in panel_html
+        assert 'id="input-manage-warn-search"' in panel_html
+        assert 'autocomplete="off"' in panel_html
+
+        # 3. 讀取 /api/panel/guild/<guild_id>/data 應包含 /manage_msg_history 指令、manage 欄位與頻道/成員清單
+        res_data = client.get(f'/api/panel/guild/{guild_id}/data')
+        assert res_data.status_code == 200
+        payload = res_data.get_json()
+        assert any(c.get('name') == '/manage_msg_history' for c in payload.get('commands', []))
+        assert 'manage' in payload
+        assert payload['manage']['msg_history']['enabled'] is False
+        assert payload['manage']['warnings'] == []
+        assert any(m.get('id') == str(member_uid) for m in payload.get('members', []))
+
+        # 4. 儲存訊息紀錄設定時，若啟用但未選頻道應回傳 400
+        res_missing_ch = client.post(
+            f'/api/panel/guild/{guild_id}/manage/msg-history',
+            json={'action': 'save', 'enabled': True, 'log_channel_id': '', 'admin_only': True},
+        )
+        assert res_missing_ch.status_code == 400
+
+        # 正確儲存訊息紀錄頻道並驗證 DB 與 Manage.reload_settings 同步
+        res_save = client.post(
+            f'/api/panel/guild/{guild_id}/manage/msg-history',
+            json={
+                'action': 'save',
+                'enabled': True,
+                'log_channel_id': str(ch_logs.id),
+                'admin_only': True,
+            },
+        )
+        assert res_save.status_code == 200
+        save_json = res_save.get_json()
+        assert save_json['msg_history']['enabled'] is True
+        assert save_json['msg_history']['log_channel_id'] == str(ch_logs.id)
+        assert save_json['msg_history']['channel_exists'] is True
+        assert save_json['msg_history']['everyone_visible'] is False
+        assert fake_manage_cog.reload_settings.call_count == 1
+        db_cfg = db.get_message_history_settings(guild_id)
+        assert db_cfg['enabled'] is True
+        assert db_cfg['log_channel_id'] == ch_logs.id
+
+        # 停用訊息紀錄應保留原頻道 ID 但關閉 enabled
+        res_disable = client.post(
+            f'/api/panel/guild/{guild_id}/manage/msg-history',
+            json={'action': 'disable'},
+        )
+        assert res_disable.status_code == 200
+        dis_json = res_disable.get_json()
+        assert dis_json['msg_history']['enabled'] is False
+        assert dis_json['msg_history']['log_channel_id'] == str(ch_logs.id)
+        assert fake_manage_cog.reload_settings.call_count == 2
+
+        # 5. 成員警告紀錄新增、列表（Snowflake ID 必為字串）、單筆刪除與清空
+        res_w1 = client.post(
+            f'/api/panel/guild/{guild_id}/manage/warnings/add',
+            json={'user_id': str(member_uid), 'reason': '洗版行為警告'},
+        )
+        assert res_w1.status_code == 200
+        w1_json = res_w1.get_json()
+        assert len(w1_json['warnings']) == 1
+        assert w1_json['warnings'][0]['user_id'] == str(member_uid)
+        assert w1_json['warnings'][0]['user_name'] == 'Alice'
+        assert w1_json['warnings'][0]['reason'] == '洗版行為警告'
+
+        res_w2 = client.post(
+            f'/api/panel/guild/{guild_id}/manage/warnings/add',
+            json={'user_id': str(member_uid), 'reason': '二次違規發言'},
+        )
+        assert res_w2.status_code == 200
+        warnings_after_add = res_w2.get_json()['warnings']
+        assert len(warnings_after_add) == 2
+
+        wid_to_delete = warnings_after_add[0]['id']
+        res_del = client.post(
+            f'/api/panel/guild/{guild_id}/manage/warnings/delete',
+            json={'warning_id': wid_to_delete, 'user_id': str(member_uid)},
+        )
+        assert res_del.status_code == 200
+        assert len(res_del.get_json()['warnings']) == 1
+
+        res_clear = client.post(
+            f'/api/panel/guild/{guild_id}/manage/warnings/clear',
+            json={'user_id': str(member_uid)},
+        )
+        assert res_clear.status_code == 200
+        assert res_clear.get_json()['cleared_count'] == 1
+        assert res_clear.get_json()['warnings'] == []
+    finally:
+        ws_mod.app.config['BOT'] = orig_bot
+        db.DB_FILE = orig_db_file
+        db._db_initialized = orig_db_init
+        db._wal_initialized = orig_wal_init
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_manage_panel_js_fakedom():
+    """使用 Node.js 驗證 panel.js『伺服器管理模組』之未儲存提示列、篩選不誤觸與表單重設／儲存整合。"""
+    import os
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which('node')
+    if not node_bin:
+        return
+
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    panel_js_path = os.path.join(root_dir, 'static', 'js', 'panel.js')
+
+    harness_script = r"""
+const fs = require('fs');
+const assert = require('assert');
+
+class FakeClassList {
+  constructor() { this.set = new Set(); }
+  add(...tokens) { tokens.forEach((t) => this.set.add(t)); }
+  remove(...tokens) { tokens.forEach((t) => this.set.delete(t)); }
+  contains(t) { return this.set.has(t); }
+  toggle(t, force) {
+    if (force === undefined) {
+      if (this.set.has(t)) { this.set.delete(t); return false; }
+      this.set.add(t); return true;
+    }
+    if (force) { this.set.add(t); return true; }
+    this.set.delete(t); return false;
+  }
+}
+
+class FakeElement {
+  constructor(tagName = 'div', id = '') {
+    this.tagName = tagName.toUpperCase();
+    this.id = id;
+    this.classList = new FakeClassList();
+    this.attributes = {};
+    this.style = {};
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {};
+    this.value = '';
+    this.textContent = '';
+    this._innerHTML = '';
+    this.disabled = false;
+    this.hidden = false;
+    this.checked = false;
+    this.selected = false;
+    this.dataset = {};
+  }
+  get options() { return this.children.filter((c) => c.tagName === 'OPTION'); }
+  set className(val) {
+    this.classList = new FakeClassList();
+    String(val || '').split(/\s+/).filter(Boolean).forEach((c) => this.classList.add(c));
+  }
+  get className() { return Array.from(this.classList.set).join(' '); }
+  set innerHTML(val) {
+    this._innerHTML = String(val || '');
+    this.children = [];
+    if (this.tagName === 'SELECT') {
+      this.value = '';
+      const optRe = /<option\b([^>]*)>([\s\S]*?)<\/option>/gi;
+      let m;
+      while ((m = optRe.exec(this._innerHTML)) !== null) {
+        const opt = new FakeElement('option');
+        const valMatch = m[1].match(/\bvalue=["']([^"']*)["']/i);
+        opt.value = valMatch ? valMatch[1] : '';
+        opt.selected = /\bselected\b/i.test(m[1]);
+        opt.textContent = m[2];
+        this.appendChild(opt);
+      }
+    }
+  }
+  get innerHTML() { return this._innerHTML; }
+  setAttribute(k, v) { this.attributes[k] = String(v); }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }
+  removeAttribute(k) { delete this.attributes[k]; }
+  appendChild(child) {
+    if (child && child.tagName === '#FRAGMENT') {
+      const items = [...child.children];
+      child.children = [];
+      for (const item of items) this.appendChild(item);
+      return child;
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    if (this.tagName === 'SELECT' && child.tagName === 'OPTION' && (child.selected || this.children.length === 1)) {
+      this.value = String(child.value ?? '');
+    }
+    return child;
+  }
+  insertBefore(newNode, refNode) {
+    newNode.parentNode = this;
+    const idx = this.children.indexOf(refNode);
+    if (idx === -1) this.children.push(newNode);
+    else this.children.splice(idx, 0, newNode);
+    return newNode;
+  }
+  remove() {
+    if (this.parentNode) {
+      this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+      this.parentNode = null;
+    }
+  }
+  focus() {}
+  blur() {}
+  closest() { return null; }
+  addEventListener(type, fn) {
+    if (!this.listeners[type]) this.listeners[type] = [];
+    this.listeners[type].push(fn);
+  }
+  dispatchEvent(ev) {
+    if (!ev.target) ev.target = this;
+    ev.currentTarget = this;
+    ev.defaultPrevented = Boolean(ev.defaultPrevented);
+    let propagationStopped = false;
+    ev.preventDefault = () => { ev.defaultPrevented = true; };
+    ev.stopPropagation = () => { propagationStopped = true; };
+    const fns = this.listeners[ev.type] || [];
+    for (const fn of fns) fn(ev);
+    if (ev.bubbles && !propagationStopped && this.parentNode) {
+      this.parentNode.dispatchEvent(ev);
+    }
+    return !ev.defaultPrevented;
+  }
+  requestSubmit() {
+    this.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+  }
+  querySelector(sel) {
+    if (sel === '.server-name') return { textContent: '測試伺服器' };
+    return null;
+  }
+  querySelectorAll() { return []; }
+}
+
+const byId = new Map();
+function reg(tag, id) {
+  const el = new FakeElement(tag, id);
+  byId.set(id, el);
+  return el;
+}
+
+const toastContainer = reg('div', 'toast-container');
+const unsavedBar = reg('div', 'unsaved-changes-bar');
+const btnUnsavedSave = reg('button', 'btn-unsaved-save');
+const btnUnsavedReset = reg('button', 'btn-unsaved-reset');
+const viewServerSelection = reg('div', 'view-server-selection');
+const viewServerSettings = reg('div', 'view-server-settings');
+viewServerSettings.style.display = 'none';
+reg('span', 'active-server-name');
+reg('span', 'active-server-id');
+reg('span', 'unsaved-changes-count');
+
+const serverChip = new FakeElement('div');
+serverChip.classList.add('server-chip');
+serverChip.dataset.guildId = '222222222222222222';
+serverChip.dataset.guildName = '測試伺服器';
+serverChip.setAttribute('data-guild-id', '222222222222222222');
+serverChip.setAttribute('data-guild-name', '測試伺服器');
+
+const tabManage = reg('div', 'tab-manage');
+tabManage.classList.add('tab-pane');
+const navManage = new FakeElement('button');
+navManage.classList.add('nav-tab');
+navManage.dataset.tab = 'tab-manage';
+navManage.setAttribute('data-tab', 'tab-manage');
+
+const formManageMsg = reg('form', 'form-manage-msg-history');
+const manageMsgEnabled = reg('input', 'manage-msg-history-enabled');
+manageMsgEnabled.type = 'checkbox';
+const selectManageMsgChannel = reg('select', 'select-manage-msg-history-channel');
+const manageMsgAdminOnly = reg('input', 'manage-msg-history-admin-only');
+manageMsgAdminOnly.type = 'checkbox';
+const btnSaveManageMsg = new FakeElement('button');
+btnSaveManageMsg.classList.add('btn-save-setting');
+btnSaveManageMsg.type = 'submit';
+btnSaveManageMsg.innerHTML = '<span>儲存設定</span>';
+
+formManageMsg.appendChild(manageMsgEnabled);
+formManageMsg.appendChild(selectManageMsgChannel);
+formManageMsg.appendChild(manageMsgAdminOnly);
+formManageMsg.appendChild(btnSaveManageMsg);
+formManageMsg.querySelectorAll = (sel) => {
+  if (sel && sel.includes('input')) return [manageMsgEnabled, selectManageMsgChannel, manageMsgAdminOnly];
+  return [];
+};
+formManageMsg.querySelector = (sel) => (sel === '.btn-save-setting' ? btnSaveManageMsg : null);
+
+reg('div', 'manage-msg-history-badges');
+const selectManageWarnFilter = reg('select', 'select-manage-warn-filter-member');
+const manageFilterWrap = new FakeElement('div');
+manageFilterWrap.appendChild(selectManageWarnFilter);
+const inputManageWarnSearch = reg('input', 'input-manage-warn-search');
+const btnManageWarnClear = reg('button', 'btn-manage-warnings-clear');
+const warningsContainer = reg('div', 'manage-warnings-list-container');
+tabManage.appendChild(formManageMsg);
+tabManage.appendChild(manageFilterWrap);
+tabManage.appendChild(inputManageWarnSearch);
+tabManage.appendChild(warningsContainer);
+
+const docListeners = {};
+global.document = {
+  documentElement: new FakeElement('html', ''),
+  body: new FakeElement('body', ''),
+  getElementById: (id) => byId.get(id) || null,
+  querySelector: (sel) => {
+    if (sel === '.server-chip[data-guild-id="222222222222222222"]') return serverChip;
+    return null;
+  },
+  querySelectorAll: (sel) => {
+    if (sel === '.tab-pane') return [tabManage];
+    if (sel === '.nav-tab') return [navManage];
+    if (sel === '.server-chip') return [serverChip];
+    return [];
+  },
+  createElement: (tag) => new FakeElement(tag),
+  createDocumentFragment: () => new FakeElement('#fragment'),
+  addEventListener: (type, fn) => {
+    if (!docListeners[type]) docListeners[type] = [];
+    docListeners[type].push(fn);
+  },
+};
+global.window = {
+  location: { pathname: '/panel', hash: '#guild-222222222222222222' },
+  scrollTo: () => {},
+  addEventListener: () => {},
+  confirm: () => true,
+  prompt: () => null,
+};
+global.history = { replaceState: () => {} };
+global.navigator = { clipboard: { writeText: async () => {} } };
+global.Event = class FakeEvent {
+  constructor(type, opts = {}) { this.type = type; Object.assign(this, opts); }
+};
+
+let serverMsgState = {
+  enabled: true,
+  log_channel_id: '700100000000000001',
+  channel_exists: true,
+  everyone_visible: false,
+};
+const fetchCalls = [];
+
+global.fetch = (url, opts = {}) => {
+  fetchCalls.push({ url, method: opts.method || 'GET', body: opts.body || null });
+  if (url === '/api/panel/guild/222222222222222222/data') {
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({
+        status: 'ok',
+        channels: [
+          { id: '700100000000000001', name: 'mod-logs' },
+          { id: '700200000000000002', name: 'general' },
+        ],
+        roles: [],
+        emojis: [],
+        members: [
+          { id: '300100000000000001', name: 'Alice' },
+          { id: '300200000000000002', name: 'Bob' },
+        ],
+        welcome: { enabled: false },
+        music: { restrict_channel: false },
+        ai: { is_enabled: false, authorized: false },
+        auto_reply: { rules: [] },
+        reaction_roles: [],
+        commands: [],
+        manage: {
+          msg_history: { ...serverMsgState },
+          warnings: [
+            { id: 1, user_id: '300100000000000001', user_name: 'Alice', moderator_id: '999', moderator_name: 'Admin', reason: '洗版測試', created_at: 1700000000 },
+            { id: 2, user_id: '300200000000000002', user_name: 'Bob', moderator_id: '999', moderator_name: 'Admin', reason: '無意義刷屏', created_at: 1700000100 },
+          ],
+        },
+      }),
+    });
+  }
+  if (url === '/api/panel/guild/222222222222222222/manage/msg-history' && opts.method === 'POST') {
+    const body = JSON.parse(opts.body || '{}');
+    serverMsgState = {
+      enabled: Boolean(body.enabled),
+      log_channel_id: body.log_channel_id || '',
+      channel_exists: true,
+      everyone_visible: !Boolean(body.admin_only),
+    };
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({ status: 'ok', message: '訊息紀錄設定已儲存！', msg_history: { ...serverMsgState } }),
+    });
+  }
+  return Promise.resolve({ ok: true, json: async () => ({ status: 'ok' }) });
+};
+
+const src = fs.readFileSync(process.argv[1], 'utf-8');
+eval(src);
+
+async function run() {
+  for (const fn of (docListeners.DOMContentLoaded || [])) fn();
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 1. 載入伺服器後應正確填入 Manage 表單且不可顯示未儲存提示列
+  assert.strictEqual(manageMsgEnabled.checked, true);
+  assert.strictEqual(selectManageMsgChannel.value, '700100000000000001');
+  assert.strictEqual(manageMsgAdminOnly.checked, true);
+  assert.strictEqual(unsavedBar.classList.contains('is-visible'), false, '初始載入不可顯示未儲存提示列');
+  assert.ok(
+    warningsContainer.innerHTML.includes('Alice') && warningsContainer.innerHTML.includes('Bob'),
+    `應渲染 Alice 與 Bob 警告，實際 html=${warningsContainer.innerHTML} filter=${selectManageWarnFilter.value}`
+  );
+
+  // 2. 警告搜尋輸入框與成員篩選不可觸發未儲存提示列
+  inputManageWarnSearch.value = 'Alice';
+  inputManageWarnSearch.dispatchEvent({ type: 'input', bubbles: true });
+  assert.strictEqual(unsavedBar.classList.contains('is-visible'), false, '警告搜尋不可觸發未儲存提示列');
+  assert.ok(warningsContainer.innerHTML.includes('Alice'));
+  assert.strictEqual(warningsContainer.innerHTML.includes('Bob'), false);
+  inputManageWarnSearch.value = '';
+  inputManageWarnSearch.dispatchEvent({ type: 'input', bubbles: true });
+
+  // 3. 修改 #form-manage-msg-history 應觸發未儲存提示列，點擊重設應還原並收起
+  selectManageMsgChannel.value = '700200000000000002';
+  selectManageMsgChannel.dispatchEvent({ type: 'change', bubbles: true });
+  assert.strictEqual(unsavedBar.classList.contains('is-visible'), true, '變更紀錄頻道後應顯示未儲存提示列');
+
+  // 期間若進行警告篩選，不可誤清未儲存提示列或覆蓋表單修改
+  inputManageWarnSearch.value = 'Bob';
+  inputManageWarnSearch.dispatchEvent({ type: 'input', bubbles: true });
+  assert.strictEqual(unsavedBar.classList.contains('is-visible'), true);
+  assert.strictEqual(selectManageMsgChannel.value, '700200000000000002');
+
+  btnUnsavedReset.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(selectManageMsgChannel.value, '700100000000000001');
+  assert.strictEqual(unsavedBar.classList.contains('is-visible'), false, '重設後應還原並收起未儲存提示列');
+
+  // 4. 透過 #btn-unsaved-save 送出後應呼叫 API 並收起未儲存提示列
+  manageMsgAdminOnly.checked = false;
+  manageMsgAdminOnly.dispatchEvent({ type: 'change', bubbles: true });
+  assert.strictEqual(unsavedBar.classList.contains('is-visible'), true);
+  btnUnsavedSave.dispatchEvent({ type: 'click', bubbles: true });
+  await new Promise((r) => setTimeout(r, 30));
+
+  const saveCalls = fetchCalls.filter((c) => c.url === '/api/panel/guild/222222222222222222/manage/msg-history' && c.method === 'POST');
+  assert.strictEqual(saveCalls.length, 1);
+  assert.strictEqual(JSON.parse(saveCalls[0].body).admin_only, false);
+  assert.strictEqual(unsavedBar.classList.contains('is-visible'), false, '儲存成功後應收起未儲存提示列');
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        [node_bin, '-e', harness_script, panel_js_path],
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Manage panel.js FakeDOM 測試失敗:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+def test_delete_confirm_modals_fakedom():
+    """使用 Node.js FakeDOM 驗證各刪除／移除／高風險操作皆彈出確認警告視窗，不直接使用瀏覽器原生 confirm()。"""
+    import os
+    import shutil
+    import subprocess
+
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    panel_css_path = os.path.join(root_dir, 'static', 'css', 'panel.css')
+    panel_js_path = os.path.join(root_dir, 'static', 'js', 'panel.js')
+    profile_js_path = os.path.join(root_dir, 'static', 'js', 'profile.js')
+
+    with open(panel_css_path, 'r', encoding='utf-8') as f:
+        panel_css = f.read()
+    assert '#modal-confirm-clear.modal-backdrop' in panel_css
+    assert 'z-index: 400' in panel_css
+
+    with open(profile_js_path, 'r', encoding='utf-8') as f:
+        profile_js = f.read()
+    social_block_idx = profile_js.find('4.03 社群按鈕獨立刪除')
+    assert social_block_idx != -1
+    social_block = profile_js[social_block_idx:social_block_idx + 1200]
+    assert 'showConfirmModal({' in social_block
+    assert "title: '確認刪除社群按鈕'" in social_block
+
+    node_bin = shutil.which('node')
+    if not node_bin:
+        return
+
+    harness_script = r"""
+const fs = require('fs');
+const assert = require('assert');
+
+class FakeClassList {
+  constructor(owner) { this.owner = owner; this.set = new Set(); }
+  add(...tokens) { tokens.forEach((t) => { if (t) this.set.add(t); }); }
+  remove(...tokens) { tokens.forEach((t) => this.set.delete(t)); }
+  contains(t) { return this.set.has(t); }
+  toggle(t, force) {
+    if (force === undefined) {
+      if (this.set.has(t)) { this.set.delete(t); return false; }
+      this.set.add(t); return true;
+    }
+    if (force) { this.set.add(t); return true; }
+    this.set.delete(t); return false;
+  }
+}
+
+function parseTagAttributes(attrStr) {
+  const attrs = {};
+  const re = /([^\s=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+  let m;
+  while ((m = re.exec(attrStr)) !== null) {
+    const k = m[1];
+    const v = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : ''));
+    attrs[k] = v;
+  }
+  return attrs;
+}
+
+class FakeElement {
+  constructor(tagName = 'div', id = '') {
+    this.tagName = tagName.toUpperCase();
+    this.id = id;
+    this.classList = new FakeClassList(this);
+    this.attributes = {};
+    this.style = {};
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {};
+    this.value = '';
+    this.textContent = '';
+    this._innerHTML = '';
+    this.disabled = false;
+    this.hidden = false;
+    this.checked = false;
+    this.selected = false;
+    this.dataset = {};
+  }
+  get options() { return this.children.filter((c) => c.tagName === 'OPTION'); }
+  set className(val) {
+    this.classList = new FakeClassList(this);
+    String(val || '').split(/\s+/).filter(Boolean).forEach((c) => this.classList.add(c));
+  }
+  get className() { return Array.from(this.classList.set).join(' '); }
+  set innerHTML(val) {
+    this._innerHTML = String(val || '');
+    this.children = [];
+    const html = this._innerHTML;
+    // 解析測試所需的互動元件標籤 (<button>, <select>, <textarea>, <input>, <option>, <span>)
+    const tokenRe = /<(button|select|textarea|input|option|span)\b([^>]*)>(?:([\s\S]*?)<\/\1>)?/gi;
+    let m;
+    while ((m = tokenRe.exec(html)) !== null) {
+      const tag = m[1].toLowerCase();
+      const attrs = parseTagAttributes(m[2] || '');
+      const el = new FakeElement(tag, attrs.id || '');
+      if (attrs.class) el.className = attrs.class;
+      if (attrs.value !== undefined) el.value = attrs.value;
+      if (attrs.type !== undefined) el.type = attrs.type;
+      if (Object.prototype.hasOwnProperty.call(attrs, 'selected')) el.selected = true;
+      Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+      el.textContent = (m[3] || '').replace(/<[^>]+>/g, '');
+      this.appendChild(el);
+    }
+  }
+  get innerHTML() { return this._innerHTML; }
+  setAttribute(k, v) {
+    this.attributes[k] = String(v);
+    if (k.startsWith('data-')) {
+      const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      this.dataset[camel] = String(v);
+    }
+  }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }
+  removeAttribute(k) { delete this.attributes[k]; }
+  appendChild(child) {
+    if (child && child.tagName === '#FRAGMENT') {
+      const items = [...child.children];
+      child.children = [];
+      for (const item of items) this.appendChild(item);
+      return child;
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    if (this.tagName === 'SELECT' && child.tagName === 'OPTION' && (child.selected || this.children.length === 1)) {
+      this.value = child.value;
+    }
+    return child;
+  }
+  insertBefore(newNode, refNode) {
+    newNode.parentNode = this;
+    const idx = this.children.indexOf(refNode);
+    if (idx === -1) this.children.push(newNode);
+    else this.children.splice(idx, 0, newNode);
+    return newNode;
+  }
+  remove() {
+    if (this.parentNode) {
+      this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+      this.parentNode = null;
+    }
+  }
+  addEventListener(type, fn) {
+    if (!this.listeners[type]) this.listeners[type] = [];
+    this.listeners[type].push(fn);
+  }
+  dispatchEvent(ev) {
+    if (!ev.target) ev.target = this;
+    let propagationStopped = false;
+    ev.preventDefault = ev.preventDefault || (() => {});
+    ev.stopPropagation = () => { propagationStopped = true; };
+    for (const fn of (this.listeners[ev.type] || [])) fn(ev);
+    if (ev.bubbles && !propagationStopped && this.parentNode) {
+      this.parentNode.dispatchEvent(ev);
+    }
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (sel.startsWith('.') && cur.classList.contains(sel.slice(1))) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  querySelectorAll(sel) {
+    const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+    const out = [];
+    const matchesOne = (node, s) => {
+      if (s.startsWith('.')) return node.classList && node.classList.contains(s.slice(1));
+      if (s.startsWith('#')) return node.id === s.slice(1);
+      return node.tagName === s.toUpperCase();
+    };
+    const walk = (node) => {
+      for (const c of (node.children || [])) {
+        if (parts.some((p) => matchesOne(c, p))) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  focus() {}
+  select() {}
+  removeEventListener() {}
+}
+
+const byId = new Map();
+function reg(tag, id) {
+  const el = new FakeElement(tag, id);
+  byId.set(id, el);
+  return el;
+}
+
+reg('div', 'toast-container');
+reg('div', 'view-server-selection');
+const viewServerSettings = reg('div', 'view-server-settings');
+const activeServerDisplay = reg('span', 'active-server-display');
+const activeServerIdDisplay = reg('span', 'active-server-id-display');
+const botInviteBanner = reg('div', 'bot-invite-banner');
+const unsavedBar = reg('div', 'unsaved-changes-bar');
+reg('button', 'btn-unsaved-save');
+reg('button', 'btn-unsaved-reset');
+
+// 確認彈窗 (#modal-confirm-clear)
+const modalConfirm = reg('div', 'modal-confirm-clear');
+modalConfirm.style.display = 'none';
+const modalConfirmTitle = reg('h3', 'modal-confirm-title');
+const modalConfirmMessage = reg('p', 'modal-confirm-message');
+const modalConfirmOk = reg('button', 'modal-confirm-ok');
+modalConfirmOk.className = 'btn btn-confirm-danger';
+modalConfirmOk.appendChild(new FakeElement('span'));
+const modalConfirmCancel = reg('button', 'modal-confirm-cancel');
+modalConfirmCancel.appendChild(new FakeElement('span'));
+const modalConfirmClose = reg('button', 'modal-confirm-close');
+
+// 自動回覆 Modal 與清單
+const modalAutoReply = reg('div', 'modal-auto-reply');
+modalAutoReply.style.display = 'none';
+reg('h3', 'modal-auto-reply-title');
+reg('button', 'modal-auto-reply-close');
+reg('button', 'modal-auto-reply-cancel');
+const formAutoReply = reg('form', 'form-modal-auto-reply');
+reg('input', 'modal-rule-id');
+reg('input', 'modal-rule-name');
+reg('input', 'modal-rule-keywords');
+const modalRuleRepliesList = reg('div', 'modal-rule-replies-list');
+const modalRuleChannel = reg('select', 'modal-rule-channel');
+formAutoReply.appendChild(modalRuleChannel);
+const modalRulePaused = reg('input', 'modal-rule-paused');
+modalRulePaused.type = 'checkbox';
+const btnAddReplyBlock = reg('button', 'btn-add-reply-block');
+const btnAddRule = reg('button', 'btn-add-rule');
+reg('div', 'auto-reply-list-container');
+
+// 表符身分組 Modal 與清單
+const modalRr = reg('div', 'modal-reaction-role');
+modalRr.style.display = 'none';
+reg('h3', 'modal-rr-title');
+reg('button', 'modal-rr-close');
+reg('button', 'modal-rr-cancel');
+const formModalRr = reg('form', 'form-modal-reaction-role');
+reg('input', 'modal-rr-message-id');
+reg('div', 'modal-rr-meta-info');
+const modalRrChGroup = reg('div', 'modal-rr-channel-group');
+const modalRrCh = reg('select', 'modal-rr-channel');
+modalRrChGroup.appendChild(modalRrCh);
+reg('textarea', 'modal-rr-content');
+const modalRrAutoSync = reg('input', 'modal-rr-auto-sync-text');
+modalRrAutoSync.type = 'checkbox';
+const modalRrStrict = reg('input', 'modal-rr-strict');
+modalRrStrict.type = 'checkbox';
+const modalRrPairsList = reg('div', 'modal-rr-pairs-list');
+const modalRrNewRole = reg('select', 'modal-rr-new-role');
+formModalRr.appendChild(modalRrNewRole);
+reg('input', 'modal-rr-new-emoji');
+reg('button', 'btn-rr-add-pair');
+reg('div', 'modal-rr-emoji-picker-wrap');
+reg('div', 'modal-rr-emoji-picker');
+reg('button', 'btn-create-rr');
+const rrListContainer = reg('div', 'reaction-roles-list-container');
+
+// 擁有者控制區：狀態輪替 + 個人檔案權限 + 封鎖名單
+const navTabOwner = new FakeElement('button');
+navTabOwner.classList.add('nav-tab');
+navTabOwner.dataset.tab = 'tab-owner';
+navTabOwner.setAttribute('data-tab', 'tab-owner');
+
+const tabOwner = reg('div', 'tab-owner');
+tabOwner.classList.add('tab-pane');
+const btnSwitchOwner = reg('button', 'btn-switch-owner');
+
+const subtabStatus = new FakeElement('button');
+subtabStatus.classList.add('owner-subtab-btn');
+subtabStatus.dataset.subtab = 'owner-sub-status-rotation';
+subtabStatus.setAttribute('data-subtab', 'owner-sub-status-rotation');
+
+const subtabProfileAuth = new FakeElement('button');
+subtabProfileAuth.classList.add('owner-subtab-btn');
+subtabProfileAuth.dataset.subtab = 'owner-sub-profile-auth';
+subtabProfileAuth.setAttribute('data-subtab', 'owner-sub-profile-auth');
+
+const subtabBlocked = new FakeElement('button');
+subtabBlocked.classList.add('owner-subtab-btn');
+subtabBlocked.dataset.subtab = 'owner-sub-blocked-users';
+subtabBlocked.setAttribute('data-subtab', 'owner-sub-blocked-users');
+
+const paneStatus = reg('div', 'owner-sub-status-rotation');
+paneStatus.classList.add('owner-subpane');
+const paneProfileAuth = reg('div', 'owner-sub-profile-auth');
+paneProfileAuth.classList.add('owner-subpane');
+const paneBlocked = reg('div', 'owner-sub-blocked-users');
+paneBlocked.classList.add('owner-subpane');
+
+const formOwnerStatus = reg('form', 'form-owner-status-rotation');
+const statusEnabled = reg('input', 'status-rotation-enabled');
+statusEnabled.type = 'checkbox';
+const statusInterval = reg('input', 'status-rotation-interval');
+const statusOnline = reg('select', 'status-rotation-online-status');
+statusOnline.innerHTML = '<option value="online">上線</option><option value="mobile">手機上線</option>';
+const statusItemsList = reg('div', 'status-rotation-items-list');
+reg('button', 'btn-add-status-item');
+reg('button', 'btn-reset-status-rotation');
+
+const tbodyProfilePerms = reg('tbody', 'tbody-profile-permissions');
+const tbodyProfileApps = reg('tbody', 'tbody-profile-applications');
+const tbodyBlockedUsers = reg('tbody', 'tbody-blocked-users');
+
+const serverChip = new FakeElement('div');
+serverChip.classList.add('server-chip');
+serverChip.dataset.guildId = '222222222222222222';
+serverChip.dataset.guildName = '測試伺服器';
+serverChip.setAttribute('data-guild-id', '222222222222222222');
+serverChip.setAttribute('data-guild-name', '測試伺服器');
+
+const tabManage = reg('div', 'tab-manage');
+tabManage.classList.add('tab-pane');
+const tabAutoReply = reg('div', 'tab-auto-reply');
+tabAutoReply.classList.add('tab-pane');
+const tabReactionRoles = reg('div', 'tab-reaction-roles');
+tabReactionRoles.classList.add('tab-pane');
+
+const docListeners = {};
+global.document = {
+  documentElement: new FakeElement('html', ''),
+  body: new FakeElement('body', ''),
+  getElementById: (id) => byId.get(id) || null,
+  querySelector: (sel) => {
+    if (sel === '.server-chip[data-guild-id="222222222222222222"]') return serverChip;
+    return null;
+  },
+  querySelectorAll: (sel) => {
+    if (sel === '.tab-pane') return [tabManage, tabAutoReply, tabReactionRoles, tabOwner];
+    if (sel === '.nav-tab') return [navTabOwner];
+    if (sel === '.server-chip') return [serverChip];
+    if (sel === '.owner-subtab-btn') return [subtabStatus, subtabProfileAuth, subtabBlocked];
+    if (sel === '.owner-subpane') return [paneStatus, paneProfileAuth, paneBlocked];
+    return [];
+  },
+  createElement: (tag) => new FakeElement(tag),
+  createDocumentFragment: () => new FakeElement('#fragment'),
+  addEventListener: (type, fn) => {
+    if (!docListeners[type]) docListeners[type] = [];
+    docListeners[type].push(fn);
+  },
+};
+
+let nativeConfirmCalls = 0;
+global.window = {
+  location: { pathname: '/panel', hash: '' },
+  scrollTo: () => {},
+  addEventListener: () => {},
+  confirm: () => { nativeConfirmCalls += 1; return true; },
+  prompt: () => null,
+};
+global.confirm = global.window.confirm;
+global.history = { replaceState: () => {} };
+global.navigator = { clipboard: { writeText: async () => {} } };
+global.Event = class FakeEvent {
+  constructor(type, opts = {}) { this.type = type; Object.assign(this, opts); }
+};
+
+const fetchCalls = [];
+global.fetch = (url, opts = {}) => {
+  fetchCalls.push({ url, method: opts.method || 'GET', body: opts.body || null });
+  if (url === '/api/panel/owner/status-rotation') {
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({
+        status: 'ok',
+        settings: {
+          enabled: true,
+          interval: 30,
+          online_status: 'online',
+          items: [
+            { type: 'playing', text: '狀態訊息 A' },
+            { type: 'listening', text: '狀態訊息 B' },
+          ],
+        },
+      }),
+    });
+  }
+  if (url === '/api/panel/owner/profile-permissions') {
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({
+        status: 'success',
+        permissions: [{ user_id: '111111111111111111', username: 'alice', display_name: 'Alice', method: 'manual', updated_at: '2026-01-01' }],
+        applications: [{ id: 42, user_id: '222222222222222222', username: 'bob', display_name: 'Bob', reason: '想自訂個人頁面', status: 'pending', created_at: '2026-01-02' }],
+      }),
+    });
+  }
+  if (url === '/api/panel/owner/blocked-users') {
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({
+        status: 'success',
+        blocked_users: [{ user_id: '333333333333333333', username: 'charlie', display_name: 'Charlie', reason: '濫用', blocked_by: 'owner', created_at: '2026-01-03' }],
+      }),
+    });
+  }
+  if (url === '/api/panel/guild/222222222222222222/data') {
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({
+        status: 'ok',
+        channels: [{ id: '700100000000000001', name: 'general' }],
+        roles: [{ id: '800100000000000001', name: '成員' }, { id: '800200000000000002', name: '玩家' }],
+        emojis: [],
+        members: [],
+        commands: [],
+        welcome: {},
+        music: {},
+        ai: { is_authorized: false },
+        manage: { msg_history: {}, warnings: [] },
+        auto_reply_rules: [],
+        reaction_roles_messages: [
+          {
+            message_id: '999000111222333444',
+            channel_name: 'roles',
+            strict: true,
+            pairs: [
+              { emoji: '🎉', role_id: '800100000000000001' },
+              { emoji: '🎮', role_id: '800200000000000002' },
+            ],
+          },
+        ],
+      }),
+    });
+  }
+  return Promise.resolve({ ok: true, json: async () => ({ status: 'success', message: '完成' }) });
+};
+
+const src = fs.readFileSync(process.argv[1], 'utf-8');
+eval(src);
+
+async function run() {
+  for (const fn of (docListeners.DOMContentLoaded || [])) fn();
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 1. 狀態訊息輪替刪除單筆應彈出 #modal-confirm-clear 確認視窗
+  btnSwitchOwner.dispatchEvent({ type: 'click', bubbles: true });
+  subtabStatus.dispatchEvent({ type: 'click', bubbles: true });
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.strictEqual(statusItemsList.children.length, 2, '初始應載入 2 則狀態訊息');
+  const firstDelStatusBtn = statusItemsList.querySelector('.btn-remove-status-item');
+  assert.ok(firstDelStatusBtn, '應有狀態訊息刪除按鈕');
+
+  firstDelStatusBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalConfirm.style.display, 'flex', '點擊刪除狀態訊息必須彈出確認警告視窗');
+  assert.ok(modalConfirmTitle.textContent.includes('確認刪除狀態訊息'));
+  assert.strictEqual(statusItemsList.children.length, 2, '未按下確認前不可直接移除狀態列');
+  assert.strictEqual(unsavedBar.classList.contains('is-visible'), false, '未確認刪除前不可觸發未儲存提示列');
+
+  modalConfirmCancel.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalConfirm.style.display, 'none');
+  assert.strictEqual(statusItemsList.children.length, 2, '按取消後必須完整保留狀態列');
+
+  firstDelStatusBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalConfirm.style.display, 'flex');
+  modalConfirmOk.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalConfirm.style.display, 'none');
+  assert.strictEqual(statusItemsList.children.length, 1, '確認後應刪除該狀態訊息');
+  assert.strictEqual(unsavedBar.classList.contains('is-visible'), true, '確認刪除後應顯示未儲存變更提示列');
+
+  // 2. 擁有者面板之撤銷／快捷授權／拒絕／解除封鎖皆改用自訂確認 Modal，禁止呼叫原生 confirm()
+  subtabProfileAuth.dispatchEvent({ type: 'click', bubbles: true });
+  subtabBlocked.dispatchEvent({ type: 'click', bubbles: true });
+  await new Promise((r) => setTimeout(r, 40));
+
+  const revokeBtn = tbodyProfilePerms.querySelector('.btn-revoke-profile');
+  const authBtn = tbodyProfileApps.querySelector('.btn-quick-authorize');
+  const rejectBtn = tbodyProfileApps.querySelector('.btn-reject-app');
+  const unblockBtn = tbodyBlockedUsers.querySelector('.btn-unblock-user');
+  assert.ok(revokeBtn && authBtn && rejectBtn && unblockBtn, '應成功渲染擁有者授權與封鎖操作按鈕');
+
+  const countPosts = () => fetchCalls.filter((c) => c.method === 'POST').length;
+
+  revokeBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalConfirm.style.display, 'flex', '撤銷權限應開啟確認 Modal');
+  assert.strictEqual(modalConfirmOk.classList.contains('btn-confirm-danger'), true);
+  modalConfirmCancel.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(countPosts(), 0);
+  revokeBtn.dispatchEvent({ type: 'click', bubbles: true });
+  modalConfirmOk.dispatchEvent({ type: 'click', bubbles: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(fetchCalls.some((c) => c.url === '/api/panel/owner/profile-permissions/revoke'));
+
+  authBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalConfirm.style.display, 'flex', '快捷授權應開啟確認 Modal');
+  assert.strictEqual(modalConfirmOk.classList.contains('primary'), true);
+  modalConfirmOk.dispatchEvent({ type: 'click', bubbles: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(fetchCalls.some((c) => c.url === '/api/panel/owner/profile-applications/action' && JSON.parse(c.body).action === 'authorize'));
+
+  rejectBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalConfirm.style.display, 'flex', '拒絕單據應開啟確認 Modal');
+  assert.strictEqual(modalConfirmOk.classList.contains('btn-confirm-danger'), true);
+  modalConfirmOk.dispatchEvent({ type: 'click', bubbles: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(fetchCalls.some((c) => c.url === '/api/panel/owner/profile-applications/action' && JSON.parse(c.body).action === 'reject'));
+
+  unblockBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalConfirm.style.display, 'flex', '解除封鎖應開啟確認 Modal');
+  assert.strictEqual(modalConfirmOk.classList.contains('primary'), true);
+  modalConfirmOk.dispatchEvent({ type: 'click', bubbles: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(fetchCalls.some((c) => c.url === '/api/panel/owner/blocked-users/remove'));
+  assert.strictEqual(nativeConfirmCalls, 0, '不得再呼叫瀏覽器原生 confirm()');
+
+  // 3. 自動回覆編輯視窗之移除回覆區塊應顯示確認彈窗
+  btnAddRule.dispatchEvent({ type: 'click', bubbles: true });
+  btnAddReplyBlock.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalRuleRepliesList.children.length, 2, '應新增為 2 則回覆區塊');
+  const delReplyBlockBtn = modalRuleRepliesList.querySelector('.btn-remove-reply-block');
+  assert.ok(delReplyBlockBtn);
+  delReplyBlockBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalConfirm.style.display, 'flex', '移除回覆區塊應開啟確認警告視窗');
+  modalConfirmCancel.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalRuleRepliesList.children.length, 2, '按取消後應保留回覆區塊');
+  delReplyBlockBtn.dispatchEvent({ type: 'click', bubbles: true });
+  modalConfirmOk.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalRuleRepliesList.children.length, 1, '確認後應移除回覆區塊');
+  modalAutoReply.style.display = 'none';
+
+  // 4. 表符身分組編輯視窗之移除配對應顯示確認彈窗
+  serverChip.dispatchEvent({ type: 'click', bubbles: true });
+  await new Promise((r) => setTimeout(r, 40));
+  const editRrBtn = rrListContainer.querySelector('.btn-edit-rr');
+  assert.ok(editRrBtn, '應渲染表符身分組編輯按鈕');
+  editRrBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalRrPairsList.children.length, 2, '編輯視窗應載入 2 組配對');
+  const removeRrPairBtn = modalRrPairsList.querySelector('.btn-rr-remove-pair');
+  assert.ok(removeRrPairBtn);
+  removeRrPairBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalConfirm.style.display, 'flex', '移除表符配對應開啟確認警告視窗');
+  modalConfirmCancel.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalRrPairsList.children.length, 2, '按取消後應保留配對');
+  removeRrPairBtn.dispatchEvent({ type: 'click', bubbles: true });
+  modalConfirmOk.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalRrPairsList.children.length, 1, '確認後應移除配對');
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        [node_bin, '-e', harness_script, panel_js_path],
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"刪除確認視窗 FakeDOM 測試失敗:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+def test_personal_playlist_youtube_import_beyond_100():
+    """驗證網頁面板匯入超過 100 首且個人歌單剩餘空間小於歌單長度時，仍可完整掃描並補齊第 101 首以後的新曲。"""
+    import os
+    import shutil
+    import tempfile
+    from types import SimpleNamespace
+    import cogs.database as db
+    import cogs.panel_bp as panel_bp_mod
+    from cogs.music import Music, YouTubeFetchResult, YouTubeTrack
+
+    def _run_coro_sync(coro, timeout=45):
+        try:
+            while True:
+                yielded = coro.send(None)
+                if yielded is not None:
+                    raise RuntimeError(f'測試 coroutine 意外等待非同步物件: {yielded!r}')
+        except StopIteration as exc:
+            return exc.value
+
+    tmpdir = tempfile.mkdtemp()
+    orig_db_file = db.DB_FILE
+    orig_db_init = db._db_initialized
+    orig_wal_init = db._wal_initialized
+    orig_get_bot = panel_bp_mod.get_bot
+    orig_rcts = panel_bp_mod.run_coroutine_threadsafe
+    try:
+        db.DB_FILE = os.path.join(tmpdir, 'test_yt_import_panel.db')
+        db._db_initialized = False
+        db._wal_initialized = False
+
+        client = app.test_client()
+        res_login = client.get('/api/auth/dev-login?role=admin')
+        assert res_login.status_code == 302
+        with client.session_transaction() as sess:
+            uid = sess['user']['id']
+
+        # 先建立個人歌單並填入 450 首曲目（包含 yt001~yt194 與 extra001~extra256），使剩餘容量只剩 50 首 (< 196)
+        db.create_user_playlist(uid, '測試YT歌單', owner_name='Tester')
+        existing_450 = [
+            {
+                'title': f'Old {i}',
+                'author': f'Artist {i}',
+                'uri': f'https://www.youtube.com/watch?v=yt{i:08d}',
+                'identifier': f'yt{i:08d}',
+                'length': 180000,
+                'source': 'youtube',
+            }
+            for i in range(1, 195)
+        ] + [
+            {
+                'title': f'Extra {j}',
+                'author': 'ExtraArtist',
+                'uri': f'https://www.youtube.com/watch?v=ex{j:08d}',
+                'identifier': f'ex{j:08d}',
+                'length': 180000,
+                'source': 'youtube',
+            }
+            for j in range(1, 257)
+        ]
+        db.add_tracks_to_user_playlist(uid, existing_450, owner_name='Tester')
+
+        # 建立假的 Music Cog，記錄實際傳入 _fetch_youtube_playlist 的參數
+        captured = {}
+        fake_cog = Music(SimpleNamespace(user=SimpleNamespace(id=999)))
+
+        async def _fake_fetch_yt(url, limit, *, supplement_all=False):
+            captured['url'] = url
+            captured['limit'] = limit
+            captured['supplement_all'] = supplement_all
+            # 前 194 首已在個人歌單中；第 195、196 首為新歌（無 encoded、帶完整中繼資料）
+            tracks = [
+                YouTubeTrack(
+                    title=f'Old {i}',
+                    playable=SimpleNamespace(
+                        title=f'Old {i}',
+                        author=f'Artist {i}',
+                        uri=f'https://www.youtube.com/watch?v=yt{i:08d}',
+                        identifier=f'yt{i:08d}',
+                        length=180000,
+                        is_stream=False,
+                        is_seekable=True,
+                        source='youtube',
+                        artwork=None,
+                        encoded=f'enc_{i}',
+                    ),
+                )
+                for i in range(1, 195)
+            ] + [
+                YouTubeTrack(
+                    title='『灯火』/ feat. 可不',
+                    playable=None,
+                    search_text='https://www.youtube.com/watch?v=new11111111',
+                    author='りび',
+                    uri='https://www.youtube.com/watch?v=new11111111',
+                    identifier='new11111111',
+                    length=206000,
+                ),
+                YouTubeTrack(
+                    title='怪獣の花唄 (Kaiju no Hanauta)',
+                    playable=None,
+                    search_text='https://www.youtube.com/watch?v=new22222222',
+                    author='Vtuber歌切推廣',
+                    uri='https://www.youtube.com/watch?v=new22222222',
+                    identifier='new22222222',
+                    length=221000,
+                ),
+            ]
+            return YouTubeFetchResult(tracks=tracks, truncated=False, skipped=0)
+
+        fake_cog._fetch_youtube_playlist = _fake_fetch_yt
+        fake_bot = SimpleNamespace(
+            loop=SimpleNamespace(is_running=lambda: True),
+            get_cog=lambda name: fake_cog if name == 'Music' else None,
+        )
+        panel_bp_mod.get_bot = lambda: fake_bot
+        panel_bp_mod.run_coroutine_threadsafe = _run_coro_sync
+
+        res_add = client.post(
+            '/api/panel/user/playlist/add-track',
+            json={'query': 'https://www.youtube.com/playlist?list=PLNXKIC8RHHHExqak9qJlSuPuZ5YSUTzKv'},
+        )
+        assert res_add.status_code == 200
+        body = res_add.get_json()
+        assert body['status'] == 'ok'
+        assert body['added_count'] == 2
+        assert '已成功匯入 2 首歌曲' in body['message']
+        assert '忽略 194 首重複' in body['message']
+        assert captured['limit'] >= 500
+        assert captured['supplement_all'] is True
+
+        final_tracks = body['playlist']['tracks']
+        assert len(final_tracks) == 452
+        assert final_tracks[-2]['title'] == '『灯火』/ feat. 可不'
+        assert final_tracks[-2]['author'] == 'りび'
+        assert final_tracks[-2]['length'] == 206000
+        assert final_tracks[-2]['identifier'] == 'new11111111'
+        assert final_tracks[-1]['title'] == '怪獣の花唄 (Kaiju no Hanauta)'
+        assert final_tracks[-1]['author'] == 'Vtuber歌切推廣'
+        assert final_tracks[-1]['length'] == 221000
+        assert final_tracks[-1]['identifier'] == 'new22222222'
+    finally:
+        panel_bp_mod.get_bot = orig_get_bot
+        panel_bp_mod.run_coroutine_threadsafe = orig_rcts
+        db.DB_FILE = orig_db_file
+        db._db_initialized = orig_db_init
+        db._wal_initialized = orig_wal_init
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
 
 
 

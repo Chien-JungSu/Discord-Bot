@@ -27,7 +27,7 @@ _profile_views_initialized = False
 
 
 def get_connection() -> sqlite3.Connection:
-    """取得 SQLite 連線並啟用 WAL 模式與外鍵限制。"""
+    """取得 SQLite 連線並啟用 WAL 模式、外鍵限制與低記憶體 PRAGMA 設定。"""
     global _wal_initialized
     conn = sqlite3.connect(DB_FILE, check_same_thread=False, timeout=30.0)
     conn.row_factory = sqlite3.Row
@@ -38,6 +38,8 @@ def get_connection() -> sqlite3.Connection:
                 _wal_initialized = True
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute("PRAGMA cache_size=-2000;")
+    conn.execute("PRAGMA wal_autocheckpoint=200;")
     return conn
 
 
@@ -291,6 +293,17 @@ def init_db():
             );
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_moderation_warnings_guild_user ON moderation_warnings (guild_id, user_id, created_at DESC);")
+
+            # 21. 機器人運行累計統計表 (指令累計使用次數、累計播放歌曲數等)
+            cursor.execute("""
+            CREATE TABLE IF NOT EXISTS bot_statistics (
+                key TEXT PRIMARY KEY,
+                value INTEGER NOT NULL DEFAULT 0
+            );
+            """)
+
+            # 22. 伺服器訊息修改與刪除紀錄設定表 (供 cogs.manage /manage_msg_history 持久化儲存)
+            _ensure_message_history_table(cursor)
 
             conn.commit()
 
@@ -806,7 +819,7 @@ def save_bot_default_settings(data: dict, apply_to_all_guilds: bool = False) -> 
 # ==============================================================================
 
 VALID_STATUS_ACTIVITY_TYPES = ('playing', 'listening', 'watching', 'competing', 'custom')
-VALID_ONLINE_STATUSES = ('online', 'idle', 'dnd', 'invisible')
+VALID_ONLINE_STATUSES = ('online', 'mobile', 'idle', 'dnd', 'invisible')
 STATUS_ROTATION_MAX_ITEMS = 20
 DEFAULT_STATUS_ROTATION_INTERVAL = 30
 DEFAULT_STATUS_ROTATION_ITEMS = [
@@ -940,6 +953,97 @@ def save_bot_status_rotation_settings(data: dict[str, Any]) -> dict[str, Any]:
 
             conn.commit()
             return get_bot_status_rotation_settings()
+        finally:
+            conn.close()
+
+
+def increment_bot_stat(stat_key: str, delta: int = 1) -> int:
+    """累加機器人累計統計指標（如 command_uses、songs_played）並回傳更新後數值。"""
+    clean_key = str(stat_key or '').strip()
+    if not clean_key:
+        return 0
+    step = int(delta)
+    init_db()
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO bot_statistics (key, value)
+                VALUES (?, MAX(0, ?))
+                ON CONFLICT(key) DO UPDATE SET value = MAX(0, bot_statistics.value + ?);
+                """,
+                (clean_key, step, step),
+            )
+            cursor.execute("SELECT value FROM bot_statistics WHERE key = ?;", (clean_key,))
+            row = cursor.fetchone()
+            conn.commit()
+            return max(0, int(row['value'])) if row else 0
+        finally:
+            conn.close()
+
+
+def get_bot_stat(stat_key: str) -> int:
+    """讀取單一機器人累計統計指標數值。"""
+    clean_key = str(stat_key or '').strip()
+    if not clean_key:
+        return 0
+    init_db()
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT value FROM bot_statistics WHERE key = ?;", (clean_key,))
+            row = cursor.fetchone()
+            return max(0, int(row['value'])) if row else 0
+        finally:
+            conn.close()
+
+
+def get_daily_checkin_count(now_ts: Optional[float] = None) -> int:
+    """取得今日（UTC+8 每日 00:00 起算）完成每日簽到的總人數，每日 00:00 自動歸零。"""
+    init_db()
+    today_start_ts, _, _ = get_daily_window_utc8(now_ts)
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT COUNT(*) FROM economy_users WHERE last_daily_ts >= ?;",
+                (float(today_start_ts),),
+            )
+            row = cursor.fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            conn.close()
+
+
+def get_bot_runtime_metrics(now_ts: Optional[float] = None) -> dict[str, int]:
+    """一次讀取指令累計使用次數、累計播放歌曲數與今日（UTC+8 00:00 起算）簽到總人數。"""
+    init_db()
+    today_start_ts, _, _ = get_daily_window_utc8(now_ts)
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT key, value FROM bot_statistics WHERE key IN ('command_uses', 'songs_played');"
+            )
+            stats = {row['key']: max(0, int(row['value'])) for row in cursor.fetchall()}
+
+            cursor.execute(
+                "SELECT COUNT(*) FROM economy_users WHERE last_daily_ts >= ?;",
+                (float(today_start_ts),),
+            )
+            daily_row = cursor.fetchone()
+            daily_checkins = int(daily_row[0]) if daily_row else 0
+
+            return {
+                'command_uses': stats.get('command_uses', 0),
+                'songs_played': stats.get('songs_played', 0),
+                'daily_checkins': daily_checkins,
+            }
         finally:
             conn.close()
 
@@ -3894,6 +3998,60 @@ def get_moderation_warnings(guild_id: str | int, user_id: int) -> list[dict[str,
             conn.close()
 
 
+def get_guild_moderation_warnings(
+    guild_id: str | int,
+    user_id: Optional[int] = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """取得指定伺服器的成員警告紀錄（可選擇依成員篩選，依時間由新到舊排序）。"""
+    init_db()
+    gid = str(guild_id).strip()
+    if not gid:
+        return []
+    safe_limit = max(1, min(500, int(limit)))
+
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_moderation_warnings_table(cursor)
+            if user_id is not None:
+                cursor.execute(
+                    """
+                    SELECT id, guild_id, user_id, moderator_id, reason, created_at
+                    FROM moderation_warnings
+                    WHERE guild_id = ? AND user_id = ?
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?;
+                    """,
+                    (gid, int(user_id), safe_limit),
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT id, guild_id, user_id, moderator_id, reason, created_at
+                    FROM moderation_warnings
+                    WHERE guild_id = ?
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?;
+                    """,
+                    (gid, safe_limit),
+                )
+            return [
+                {
+                    "id": int(r["id"]),
+                    "guild_id": r["guild_id"],
+                    "user_id": int(r["user_id"]),
+                    "moderator_id": int(r["moderator_id"]),
+                    "reason": r["reason"],
+                    "created_at": float(r["created_at"]),
+                }
+                for r in cursor.fetchall()
+            ]
+        finally:
+            conn.close()
+
+
 def get_moderation_warning_count(guild_id: str | int, user_id: int) -> int:
     """查詢指定伺服器成員目前的警告總數。"""
     init_db()
@@ -3962,8 +4120,163 @@ def clear_moderation_warnings(guild_id: str | int, user_id: int) -> int:
             conn.close()
 
 
+# ==============================================================================
+# 訊息修改與刪除紀錄設定 (Message History Settings) SQLite 資料存取層
+# ==============================================================================
 
 
+def _ensure_message_history_table(cursor: sqlite3.Cursor) -> None:
+    """確保 message_history_settings 資料表已存在（支援熱重載時免重啟直接建表）。"""
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS message_history_settings (
+            guild_id TEXT PRIMARY KEY,
+            log_channel_id INTEGER,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at REAL NOT NULL DEFAULT 0,
+            updated_by INTEGER NOT NULL DEFAULT 0
+        );
+        """
+    )
+
+
+def _row_to_message_history_dict(row: sqlite3.Row) -> dict[str, Any]:
+    """將 SQLite row 轉換為訊息紀錄設定字典。"""
+    return {
+        "guild_id": str(row["guild_id"]),
+        "log_channel_id": int(row["log_channel_id"]) if row["log_channel_id"] is not None else None,
+        "enabled": bool(row["enabled"]),
+        "updated_at": float(row["updated_at"] or 0.0),
+        "updated_by": int(row["updated_by"] or 0),
+    }
+
+
+def load_all_message_history_settings() -> dict[str, dict[str, Any]]:
+    """一次讀取所有伺服器的訊息紀錄設定，回傳 `{guild_id: config_dict}`。"""
+    init_db()
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_message_history_table(cursor)
+            cursor.execute(
+                "SELECT guild_id, log_channel_id, enabled, updated_at, updated_by FROM message_history_settings;"
+            )
+            return {
+                str(row["guild_id"]): _row_to_message_history_dict(row)
+                for row in cursor.fetchall()
+            }
+        finally:
+            conn.close()
+
+
+def get_message_history_settings(guild_id: str | int) -> Optional[dict[str, Any]]:
+    """取得指定伺服器的訊息紀錄設定；若尚未設定則回傳 None。"""
+    init_db()
+    gid = str(guild_id).strip()
+    if not gid:
+        return None
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_message_history_table(cursor)
+            cursor.execute(
+                """
+                SELECT guild_id, log_channel_id, enabled, updated_at, updated_by
+                FROM message_history_settings
+                WHERE guild_id = ?;
+                """,
+                (gid,),
+            )
+            row = cursor.fetchone()
+            return _row_to_message_history_dict(row) if row is not None else None
+        finally:
+            conn.close()
+
+
+def set_message_history_channel(
+    guild_id: str | int,
+    log_channel_id: int,
+    updated_by: int = 0,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """設定或更新指定伺服器的訊息紀錄頻道，並回傳最新設定字典。"""
+    init_db()
+    gid = str(guild_id).strip()
+    if not gid:
+        raise ValueError("guild_id 不可為空")
+    now_ts = time.time()
+    ch_id = int(log_channel_id)
+    en_val = 1 if enabled else 0
+    actor_id = int(updated_by or 0)
+
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_message_history_table(cursor)
+            cursor.execute(
+                """
+                INSERT INTO message_history_settings (guild_id, log_channel_id, enabled, updated_at, updated_by)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id) DO UPDATE SET
+                    log_channel_id = excluded.log_channel_id,
+                    enabled = excluded.enabled,
+                    updated_at = excluded.updated_at,
+                    updated_by = excluded.updated_by;
+                """,
+                (gid, ch_id, en_val, now_ts, actor_id),
+            )
+            conn.commit()
+            return {
+                "guild_id": gid,
+                "log_channel_id": ch_id,
+                "enabled": bool(en_val),
+                "updated_at": now_ts,
+                "updated_by": actor_id,
+            }
+        finally:
+            conn.close()
+
+
+def disable_message_history(guild_id: str | int, updated_by: int = 0) -> Optional[dict[str, Any]]:
+    """停用指定伺服器的訊息紀錄功能（保留原頻道 ID 以便未來直接重新啟用）。"""
+    init_db()
+    gid = str(guild_id).strip()
+    if not gid:
+        return None
+    now_ts = time.time()
+    actor_id = int(updated_by or 0)
+
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_message_history_table(cursor)
+            cursor.execute(
+                """
+                UPDATE message_history_settings
+                SET enabled = 0, updated_at = ?, updated_by = ?
+                WHERE guild_id = ?;
+                """,
+                (now_ts, actor_id, gid),
+            )
+            if cursor.rowcount <= 0:
+                return None
+            conn.commit()
+            cursor.execute(
+                """
+                SELECT guild_id, log_channel_id, enabled, updated_at, updated_by
+                FROM message_history_settings
+                WHERE guild_id = ?;
+                """,
+                (gid,),
+            )
+            row = cursor.fetchone()
+            return _row_to_message_history_dict(row) if row is not None else None
+        finally:
+            conn.close()
 
 
 

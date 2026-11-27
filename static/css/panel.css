@@ -2407,6 +2407,11 @@ html.modal-open {
   overscroll-behavior: contain;
 }
 
+/* 確保二次確認 / 警告彈窗永遠高於一般編輯彈窗（如自動回覆、表符身分組編輯視窗） */
+#modal-confirm-clear.modal-backdrop {
+  z-index: 400;
+}
+
 .modal-card {
   background: #0f172a;
   border: 1px solid rgba(255, 255, 255, 0.2);
@@ -3998,6 +4003,199 @@ progress.loading-spinner::-moz-progress-bar {
   flex-shrink: 0;
   padding: 6px 10px;
 }
+
+/* ---------- 伺服器管理模組 (Manage Module) 響應式樣式 ---------- */
+.manage-sections-stack {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(16px, 2.2vw, 24px);
+  min-width: 0;
+}
+
+.manage-section-card {
+  background: rgba(15, 23, 42, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: clamp(16px, 2vw, 22px);
+  padding: clamp(16px, 2.4vw, 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  max-width: 100%;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.08);
+}
+
+.manage-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.manage-section-title {
+  margin: 0;
+  font-size: clamp(1.02rem, 1.4vw, 1.18rem);
+  font-weight: 800;
+  color: #ffffff;
+  line-height: 1.3;
+}
+
+.manage-status-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.manage-channel-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.manage-btn-auto-create {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.manage-warnings-toolbar {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.manage-filter-member-wrap,
+.manage-warn-search-input {
+  min-width: 0;
+  width: 100%;
+}
+
+.manage-btn-clear-member {
+  white-space: nowrap;
+  padding: 10px 16px !important;
+  font-size: 0.86rem !important;
+}
+
+.manage-warning-card {
+  background: rgba(15, 23, 42, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  padding: clamp(14px, 2vw, 18px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.manage-warning-card:hover {
+  border-color: rgba(125, 211, 252, 0.28);
+  background: rgba(15, 23, 42, 0.74);
+}
+
+.manage-warning-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.manage-warning-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.manage-warning-id {
+  font-family: monospace;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  border-radius: 8px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.manage-warning-member {
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: #ffffff;
+  word-break: break-word;
+}
+
+.manage-warning-reason {
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 0.9rem;
+  color: #e2e8f0;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.manage-warning-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 0.78rem;
+  color: #94a3b8;
+}
+
+@media (max-width: 900px) {
+  .manage-warnings-toolbar {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .manage-btn-clear-member {
+    grid-column: 1 / -1;
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 768px) {
+  .manage-channel-row,
+  .manage-warnings-toolbar {
+    grid-template-columns: 1fr;
+  }
+
+  .manage-btn-auto-create,
+  #btn-open-manage-warn-modal,
+  .manage-btn-clear-member {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .manage-warning-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .manage-warning-header .btn-icon-action {
+    width: 100%;
+  }
+}
+
 
 
 

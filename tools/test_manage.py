@@ -123,6 +123,9 @@ class FakeRole:
             return False
         return self.id == other.id and self.guild.id == other.guild.id
 
+    def __hash__(self) -> int:
+        return hash((self.guild.id, self.id))
+
 
 def make_perms(**overrides) -> discord.Permissions:
     perms = discord.Permissions.none()
@@ -186,11 +189,13 @@ def make_fake_guild(guild_id: int = 1001, owner_id: int = 1, features: tuple[str
     g.default_role = FakeRole(guild_id, "@everyone", 0, g, is_everyone=True)
     g.rules_channel = None
     g.public_updates_channel = None
-    g._members: dict[int, MagicMock] = {}
-    g._channels: dict[int, MagicMock] = {}
-    g._bans: dict[int, SimpleNamespace] = {}
+    g._members = {}
+    g._channels = {}
+    g._bans = {}
+    g._audit_entries = []
 
     g.get_member = MagicMock(side_effect=lambda uid: g._members.get(uid))
+    g.get_channel = MagicMock(side_effect=lambda cid: g._channels.get(cid))
     g.get_channel_or_thread = MagicMock(side_effect=lambda cid: g._channels.get(cid))
     g.ban = AsyncMock()
     g.unban = AsyncMock()
@@ -219,6 +224,20 @@ def make_fake_guild(guild_id: int = 1001, owner_id: int = 1, features: tuple[str
         return _gen()
 
     g.bans = MagicMock(side_effect=_bans_iter)
+
+    def _audit_logs_iter(limit=100, action=None):
+        async def _gen():
+            count = 0
+            for entry in g._audit_entries:
+                if action is not None and getattr(entry, "action", None) != action:
+                    continue
+                yield entry
+                count += 1
+                if limit and count >= limit:
+                    break
+        return _gen()
+
+    g.audit_logs = MagicMock(side_effect=_audit_logs_iter)
     return g
 
 
@@ -241,15 +260,31 @@ def make_fake_channel(
     ch.locked = locked
     overrides = channel_perms_override or {}
 
+    ch._overwrites = {
+        guild.default_role.id: discord.PermissionOverwrite(send_messages=everyone_send, view_channel=True),
+    }
+
     def _perms_for(member):
         if member.id in overrides:
             return overrides[member.id]
+        if member.id == guild.default_role.id:
+            ow = ch._overwrites.get(member.id)
+            can_view = True if ow is None or ow.view_channel is None else bool(ow.view_channel)
+            return make_perms(view_channel=can_view)
         return member.guild_permissions
 
+    def _overwrites_for(target):
+        if target.id not in ch._overwrites:
+            ch._overwrites[target.id] = discord.PermissionOverwrite()
+        return ch._overwrites[target.id]
+
+    async def _set_permissions(target, *, overwrite=None, reason=None):
+        if overwrite is not None:
+            ch._overwrites[target.id] = overwrite
+
     ch.permissions_for = MagicMock(side_effect=_perms_for)
-    overwrite_obj = discord.PermissionOverwrite(send_messages=everyone_send, view_channel=True)
-    ch.overwrites_for = MagicMock(return_value=overwrite_obj)
-    ch.set_permissions = AsyncMock()
+    ch.overwrites_for = MagicMock(side_effect=_overwrites_for)
+    ch.set_permissions = AsyncMock(side_effect=_set_permissions)
     ch.edit = AsyncMock()
     ch.delete = AsyncMock()
     ch.send = AsyncMock()
@@ -398,7 +433,10 @@ def main() -> None:
 
         bot_user = SimpleNamespace(id=777, name="Bot")
         bot = make_fake_bot()
-        bot._connection = SimpleNamespace(user=bot_user)
+        bot._connection = SimpleNamespace(
+            user=bot_user,
+            _get_guild=lambda gid: {guild.id: guild, other_guild.id: other_guild}.get(gid),
+        )
 
         bot_member = make_fake_member(
             777,
@@ -805,6 +843,514 @@ def main() -> None:
         check(info_embed is not None and "成員管理資訊" in info_embed.title, "manage_member_info 回傳成員管理資訊 Embed")
 
         # ======================================================================
+        # 5.9 /manage_msg_history 與訊息編輯／刪除紀錄監聽完整驗證
+        # ======================================================================
+        print("\n--- [5.9] /manage_msg_history 訊息修改與刪除紀錄 ---")
+        orig_audit_delay = manage_mod.AUDIT_LOG_DELAY_SECONDS
+        manage_mod.AUDIT_LOG_DELAY_SECONDS = 0.0
+        try:
+            # 1) SQLite 資料存取層與隔離性
+            check(db.get_message_history_settings(guild.id) is None, "msg_history 初始無設定回傳 None")
+            saved_mh = db.set_message_history_channel(other_guild.id, 9991, updated_by=8, enabled=True)
+            check(saved_mh["log_channel_id"] == 9991 and saved_mh["enabled"] is True, "msg_history DB 設定寫入成功")
+            check(db.get_message_history_settings(guild.id) is None, "msg_history 伺服器間設定完全隔離")
+            db.disable_message_history(other_guild.id, updated_by=8)
+            check(db.get_message_history_settings(other_guild.id)["enabled"] is False, "msg_history DB 停用保留原頻道 ID")
+
+            # 2) 權限檢查：僅 Administrator 可操作 /manage_msg_history（一般成員與缺乏 Admin 的 Mod 皆遭拒）
+            inter = make_fake_interaction(low_user, guild, main_ch, bot)
+            run_coro(cog.manage_msg_history.callback(cog, inter))
+            check("沒有使用此指令所需的伺服器權限" in inter._state_log["sent"][-1]["content"], "manage_msg_history: 一般成員遭拒")
+
+            inter = make_fake_interaction(mod, guild, main_ch, bot)
+            run_coro(cog.manage_msg_history.callback(cog, inter))
+            check("管理員" in inter._state_log["sent"][-1]["content"], "manage_msg_history: 非 Administrator 之版主遭拒")
+
+            # 3) 自動建立預設僅管理員可見的紀錄頻道（channel=None）
+            auto_log_ch = make_fake_channel(8801, "訊息紀錄", guild)
+            auto_log_ch._overwrites[guild.default_role.id] = discord.PermissionOverwrite(view_channel=False)
+            guild.create_text_channel = AsyncMock(return_value=auto_log_ch)
+            inter = make_fake_interaction(admin, guild, main_ch, bot)
+            run_coro(cog.manage_msg_history.callback(cog, inter))
+            create_kwargs = guild.create_text_channel.call_args.kwargs
+            check(
+                guild.create_text_channel.called
+                and create_kwargs["overwrites"][guild.default_role].view_channel is False
+                and create_kwargs["overwrites"][bot_member].view_channel is True
+                and create_kwargs["overwrites"][bot_member].send_messages is True
+                and create_kwargs["overwrites"][bot_member].embed_links is True,
+                "manage_msg_history 自動建立頻道時預設僅管理員可見並賦予機器人必要權限",
+            )
+            check(auto_log_ch.send.called, "manage_msg_history 自動建立頻道後發送初始說明 Embed")
+            auto_log_ch.send.reset_mock()
+
+            # 4) 已設定狀態下再次不帶參數執行 -> 顯示狀態而非重複建立頻道
+            guild.create_text_channel.reset_mock()
+            inter = make_fake_interaction(admin, guild, main_ch, bot)
+            run_coro(cog.manage_msg_history.callback(cog, inter))
+            status_embed = inter._state_log["sent"][-1]["embed"]
+            check(
+                not guild.create_text_channel.called
+                and "訊息紀錄設定" in status_embed.title
+                and any("僅管理員可見" in f.value for f in status_embed.fields),
+                "manage_msg_history 已設定時不帶參數顯示狀態且不重複建頻道",
+            )
+
+            # 5) 指定既有公開頻道 -> 自動套用 @everyone 隱藏並先確保機器人權限（且拒收跨伺服器頻道）
+            foreign_ch = make_fake_channel(9801, "foreign-log", other_guild)
+            inter = make_fake_interaction(admin, guild, main_ch, bot)
+            run_coro(cog.manage_msg_history.callback(cog, inter, action="set", channel=foreign_ch))
+            check("不屬於此伺服器" in inter._state_log["sent"][-1]["content"], "manage_msg_history 攔截跨伺服器頻道")
+
+            existing_log_ch = make_fake_channel(8802, "custom-msg-log", guild)
+            inter = make_fake_interaction(admin, guild, main_ch, bot)
+            run_coro(cog.manage_msg_history.callback(cog, inter, channel=existing_log_ch))
+            perm_calls = existing_log_ch.set_permissions.call_args_list
+            check(
+                len(perm_calls) == 2
+                and perm_calls[0].args[0] == bot_member
+                and perm_calls[1].args[0] == guild.default_role
+                and existing_log_ch._overwrites[guild.default_role.id].view_channel is False,
+                "manage_msg_history 綁定既有公開頻道時先設定機器人權限再隱藏 @everyone",
+            )
+
+            # 6) 模擬管理員事後手動修改頻道權限為公開 -> 後續事件不會強制覆蓋回僅管理員可見
+            existing_log_ch._overwrites[guild.default_role.id] = discord.PermissionOverwrite(view_channel=True)
+            existing_log_ch.set_permissions.reset_mock()
+
+            # 7) 訊息 Edit 紀錄：內容變更（原內容 vs 新內容 + 發送者／操作者）
+            before_msg = MagicMock(spec=discord.Message)
+            before_msg.id = 7001
+            before_msg.content = "修改前的內容"
+            before_msg.author = low_user
+            before_msg.attachments = []
+            before_msg.stickers = []
+            before_msg.message_snapshots = []
+
+            after_msg = MagicMock(spec=discord.Message)
+            after_msg.id = 7001
+            after_msg.content = "修改後的內容"
+            after_msg.author = low_user
+            after_msg.attachments = []
+            after_msg.stickers = []
+            after_msg.message_snapshots = []
+            after_msg.jump_url = "https://discord.com/channels/1001/100/7001"
+            after_msg.edited_at = discord.utils.utcnow()
+
+            edit_payload = SimpleNamespace(
+                guild_id=guild.id,
+                channel_id=main_ch.id,
+                message_id=7001,
+                cached_message=before_msg,
+                message=after_msg,
+                data={"id": "7001", "edited_timestamp": after_msg.edited_at.isoformat()},
+            )
+            run_coro(cog.on_raw_message_edit(edit_payload))
+            check(
+                existing_log_ch.send.called
+                and not existing_log_ch.set_permissions.called,
+                "on_raw_message_edit 發送紀錄且不覆寫管理員手動調整的頻道權限",
+            )
+            edit_embed = existing_log_ch.send.call_args.kwargs["embed"]
+            check(
+                edit_embed.title == "訊息已編輯於 #general"
+                and edit_embed.url == "https://discord.com/channels/1001/100/7001"
+                and edit_embed.color == discord.Color.blue()
+                and edit_embed.author.name == low_user.display_name
+                and edit_embed.footer.text == f"ID: {low_user.id}"
+                and len(edit_embed.fields) == 0
+                and "**原內容：** 修改前的內容" in edit_embed.description
+                and "**新內容：** 修改後的內容" in edit_embed.description
+                and existing_log_ch.send.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []},
+                "訊息編輯 Embed 採用精簡圖示排版（藍條、原／新內容對照、跳轉標題、作者與 ID 頁尾）",
+            )
+
+            # 7b) 訊息編輯附帶附件／清空附件時呈現 📎 標記與空新內容（比照截圖）
+            existing_log_ch.send.reset_mock()
+            att_obj = SimpleNamespace(id=1, filename="429.jpg", url="https://cdn.discordapp.com/429.jpg")
+            att_before = MagicMock(spec=discord.Message)
+            att_before.id = 7010
+            att_before.content = ""
+            att_before.author = low_user
+            att_before.attachments = [att_obj]
+            att_before.stickers = []
+            att_before.message_snapshots = []
+            att_after = MagicMock(spec=discord.Message)
+            att_after.id = 7010
+            att_after.content = ""
+            att_after.author = low_user
+            att_after.attachments = []
+            att_after.stickers = []
+            att_after.message_snapshots = []
+            att_after.jump_url = "https://discord.com/channels/1001/100/7010"
+            att_after.edited_at = discord.utils.utcnow()
+            run_coro(
+                cog.on_raw_message_edit(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_id=7010,
+                        cached_message=att_before,
+                        message=att_after,
+                        data={"id": "7010", "edited_timestamp": att_after.edited_at.isoformat()},
+                    )
+                )
+            )
+            att_edit_embed = existing_log_ch.send.call_args.kwargs["embed"]
+            check(
+                "📎 [429.jpg](https://cdn.discordapp.com/429.jpg)" in att_edit_embed.description
+                and att_edit_embed.description.endswith("**新內容：**"),
+                "訊息編輯移除圖片時正確顯示 📎 附件與精簡空新內容",
+            )
+
+            # 8) 自動嵌入預覽 / 釘選切換（內容與附件未變）應略過不洗版
+            existing_log_ch.send.reset_mock()
+            same_after = MagicMock(spec=discord.Message)
+            same_after.id = 7002
+            same_after.content = "https://example.com"
+            same_after.author = low_user
+            same_after.attachments = []
+            same_after.stickers = []
+            same_after.message_snapshots = []
+            same_before = MagicMock(spec=discord.Message)
+            same_before.id = 7002
+            same_before.content = "https://example.com"
+            same_before.author = low_user
+            same_before.attachments = []
+            same_before.stickers = []
+            same_before.message_snapshots = []
+            run_coro(
+                cog.on_raw_message_edit(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_id=7002,
+                        cached_message=same_before,
+                        message=same_after,
+                        data={"id": "7002"},
+                    )
+                )
+            )
+            check(not existing_log_ch.send.called, "on_raw_message_edit 內容與附件未變動（如連結預覽）時正確略過")
+
+            # 9) 未在快取中的訊息編輯（新鮮編輯記錄 / 過期舊釘選略過）
+            uncached_after = MagicMock(spec=discord.Message)
+            uncached_after.id = 7003
+            uncached_after.content = "舊訊息編輯後內容"
+            uncached_after.author = low_user
+            uncached_after.attachments = []
+            uncached_after.stickers = []
+            uncached_after.message_snapshots = []
+            uncached_after.jump_url = "https://discord.com/channels/1001/100/7003"
+            uncached_after.edited_at = discord.utils.utcnow()
+            run_coro(
+                cog.on_raw_message_edit(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_id=7003,
+                        cached_message=None,
+                        message=uncached_after,
+                        data={"id": "7003", "edited_timestamp": uncached_after.edited_at.isoformat()},
+                    )
+                )
+            )
+            uncached_edit_embed = existing_log_ch.send.call_args.kwargs["embed"]
+            check(
+                "**原內容：** （未在快取中）" in uncached_edit_embed.description
+                and "**新內容：** 舊訊息編輯後內容" in uncached_edit_embed.description,
+                "on_raw_message_edit 未快取訊息簡潔標示未在快取中並記錄新內容",
+            )
+
+            existing_log_ch.send.reset_mock()
+            stale_ts = (discord.utils.utcnow() - datetime.timedelta(minutes=10)).isoformat()
+            run_coro(
+                cog.on_raw_message_edit(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_id=7004,
+                        cached_message=None,
+                        message=uncached_after,
+                        data={"id": "7004", "edited_timestamp": stale_ts},
+                    )
+                )
+            )
+            check(not existing_log_ch.send.called, "on_raw_message_edit 過期未快取更新（如釘選舊訊息）正確略過")
+
+            # 10) 超長訊息安全截斷並附加完整對照 .txt 檔
+            long_before = MagicMock(spec=discord.Message)
+            long_before.id = 7005
+            long_before.content = "A" * 2500
+            long_before.author = low_user
+            long_before.attachments = []
+            long_before.stickers = []
+            long_before.message_snapshots = []
+            long_after = MagicMock(spec=discord.Message)
+            long_after.id = 7005
+            long_after.content = "B" * 2500
+            long_after.author = low_user
+            long_after.attachments = []
+            long_after.stickers = []
+            long_after.message_snapshots = []
+            long_after.jump_url = "https://discord.com/channels/1001/100/7005"
+            long_after.edited_at = discord.utils.utcnow()
+            bot_member.guild_permissions = make_perms(
+                **{**{k: True for k in manage_mod.PERMISSION_LABELS}, "attach_files": True}
+            )
+            run_coro(
+                cog.on_raw_message_edit(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_id=7005,
+                        cached_message=long_before,
+                        message=long_after,
+                        data={"id": "7005", "edited_timestamp": long_after.edited_at.isoformat()},
+                    )
+                )
+            )
+            long_call_kw = existing_log_ch.send.call_args.kwargs
+            check(
+                len(long_call_kw["embed"].description) <= 4096
+                and "已截斷" in long_call_kw["embed"].description
+                and "file" in long_call_kw
+                and long_call_kw["file"].filename == "msg_edit_7005.txt",
+                "超長訊息編輯自動截斷符合 Embed 上限並附加完整對照文字檔",
+            )
+
+            # 11) 訊息刪除：自行刪除（無審核日誌）vs 管理員刪除 vs 合併計數 extra.count 遞增
+            bot_member.guild_permissions = make_perms(
+                **{**{k: True for k in manage_mod.PERMISSION_LABELS}, "view_audit_log": True, "attach_files": True}
+            )
+            existing_log_ch.send.reset_mock()
+            del_msg_1 = MagicMock(spec=discord.Message)
+            del_msg_1.id = 7101
+            del_msg_1.content = "自己誤傳要刪掉的訊息"
+            del_msg_1.author = low_user
+            del_msg_1.attachments = []
+            del_msg_1.stickers = []
+            del_msg_1.message_snapshots = []
+            del_msg_1.created_at = discord.utils.utcnow()
+
+            run_coro(
+                cog.on_raw_message_delete(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_id=7101,
+                        cached_message=del_msg_1,
+                    )
+                )
+            )
+            del_embed_1 = existing_log_ch.send.call_args.kwargs["embed"]
+            check(
+                del_embed_1.title == "訊息已刪除於 #general"
+                and del_embed_1.url is None
+                and del_embed_1.color == discord.Color.red()
+                and del_embed_1.author.name == low_user.display_name
+                and del_embed_1.footer.text == f"ID: {low_user.id}"
+                and len(del_embed_1.fields) == 0
+                and "自己誤傳要刪掉的訊息" in del_embed_1.description
+                and f"操作者：{low_user.mention}（本人）" in del_embed_1.description
+                and "訊息 ID：7101" in del_embed_1.description,
+                "on_raw_message_delete 採用精簡排版記錄刪除內容、發送者與本人刪除",
+            )
+
+            # 管理員刪除：建立新審核日誌項目
+            audit_entry = SimpleNamespace(
+                id=50001,
+                action=discord.AuditLogAction.message_delete,
+                user=mod,
+                target=low_user,
+                extra=SimpleNamespace(channel=main_ch, count=1),
+                created_at=discord.utils.utcnow(),
+            )
+            guild._audit_entries.insert(0, audit_entry)
+            existing_log_ch.send.reset_mock()
+            run_coro(
+                cog.on_raw_message_delete(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_id=7102,
+                        cached_message=del_msg_1,
+                    )
+                )
+            )
+            del_embed_2 = existing_log_ch.send.call_args.kwargs["embed"]
+            check(
+                del_embed_2.author.name == low_user.display_name
+                and f"操作者：{mod.mention}" in del_embed_2.description,
+                "on_raw_message_delete 透過審核日誌精準辨識實際刪除操作者",
+            )
+
+            # 合併計數 extra.count 由 1 -> 2（即使 created_at 已超過 15 秒仍需正確辨識）
+            audit_entry.created_at = discord.utils.utcnow() - datetime.timedelta(minutes=3)
+            audit_entry.extra.count = 2
+            existing_log_ch.send.reset_mock()
+            run_coro(
+                cog.on_raw_message_delete(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_id=7103,
+                        cached_message=del_msg_1,
+                    )
+                )
+            )
+            del_embed_3 = existing_log_ch.send.call_args.kwargs["embed"]
+            check(
+                f"操作者：{mod.mention}" in del_embed_3.description,
+                "on_raw_message_delete 支援 Discord 審核日誌合併計數 extra.count 遞增偵測",
+            )
+
+            # extra.count 未再增加 -> 下一筆應判定為發送者本人刪除而非誤歸因給管理員
+            existing_log_ch.send.reset_mock()
+            run_coro(
+                cog.on_raw_message_delete(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_id=7104,
+                        cached_message=del_msg_1,
+                    )
+                )
+            )
+            del_embed_4 = existing_log_ch.send.call_args.kwargs["embed"]
+            check(
+                f"操作者：{low_user.mention}（本人）" in del_embed_4.description,
+                "on_raw_message_delete 合併計數未遞增時不會誤歸因給先前管理員",
+            )
+
+            # 12) 缺少 view_audit_log 權限時不誤判為本人刪除（注意不可保留 administrator）
+            bot_member.guild_permissions = make_perms(
+                **{k: True for k in manage_mod.PERMISSION_LABELS if k not in ("administrator", "view_audit_log")}
+            )
+            existing_log_ch.send.reset_mock()
+            run_coro(
+                cog.on_raw_message_delete(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_id=7105,
+                        cached_message=del_msg_1,
+                    )
+                )
+            )
+            del_embed_no_perm = existing_log_ch.send.call_args.kwargs["embed"]
+            check(
+                "缺少檢視審核日誌權限" in del_embed_no_perm.description,
+                "on_raw_message_delete 缺少審核日誌權限時明確註記未知操作者",
+            )
+            bot_member.guild_permissions = make_perms(
+                **{**{k: True for k in manage_mod.PERMISSION_LABELS}, "view_audit_log": True, "attach_files": True}
+            )
+
+            # 12b) admin_only=False 時保留頻道現有公開權限，不隱藏 @everyone
+            public_log_ch = make_fake_channel(8803, "public-msg-log", guild)
+            inter = make_fake_interaction(admin, guild, main_ch, bot)
+            run_coro(cog.manage_msg_history.callback(cog, inter, channel=public_log_ch, admin_only=False))
+            check(
+                not public_log_ch.set_permissions.called
+                and public_log_ch._overwrites[guild.default_role.id].view_channel is True,
+                "manage_msg_history admin_only=False 時保留頻道現有權限設定",
+            )
+
+            # 12c) 機器人缺少 manage_roles 權限時無法綁定尚未隱藏 @everyone 的公開頻道
+            bot_no_roles = make_fake_member(
+                777,
+                "炙彗JI器人",
+                guild,
+                role_bot,
+                perms=make_perms(view_channel=True, send_messages=True, embed_links=True, read_message_history=True),
+                bot=True,
+            )
+            guild.me = bot_no_roles
+            guild._members[777] = bot_no_roles
+            unprotected_ch = make_fake_channel(8804, "unprotected-log", guild)
+            inter = make_fake_interaction(admin, guild, main_ch, bot)
+            run_coro(cog.manage_msg_history.callback(cog, inter, channel=unprotected_ch, admin_only=True))
+            check(
+                "管理身分組" in inter._state_log["sent"][-1]["content"],
+                "manage_msg_history 機器人缺少管理身分組權限時安全攔截公開頻道綁定",
+            )
+            guild.me = bot_member
+            guild._members[777] = bot_member
+
+            # 重新將紀錄頻道設回 existing_log_ch 以驗證後續刪除與停用測試
+            inter = make_fake_interaction(admin, guild, main_ch, bot)
+            run_coro(cog.manage_msg_history.callback(cog, inter, channel=existing_log_ch))
+
+            # 13) 機器人自身訊息（如音樂進度條編輯／刪訊）不觸發紀錄避免洗版
+            existing_log_ch.send.reset_mock()
+            bot_msg = MagicMock(spec=discord.Message)
+            bot_msg.id = 7201
+            bot_msg.content = "Bot Msg"
+            bot_msg.author = bot_member
+            bot_msg.attachments = []
+            bot_msg.stickers = []
+            bot_msg.message_snapshots = []
+            run_coro(
+                cog.on_raw_message_delete(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_id=7201,
+                        cached_message=bot_msg,
+                    )
+                )
+            )
+            check(not existing_log_ch.send.called, "機器人訊息編輯／刪除自動略過不洗版")
+
+            # 14) 批次刪訊事件（on_raw_bulk_message_delete）
+            bulk_audit = SimpleNamespace(
+                id=50002,
+                action=discord.AuditLogAction.message_bulk_delete,
+                user=mod,
+                target=main_ch,
+                extra=SimpleNamespace(count=2),
+                created_at=discord.utils.utcnow(),
+            )
+            guild._audit_entries.insert(0, bulk_audit)
+            existing_log_ch.send.reset_mock()
+            run_coro(
+                cog.on_raw_bulk_message_delete(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_ids={7101, 7102},
+                        cached_messages=[del_msg_1],
+                    )
+                )
+            )
+            bulk_embed = existing_log_ch.send.call_args.kwargs["embed"]
+            check(
+                "批次刪除了 2 則訊息" in bulk_embed.title
+                and f"操作者：{mod.mention}" in bulk_embed.description
+                and "自己誤傳要刪掉的訊息" in bulk_embed.description,
+                "on_raw_bulk_message_delete 記錄批次刪訊總數、操作者與快取摘要",
+            )
+
+            # 15) 停用訊息紀錄後不再發送
+            inter = make_fake_interaction(admin, guild, main_ch, bot)
+            run_coro(cog.manage_msg_history.callback(cog, inter, action="disable"))
+            existing_log_ch.send.reset_mock()
+            run_coro(
+                cog.on_raw_message_delete(
+                    SimpleNamespace(
+                        guild_id=guild.id,
+                        channel_id=main_ch.id,
+                        message_id=7301,
+                        cached_message=del_msg_1,
+                    )
+                )
+            )
+            check(not existing_log_ch.send.called, "manage_msg_history 停用後不再發送編輯／刪除紀錄")
+        finally:
+            manage_mod.AUDIT_LOG_DELAY_SECONDS = orig_audit_delay
+
+        # ======================================================================
         # 6. 指令樹、裝飾器、main.py、panel_bp 與文件同步檢查
         # ======================================================================
         print("\n--- [6] 系統整合與文件同步檢查 ---")
@@ -829,6 +1375,7 @@ def main() -> None:
             "manage_nick",
             "manage_voice",
             "manage_member_info",
+            "manage_msg_history",
         }
         cog_cmds = {cmd.name: cmd for cmd in cog.get_app_commands()}
         check(set(cog_cmds.keys()) == expected_cmds, f"Manage Cog 正確註冊全部 {len(expected_cmds)} 個 /manage_* 指令")

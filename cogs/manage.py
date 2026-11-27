@@ -4,6 +4,7 @@
 1. 成員審核處置（踢出、封鎖／解封、禁言／解除禁言、警告與紀錄管理）
 2. 訊息與頻道管理（批次刪訊、慢速模式、鎖定／解鎖、建立／編輯／刪除頻道、公告與固定訊息）
 3. 身分組、暱稱、語音控制與成員權限檢視
+4. 訊息修改與刪除紀錄（`/manage_msg_history`，自動記錄編輯前後內容對照、刪除內容與操作者，紀錄頻道預設僅管理員可見）
 
 安全原則：
 - 所有指令皆啟用 `@app_commands.guild_only()`、`@app_commands.default_permissions(...)` 與執行期檢查雙重防護。
@@ -12,7 +13,9 @@
 """
 from __future__ import annotations
 
+import asyncio
 import datetime
+import io
 import math
 import re
 import sys
@@ -34,6 +37,14 @@ MIN_TIMEOUT_SECONDS = 5
 PURGE_CONFIRM_THRESHOLD = 25
 WARNINGS_PER_PAGE = 8
 
+DEFAULT_MSG_HISTORY_CHANNEL_NAME = "訊息紀錄"
+AUDIT_LOG_DELAY_SECONDS = 0.6
+AUDIT_LOG_MATCH_WINDOW_SECONDS = 15.0
+MSG_HISTORY_EMBED_DESC_LIMIT = 4096
+MSG_HISTORY_EDIT_SIDE_LIMIT = 1800
+MSG_HISTORY_DELETE_LIMIT = 3500
+MSG_HISTORY_AUDIT_CACHE_MAX = 5000
+
 _DURATION_PART_RE = re.compile(
     r"(\d+)\s*(weeks?|w|週|周|days?|d|天|日|hours?|hrs?|hr|h|小時|時|minutes?|mins?|min|m|分鐘|分|seconds?|secs?|sec|s|秒)",
     re.IGNORECASE,
@@ -54,6 +65,7 @@ PERMISSION_LABELS: dict[str, str] = {
     "send_messages_in_threads": "在討論串中發送訊息",
     "embed_links": "嵌入連結",
     "view_channel": "檢視頻道",
+    "view_audit_log": "檢視審核日誌",
     "mention_everyone": "提及 @everyone、@here 及所有身分組",
     "manage_nicknames": "管理暱稱",
     "kick_members": "踢出成員",
@@ -197,6 +209,332 @@ def _channel_type_display(ch: discord.abc.GuildChannel | discord.Thread) -> str:
         if isinstance(ch, cls):
             return label
     return type(ch).__name__
+
+
+def _ensure_utc_dt(dt: Optional[datetime.datetime]) -> Optional[datetime.datetime]:
+    """將 datetime 正規化為 UTC 時區物件。"""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc)
+
+
+def _truncate_embed_text(text: str, max_len: int = MSG_HISTORY_EDIT_SIDE_LIMIT) -> str:
+    """安全截斷文字以符合 Discord Embed 字元上限。"""
+    if len(text) <= max_len:
+        return text
+    suffix = f"\n…（已截斷，共 {len(text)} 字）"
+    if len(suffix) >= max_len:
+        return text[:max_len]
+    cut = max(0, max_len - len(suffix))
+    return text[:cut] + suffix
+
+
+def _attachments_signature(msg: Any) -> tuple[tuple[int, str, str], ...]:
+    """擷取訊息附件簽章，用於判斷編輯時是否變更了附件。"""
+    attachments = getattr(msg, "attachments", None) or ()
+    return tuple(
+        (
+            int(getattr(att, "id", 0) or 0),
+            str(getattr(att, "filename", "") or ""),
+            str(getattr(att, "url", "") or ""),
+        )
+        for att in attachments
+    )
+
+
+def _stickers_signature(msg: Any) -> tuple[tuple[int, str], ...]:
+    """擷取訊息貼圖簽章。"""
+    stickers = getattr(msg, "stickers", None) or ()
+    return tuple(
+        (int(getattr(st, "id", 0) or 0), str(getattr(st, "name", "") or ""))
+        for st in stickers
+    )
+
+
+def _format_message_content_for_log(
+    msg: Any,
+    preview_limit: int = MSG_HISTORY_EDIT_SIDE_LIMIT,
+) -> tuple[str, str, bool]:
+    """格式化訊息文字、轉發摘要與精簡附件／貼圖標記，回傳 `(預覽文字, 完整文字, 是否已截斷)`。"""
+    parts: list[str] = []
+    text = (getattr(msg, "content", None) or "").strip()
+    if text:
+        parts.append(text)
+
+    snapshots = getattr(msg, "message_snapshots", None) or ()
+    if snapshots and not text:
+        snap_texts: list[str] = []
+        for snap in snapshots:
+            snap_msg = getattr(snap, "message", snap)
+            snap_content = (getattr(snap_msg, "content", None) or "").strip()
+            if snap_content:
+                snap_texts.append(snap_content)
+        if snap_texts:
+            parts.append("📨 " + "\n".join(snap_texts))
+
+    attachments = getattr(msg, "attachments", None) or ()
+    if attachments:
+        att_items = [
+            f"📎 [{getattr(att, 'filename', 'attachment')}]({getattr(att, 'url', '')})"
+            if getattr(att, "url", None)
+            else f"📎 {getattr(att, 'filename', 'attachment')}"
+            for att in attachments
+        ]
+        parts.append(" ".join(att_items))
+
+    stickers = getattr(msg, "stickers", None) or ()
+    if stickers:
+        parts.append(" ".join(f"🏷️ {getattr(st, 'name', '貼圖')}" for st in stickers))
+
+    full_text = "\n".join(parts)
+    truncated = len(full_text) > preview_limit
+    preview_text = _truncate_embed_text(full_text, preview_limit) if truncated else full_text
+    return preview_text, full_text, truncated
+
+
+def _format_user_mention(user: Any) -> str:
+    """回傳精簡的使用者提及字串（相容 Member、User 與 Object）。"""
+    if user is None:
+        return "未知"
+    uid = getattr(user, "id", None)
+    return getattr(user, "mention", None) or (f"<@{uid}>" if uid is not None else "未知")
+
+
+def _apply_embed_author_and_footer(
+    embed: discord.Embed,
+    author: Any,
+    message_id: Optional[int] = None,
+) -> None:
+    """比照精簡卡片版面設定頂部作者與底部 ID。"""
+    if author is not None:
+        author_name = (
+            getattr(author, "display_name", None)
+            or getattr(author, "name", None)
+            or str(author)
+        )
+        avatar_url = getattr(getattr(author, "display_avatar", None), "url", None)
+        if avatar_url:
+            embed.set_author(name=author_name, icon_url=avatar_url)
+        else:
+            embed.set_author(name=author_name)
+        uid = getattr(author, "id", None)
+        if uid is not None:
+            embed.set_footer(text=f"ID: {uid}")
+            return
+    else:
+        embed.set_author(name="未知成員")
+
+    if message_id is not None:
+        embed.set_footer(text=f"訊息 ID: {message_id}")
+
+
+def _is_channel_visible_to_everyone(guild: discord.Guild, channel: discord.abc.GuildChannel) -> bool:
+    """檢查 @everyone 目前是否能檢視目標頻道。"""
+    try:
+        ow = channel.overwrites_for(guild.default_role)
+        if ow is not None and ow.view_channel is False:
+            return False
+    except Exception:
+        pass
+    try:
+        perms = channel.permissions_for(guild.default_role)
+        return bool(getattr(perms, "view_channel", True))
+    except Exception:
+        return True
+
+
+def build_message_edit_log_embed(
+    *,
+    guild: discord.Guild,
+    channel_id: int,
+    channel_name: Optional[str],
+    message_id: int,
+    author: Any,
+    before_message: Any,
+    after_message: Any,
+    jump_url: Optional[str] = None,
+    edited_at: Optional[datetime.datetime] = None,
+) -> tuple[discord.Embed, Optional[discord.File]]:
+    """建構精簡版訊息編輯紀錄 Embed（原內容與新內容對照、標題附訊息連結）。"""
+    if before_message is not None:
+        before_preview, before_full, before_trunc = _format_message_content_for_log(
+            before_message, MSG_HISTORY_EDIT_SIDE_LIMIT
+        )
+    else:
+        before_preview = "（未在快取中）"
+        before_full = before_preview
+        before_trunc = False
+
+    after_preview, after_full, after_trunc = _format_message_content_for_log(
+        after_message, MSG_HISTORY_EDIT_SIDE_LIMIT
+    )
+
+    resolved_url = jump_url or getattr(after_message, "jump_url", None) or (
+        f"https://discord.com/channels/{guild.id}/{channel_id}/{message_id}"
+    )
+    channel_label = f"#{channel_name}" if channel_name else f"頻道 {channel_id}"
+
+    before_line = f"**原內容：** {before_preview}" if before_preview else "**原內容：**"
+    after_line = f"**新內容：** {after_preview}" if after_preview else "**新內容：**"
+    description = f"{before_line}\n{after_line}"
+    if len(description) > MSG_HISTORY_EMBED_DESC_LIMIT:
+        half_budget = max(200, (MSG_HISTORY_EMBED_DESC_LIMIT - 40) // 2)
+        b_cut = _truncate_embed_text(before_preview, half_budget) if before_preview else ""
+        a_cut = _truncate_embed_text(after_preview, half_budget) if after_preview else ""
+        description = (
+            (f"**原內容：** {b_cut}" if b_cut else "**原內容：**")
+            + "\n"
+            + (f"**新內容：** {a_cut}" if a_cut else "**新內容：**")
+        )
+
+    embed = discord.Embed(
+        title=f"訊息已編輯於 {channel_label}"[:256],
+        url=resolved_url,
+        description=description,
+        color=discord.Color.blue(),
+        timestamp=_ensure_utc_dt(edited_at) or discord.utils.utcnow(),
+    )
+    _apply_embed_author_and_footer(embed, author, message_id)
+
+    attachment_file: Optional[discord.File] = None
+    if before_trunc or after_trunc:
+        full_report = (
+            f"訊息編輯完整紀錄\n"
+            f"伺服器：{guild.name} ({guild.id})\n"
+            f"頻道：{channel_label} ({channel_id})\n"
+            f"訊息 ID：{message_id}\n"
+            f"發送者：{author} ({getattr(author, 'id', 'unknown')})\n"
+            f"\n【原內容】\n{before_full}\n"
+            f"\n【新內容】\n{after_full}\n"
+        )
+        attachment_file = discord.File(
+            io.BytesIO(full_report.encode("utf-8")),
+            filename=f"msg_edit_{message_id}.txt",
+        )
+
+    return embed, attachment_file
+
+
+def build_message_delete_log_embed(
+    *,
+    guild: discord.Guild,
+    channel_id: int,
+    channel_name: Optional[str],
+    message_id: int,
+    author: Any,
+    operator_text: str,
+    cached_message: Any,
+) -> tuple[discord.Embed, Optional[discord.File]]:
+    """建構精簡版訊息刪除紀錄 Embed（刪除內容、操作者與訊息 ID）。"""
+    if cached_message is not None:
+        deleted_preview, deleted_full, deleted_trunc = _format_message_content_for_log(
+            cached_message, MSG_HISTORY_DELETE_LIMIT
+        )
+    else:
+        deleted_preview = "（未在快取中）"
+        deleted_full = deleted_preview
+        deleted_trunc = False
+
+    channel_label = f"#{channel_name}" if channel_name else f"頻道 {channel_id}"
+    meta_block = f"操作者：{operator_text}\n訊息 ID：{message_id}"
+    if deleted_preview:
+        max_content = max(200, MSG_HISTORY_EMBED_DESC_LIMIT - len(meta_block) - 4)
+        content_part = _truncate_embed_text(deleted_preview, max_content)
+        description = f"{content_part}\n\n{meta_block}"
+    else:
+        description = meta_block
+
+    embed = discord.Embed(
+        title=f"訊息已刪除於 {channel_label}"[:256],
+        description=description,
+        color=discord.Color.red(),
+        timestamp=discord.utils.utcnow(),
+    )
+    _apply_embed_author_and_footer(embed, author, message_id)
+
+    attachment_file: Optional[discord.File] = None
+    if deleted_trunc:
+        full_report = (
+            f"訊息刪除完整紀錄\n"
+            f"伺服器：{guild.name} ({guild.id})\n"
+            f"頻道：{channel_label} ({channel_id})\n"
+            f"訊息 ID：{message_id}\n"
+            f"發送者：{author} ({getattr(author, 'id', 'unknown')})\n"
+            f"\n【刪除的訊息內容】\n{deleted_full}\n"
+        )
+        attachment_file = discord.File(
+            io.BytesIO(full_report.encode("utf-8")),
+            filename=f"msg_delete_{message_id}.txt",
+        )
+
+    return embed, attachment_file
+
+
+def build_bulk_delete_log_embed(
+    *,
+    guild: discord.Guild,
+    channel_id: int,
+    channel_name: Optional[str],
+    total_count: int,
+    cached_messages: Sequence[Any],
+    operator_text: str,
+) -> tuple[discord.Embed, Optional[discord.File]]:
+    """建構精簡版批次刪訊（如 /manage_purge）紀錄 Embed。"""
+    ordered = sorted(
+        cached_messages,
+        key=lambda m: int(getattr(m, "id", 0) or 0),
+    )
+    summary_lines: list[str] = []
+    full_lines: list[str] = []
+    for msg in ordered:
+        msg_author = getattr(msg, "author", None)
+        author_tag = f"{msg_author} ({getattr(msg_author, 'id', '?')})" if msg_author is not None else "未知"
+        _, full_txt, _ = _format_message_content_for_log(msg, MSG_HISTORY_DELETE_LIMIT)
+        single_line = (full_txt or "（無文字）").replace("\n", " ")
+        if len(single_line) > 120:
+            single_line = single_line[:117] + "..."
+        mention = _format_user_mention(msg_author)
+        summary_lines.append(f"• {mention}：{single_line}")
+        full_lines.append(f"[{getattr(msg, 'id', '?')}] {author_tag}: {full_txt}")
+
+    channel_label = f"#{channel_name}" if channel_name else f"頻道 {channel_id}"
+    meta_block = f"操作者：{operator_text}"
+    if summary_lines:
+        raw_summary = "\n".join(summary_lines)
+        max_sum = max(200, MSG_HISTORY_EMBED_DESC_LIMIT - len(meta_block) - 4)
+        preview_summary = _truncate_embed_text(raw_summary, min(MSG_HISTORY_DELETE_LIMIT, max_sum))
+        description = f"{preview_summary}\n\n{meta_block}"
+        need_file = len(raw_summary) > min(MSG_HISTORY_DELETE_LIMIT, max_sum) or len(full_lines) > 12
+    else:
+        description = f"（未在快取中）\n\n{meta_block}"
+        need_file = False
+
+    embed = discord.Embed(
+        title=f"在 {channel_label} 批次刪除了 {total_count} 則訊息"[:256],
+        description=description,
+        color=discord.Color.red(),
+        timestamp=discord.utils.utcnow(),
+    )
+    embed.set_footer(text=f"頻道 ID: {channel_id}")
+
+    attachment_file: Optional[discord.File] = None
+    if need_file and full_lines:
+        report = (
+            f"批次刪除訊息完整紀錄\n"
+            f"伺服器：{guild.name} ({guild.id})\n"
+            f"頻道：{channel_label} ({channel_id})\n"
+            f"總刪除數：{total_count}\n\n"
+            + "\n\n".join(full_lines)
+            + "\n"
+        )
+        attachment_file = discord.File(
+            io.BytesIO(report.encode("utf-8")),
+            filename=f"bulk_delete_{channel_id}.txt",
+        )
+
+    return embed, attachment_file
 
 
 # ==============================================================================
@@ -716,6 +1054,16 @@ class Manage(commands.Cog):
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        try:
+            self._msg_history_cache: dict[str, dict[str, Any]] = _db.load_all_message_history_settings()
+        except Exception:
+            self._msg_history_cache = {}
+        self._audit_entry_counts: dict[tuple[int, str, int], int] = {}
+        self._audit_locks: dict[int, asyncio.Lock] = {}
+
+    def reload_settings(self) -> None:
+        """重新從資料庫載入訊息紀錄設定快取（供 Web 控制面板雙向即時同步）。"""
+        self._msg_history_cache = _db.load_all_message_history_settings()
 
     # --------------------------------------------------------------------------
     # 內部共用輔助
@@ -2616,6 +2964,642 @@ class Manage(commands.Cog):
         embed.add_field(name="關鍵管理權限", value=perm_text[:1024], inline=False)
         embed.set_footer(text=f"{guild.name} • 僅指令執行者可見")
         await _reply_ephemeral(interaction, embed=embed)
+
+    # ==========================================================================
+    # D. 訊息修改與刪除紀錄（Message History Logging）
+    # ==========================================================================
+
+    def _get_guild_msg_history(self, guild_id: int) -> Optional[dict[str, Any]]:
+        """取得伺服器訊息紀錄設定（優先讀取記憶體快取，快取不存在時回退查詢資料庫）。"""
+        gid = str(guild_id)
+        if gid in self._msg_history_cache:
+            return self._msg_history_cache[gid]
+        cfg = _db.get_message_history_settings(gid)
+        if cfg is not None:
+            self._msg_history_cache[gid] = cfg
+        return cfg
+
+    def _get_active_msg_history(self, guild_id: Optional[int]) -> Optional[dict[str, Any]]:
+        """若該伺服器已啟用訊息紀錄且有設定頻道 ID，回傳設定字典，否則回傳 None。"""
+        if guild_id is None:
+            return None
+        cfg = self._get_guild_msg_history(int(guild_id))
+        if not cfg or not cfg.get("enabled") or not cfg.get("log_channel_id"):
+            return None
+        return cfg
+
+    def _get_audit_lock(self, guild_id: int) -> asyncio.Lock:
+        lock = self._audit_locks.get(guild_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._audit_locks[guild_id] = lock
+        return lock
+
+    def _resolve_bot_member(self, guild: discord.Guild) -> Optional[discord.Member]:
+        bot_member = getattr(guild, "me", None)
+        if bot_member is None and getattr(self.bot, "user", None) is not None:
+            bot_member = guild.get_member(self.bot.user.id)
+        return bot_member
+
+    def _resolve_log_channel(
+        self,
+        guild: Optional[discord.Guild],
+        log_channel_id: int,
+    ) -> tuple[Optional[discord.Member], Optional[discord.TextChannel]]:
+        """解析紀錄頻道並檢查機器人是否具備發送 Embed 的必要權限。"""
+        if guild is None:
+            return None, None
+        bot_member = self._resolve_bot_member(guild)
+        if bot_member is None:
+            return None, None
+        log_channel = guild.get_channel(int(log_channel_id))
+        if log_channel is None or not isinstance(log_channel, discord.TextChannel):
+            return None, None
+        perms = log_channel.permissions_for(bot_member)
+        if not getattr(perms, "administrator", False):
+            if not (
+                getattr(perms, "view_channel", False)
+                and getattr(perms, "send_messages", False)
+                and getattr(perms, "embed_links", False)
+            ):
+                return None, None
+        return bot_member, log_channel
+
+    async def _send_msg_history_payload(
+        self,
+        guild: discord.Guild,
+        bot_member: discord.Member,
+        log_channel: discord.TextChannel,
+        embed: discord.Embed,
+        attachment_file: Optional[discord.File] = None,
+    ) -> None:
+        """安全發送訊息紀錄 Embed（必要時附加完整文字檔，且一律停用提及通知）。"""
+        perms = log_channel.permissions_for(bot_member)
+        can_attach = getattr(perms, "administrator", False) or getattr(perms, "attach_files", False)
+        send_kwargs: dict[str, Any] = {
+            "embed": embed,
+            "allowed_mentions": discord.AllowedMentions.none(),
+        }
+        if attachment_file is not None and can_attach:
+            send_kwargs["file"] = attachment_file
+        try:
+            await log_channel.send(**send_kwargs)
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+            pass
+
+    async def _apply_admin_only_overwrites(
+        self,
+        guild: discord.Guild,
+        channel: discord.TextChannel,
+        bot_member: discord.Member,
+        caller: discord.Member,
+    ) -> None:
+        """將現有頻道設為預設僅管理員可見（先確保機器人權限，再隱藏 @everyone）。"""
+        reason = format_audit_reason(caller, "設定訊息紀錄頻道預設僅管理員可見")
+        bot_ow = channel.overwrites_for(bot_member)
+        if not isinstance(bot_ow, discord.PermissionOverwrite):
+            bot_ow = discord.PermissionOverwrite()
+        bot_ow.view_channel = True
+        bot_ow.send_messages = True
+        bot_ow.embed_links = True
+        bot_ow.read_message_history = True
+        await channel.set_permissions(bot_member, overwrite=bot_ow, reason=reason)
+
+        everyone_ow = channel.overwrites_for(guild.default_role)
+        if not isinstance(everyone_ow, discord.PermissionOverwrite):
+            everyone_ow = discord.PermissionOverwrite()
+        everyone_ow.view_channel = False
+        await channel.set_permissions(guild.default_role, overwrite=everyone_ow, reason=reason)
+
+    async def _find_recent_audit_entry(
+        self,
+        guild: discord.Guild,
+        action: discord.AuditLogAction,
+        channel_id: int,
+        *,
+        target_user_id: Optional[int] = None,
+    ) -> Optional[Any]:
+        """查詢近期審核日誌以識別實際刪除訊息的操作者（支援 Discord 合併計數 extra.count）。"""
+        if AUDIT_LOG_DELAY_SECONDS > 0:
+            await asyncio.sleep(AUDIT_LOG_DELAY_SECONDS)
+
+        action_key = getattr(action, "name", str(action))
+        now_utc = discord.utils.utcnow()
+        matched_entry = None
+
+        async with self._get_audit_lock(guild.id):
+            entries: list[Any] = []
+            try:
+                async for entry in guild.audit_logs(limit=6, action=action):
+                    entries.append(entry)
+            except (discord.Forbidden, discord.HTTPException):
+                return None
+
+            for entry in entries:
+                entry_id = getattr(entry, "id", None)
+                if entry_id is None:
+                    continue
+                extra = getattr(entry, "extra", None)
+                extra_ch_id = getattr(getattr(extra, "channel", None), "id", None)
+                entry_target_id = getattr(getattr(entry, "target", None), "id", None)
+                entry_count = int(getattr(extra, "count", 1) or 1)
+                cache_key = (guild.id, action_key, int(entry_id))
+
+                if action == discord.AuditLogAction.message_delete:
+                    is_match = True
+                    if extra_ch_id is not None and int(extra_ch_id) != int(channel_id):
+                        is_match = False
+                    if target_user_id is not None and entry_target_id is not None and int(entry_target_id) != int(target_user_id):
+                        is_match = False
+                else:
+                    is_match = (
+                        (entry_target_id is not None and int(entry_target_id) == int(channel_id))
+                        or (extra_ch_id is not None and int(extra_ch_id) == int(channel_id))
+                    )
+                    if entry_target_id is None and extra_ch_id is None:
+                        is_match = False
+
+                if not is_match:
+                    self._audit_entry_counts.setdefault(cache_key, entry_count)
+                    continue
+
+                prev_count = self._audit_entry_counts.get(cache_key)
+                created_at = _ensure_utc_dt(getattr(entry, "created_at", None))
+                is_recent = (
+                    created_at is not None
+                    and (now_utc - created_at).total_seconds() <= AUDIT_LOG_MATCH_WINDOW_SECONDS
+                )
+                if prev_count is None:
+                    self._audit_entry_counts[cache_key] = entry_count
+                    if is_recent:
+                        matched_entry = entry
+                        break
+                elif entry_count > prev_count:
+                    self._audit_entry_counts[cache_key] = entry_count
+                    matched_entry = entry
+                    break
+
+            for entry in entries:
+                entry_id = getattr(entry, "id", None)
+                if entry_id is not None:
+                    extra = getattr(entry, "extra", None)
+                    entry_count = int(getattr(extra, "count", 1) or 1)
+                    self._audit_entry_counts.setdefault((guild.id, action_key, int(entry_id)), entry_count)
+
+            if len(self._audit_entry_counts) > MSG_HISTORY_AUDIT_CACHE_MAX:
+                excess = len(self._audit_entry_counts) - (MSG_HISTORY_AUDIT_CACHE_MAX // 2)
+                for old_key in list(self._audit_entry_counts.keys())[:excess]:
+                    self._audit_entry_counts.pop(old_key, None)
+
+        return matched_entry
+
+    @staticmethod
+    def _build_msg_history_status_embed(
+        guild: discord.Guild,
+        bot_member: discord.Member,
+        cfg: Optional[dict[str, Any]],
+    ) -> discord.Embed:
+        """建構精簡版訊息紀錄設定狀態 Embed。"""
+        if not cfg or not cfg.get("log_channel_id"):
+            return discord.Embed(
+                title="📜 訊息紀錄未啟用",
+                description="執行 `/manage_msg_history` 即可設定或自動建立紀錄頻道。",
+                color=discord.Color.light_grey(),
+            )
+
+        ch_id = int(cfg["log_channel_id"])
+        ch = guild.get_channel(ch_id)
+        enabled = bool(cfg.get("enabled"))
+        status_label = "🟢 啟用中" if enabled else "⏸️ 已停用"
+
+        if ch is None:
+            ch_text = f"⚠️ 原頻道已刪除 (`{ch_id}`)"
+            vis_text = "未知"
+            bot_ch_status = "❌ 頻道不存在"
+        else:
+            ch_text = f"{ch.mention}"
+            everyone_visible = _is_channel_visible_to_everyone(guild, ch)
+            vis_text = "🔓 一般成員可見" if everyone_visible else "🔒 僅管理員可見"
+            ch_perms = ch.permissions_for(bot_member)
+            missing_ch = _check_missing_permissions(ch_perms, ("view_channel", "send_messages", "embed_links"))
+            bot_ch_status = "✅ 正常" if not missing_ch else f"⚠️ 缺少 {'、'.join(missing_ch)}"
+
+        has_audit = bool(
+            getattr(bot_member.guild_permissions, "administrator", False)
+            or getattr(bot_member.guild_permissions, "view_audit_log", False)
+        )
+        audit_text = "✅ 正常" if has_audit else "⚠️ 缺少檢視審核日誌"
+
+        embed = discord.Embed(
+            title="📜 訊息紀錄設定",
+            color=discord.Color.blurple() if enabled and ch is not None else discord.Color.orange(),
+        )
+        embed.add_field(name="狀態", value=status_label, inline=True)
+        embed.add_field(name="頻道", value=ch_text, inline=True)
+        embed.add_field(name="可見權限", value=vis_text, inline=True)
+        embed.add_field(name="發送權限", value=bot_ch_status, inline=True)
+        embed.add_field(name="審核日誌", value=audit_text, inline=True)
+        return embed
+
+    @app_commands.command(name="manage_msg_history", description="設定訊息紀錄頻道")
+    @app_commands.describe(
+        action="操作類型（留空自動設定或查看）",
+        channel="指定紀錄頻道（留空自動建立新頻道）",
+        admin_only="預設僅管理員可見（預設為是）",
+    )
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(name="設定／建立紀錄頻道", value="set"),
+            app_commands.Choice(name="查看目前設定", value="status"),
+            app_commands.Choice(name="停用訊息紀錄", value="disable"),
+        ]
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    async def manage_msg_history(
+        self,
+        interaction: discord.Interaction,
+        action: Optional[str] = None,
+        channel: Optional[discord.TextChannel] = None,
+        admin_only: bool = True,
+    ):
+        guild, caller, bot_member, err = _resolve_guild_context(interaction)
+        if err or guild is None or caller is None or bot_member is None:
+            await _reply_ephemeral(interaction, err)
+            return
+
+        err = _check_actor_and_bot_guild_perms(caller, bot_member, ("administrator",))
+        if err:
+            await _reply_ephemeral(interaction, err)
+            return
+
+        current_cfg = self._get_guild_msg_history(guild.id)
+        existing_ch = (
+            guild.get_channel(int(current_cfg["log_channel_id"]))
+            if current_cfg and current_cfg.get("log_channel_id")
+            else None
+        )
+
+        if action is None:
+            if channel is not None:
+                act = "set"
+            elif current_cfg and current_cfg.get("enabled") and isinstance(existing_ch, discord.TextChannel):
+                act = "status"
+            else:
+                act = "set"
+        else:
+            act = action.strip().lower()
+
+        if act == "status":
+            embed = self._build_msg_history_status_embed(guild, bot_member, current_cfg)
+            await _reply_ephemeral(interaction, embed=embed)
+            return
+
+        if act == "disable":
+            if not current_cfg or not current_cfg.get("enabled"):
+                await _reply_ephemeral(interaction, "ℹ️ 目前尚未啟用訊息紀錄。")
+                return
+            updated = _db.disable_message_history(guild.id, updated_by=caller.id)
+            if updated is not None:
+                self._msg_history_cache[str(guild.id)] = updated
+            else:
+                self._msg_history_cache.pop(str(guild.id), None)
+            embed = discord.Embed(
+                title="🔕 已停用訊息紀錄",
+                description="原紀錄頻道與歷史訊息已保留。",
+                color=discord.Color.orange(),
+            )
+            await _reply_ephemeral(interaction, embed=embed)
+            return
+
+        if act != "set":
+            await _reply_ephemeral(interaction, "❌ 不支援的操作類型。")
+            return
+
+        audit_warn = ""
+        if not (
+            getattr(bot_member.guild_permissions, "administrator", False)
+            or getattr(bot_member.guild_permissions, "view_audit_log", False)
+        ):
+            audit_warn = "\n⚠️ 機器人缺少「檢視審核日誌」權限，刪訊紀錄將無法辨識他人操作者。"
+
+        # 指定既有頻道，或重新啟用已停用但仍存在的原頻道
+        target_channel: Optional[discord.TextChannel] = channel
+        reused_disabled = False
+
+        if target_channel is None and isinstance(existing_ch, discord.TextChannel):
+            if current_cfg and current_cfg.get("enabled"):
+                await _reply_ephemeral(
+                    interaction,
+                    f"ℹ️ 目前紀錄頻道為 {existing_ch.mention}（指定 `channel` 可更換）。",
+                )
+                return
+            target_channel = existing_ch
+            reused_disabled = True
+
+        if target_channel is not None:
+            if not isinstance(target_channel, discord.TextChannel):
+                await _reply_ephemeral(interaction, "❌ 訊息紀錄頻道必須是**文字頻道**。")
+                return
+            if getattr(target_channel, "guild", None) is None or target_channel.guild.id != guild.id:
+                await _reply_ephemeral(interaction, "❌ 所選頻道不屬於此伺服器。")
+                return
+
+            everyone_visible = _is_channel_visible_to_everyone(guild, target_channel)
+            need_restrict = bool(admin_only) and everyone_visible
+            req_bot_perms: tuple[str, ...] = (
+                ("manage_roles", "send_messages", "embed_links", "read_message_history")
+                if need_restrict
+                else ("send_messages", "embed_links")
+            )
+            err = _check_actor_and_bot_channel_perms(
+                guild,
+                target_channel,
+                caller,
+                bot_member,
+                required_caller_perms=("administrator",),
+                required_bot_perms=req_bot_perms,
+            )
+            if err:
+                await _reply_ephemeral(interaction, err)
+                return
+
+            await interaction.response.defer(ephemeral=True)
+            try:
+                if need_restrict:
+                    await self._apply_admin_only_overwrites(guild, target_channel, bot_member, caller)
+                saved = _db.set_message_history_channel(
+                    guild.id, target_channel.id, updated_by=caller.id, enabled=True
+                )
+                self._msg_history_cache[str(guild.id)] = saved
+            except Exception as exc:
+                await _handle_discord_action_error(self.bot, interaction, exc, "manage_msg_history.set")
+                return
+
+            perm_note = "🔒 僅管理員可見" if admin_only else "🔓 保留原頻道權限"
+            title_text = "✅ 已重新啟用訊息紀錄頻道" if reused_disabled else "✅ 已設定訊息紀錄頻道"
+        else:
+            # 自動建立預設僅管理員可見的紀錄頻道
+            req_guild_bot_perms: tuple[str, ...] = (
+                ("manage_channels", "manage_roles") if admin_only else ("manage_channels",)
+            )
+            err = _check_actor_and_bot_guild_perms(
+                caller, bot_member, ("administrator",), req_guild_bot_perms
+            )
+            if err:
+                await _reply_ephemeral(interaction, err)
+                return
+
+            await interaction.response.defer(ephemeral=True)
+            try:
+                create_kwargs: dict[str, Any] = {
+                    "name": DEFAULT_MSG_HISTORY_CHANNEL_NAME,
+                    "topic": "訊息編輯與刪除紀錄（預設僅管理員可見）",
+                    "reason": format_audit_reason(caller, "建立訊息紀錄頻道"),
+                }
+                if admin_only:
+                    create_kwargs["overwrites"] = {
+                        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                        bot_member: discord.PermissionOverwrite(
+                            view_channel=True,
+                            send_messages=True,
+                            embed_links=True,
+                            read_message_history=True,
+                        ),
+                    }
+                target_channel = await guild.create_text_channel(**create_kwargs)
+                saved = _db.set_message_history_channel(
+                    guild.id, target_channel.id, updated_by=caller.id, enabled=True
+                )
+                self._msg_history_cache[str(guild.id)] = saved
+            except Exception as exc:
+                await _handle_discord_action_error(self.bot, interaction, exc, "manage_msg_history.create")
+                return
+
+            perm_note = "🔒 僅管理員可見" if admin_only else "🔓 預設權限"
+            title_text = "✅ 已建立訊息紀錄頻道"
+
+            # 僅於自動建立新頻道時發送一則精簡初始卡片
+            try:
+                intro_embed = discord.Embed(
+                    title="📜 訊息紀錄頻道",
+                    description=f"自動記錄伺服器內的訊息編輯與刪除事件（{perm_note}）。",
+                    color=discord.Color.blurple(),
+                    timestamp=discord.utils.utcnow(),
+                )
+                await target_channel.send(embed=intro_embed, allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException:
+                pass
+
+        embed = discord.Embed(
+            title=title_text,
+            description=f"{target_channel.mention} • {perm_note}{audit_warn}",
+            color=discord.Color.green(),
+        )
+        await _reply_ephemeral(interaction, embed=embed)
+
+    @commands.Cog.listener()
+    async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
+        """監聽訊息編輯事件並發送原內容與新內容對照 Embed。"""
+        guild_id = getattr(payload, "guild_id", None)
+        cfg = self._get_active_msg_history(guild_id)
+        if cfg is None:
+            return
+
+        after = getattr(payload, "message", None)
+        if after is None:
+            return
+        before = getattr(payload, "cached_message", None)
+        data = getattr(payload, "data", None) or {}
+
+        guild = self.bot.get_guild(int(guild_id))
+        bot_member, log_channel = self._resolve_log_channel(guild, int(cfg["log_channel_id"]))
+        if guild is None or bot_member is None or log_channel is None:
+            return
+
+        author = getattr(after, "author", None) or (getattr(before, "author", None) if before is not None else None)
+        if author is None and isinstance(data.get("author"), dict) and data["author"].get("id"):
+            try:
+                author = guild.get_member(int(data["author"]["id"]))
+            except (TypeError, ValueError):
+                author = None
+        if author is not None and getattr(author, "bot", False):
+            return
+
+        if before is not None:
+            content_changed = (getattr(before, "content", None) or "") != (getattr(after, "content", None) or "")
+            att_changed = _attachments_signature(before) != _attachments_signature(after)
+            sticker_changed = _stickers_signature(before) != _stickers_signature(after)
+            if not (content_changed or att_changed or sticker_changed):
+                return
+        else:
+            raw_edited = data.get("edited_timestamp")
+            if not raw_edited:
+                return
+            edited_dt = discord.utils.parse_time(raw_edited) if isinstance(raw_edited, str) else getattr(after, "edited_at", None)
+            edited_dt = _ensure_utc_dt(edited_dt)
+            if edited_dt is not None and (discord.utils.utcnow() - edited_dt).total_seconds() > 30.0:
+                return
+
+        channel_id = int(getattr(payload, "channel_id", 0) or 0)
+        target_ch = guild.get_channel_or_thread(channel_id)
+        channel_name = getattr(target_ch, "name", None)
+        message_id = int(getattr(payload, "message_id", 0) or getattr(after, "id", 0) or 0)
+
+        try:
+            embed, attachment_file = build_message_edit_log_embed(
+                guild=guild,
+                channel_id=channel_id,
+                channel_name=channel_name,
+                message_id=message_id,
+                author=author,
+                before_message=before,
+                after_message=after,
+                jump_url=getattr(after, "jump_url", None),
+                edited_at=getattr(after, "edited_at", None),
+            )
+            await self._send_msg_history_payload(guild, bot_member, log_channel, embed, attachment_file)
+        except Exception as exc:
+            print(f"❌ [cogs.manage] on_raw_message_edit 記錄失敗: {exc}", file=sys.stderr)
+            traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
+            if hasattr(self.bot, "notify_owner_error"):
+                await self.bot.notify_owner_error(exc, extra_info=f"Manage.on_raw_message_edit guild={guild_id}")
+
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        """監聽訊息刪除事件，記錄刪除內容、原發送者與實際刪除操作者。"""
+        guild_id = getattr(payload, "guild_id", None)
+        cfg = self._get_active_msg_history(guild_id)
+        if cfg is None:
+            return
+
+        cached = getattr(payload, "cached_message", None)
+        if cached is not None and getattr(getattr(cached, "author", None), "bot", False):
+            return
+
+        channel_id = int(getattr(payload, "channel_id", 0) or 0)
+        log_channel_id = int(cfg["log_channel_id"])
+        if cached is None and channel_id == log_channel_id:
+            return
+
+        guild = self.bot.get_guild(int(guild_id))
+        bot_member, log_channel = self._resolve_log_channel(guild, log_channel_id)
+        if guild is None or bot_member is None or log_channel is None:
+            return
+
+        author = getattr(cached, "author", None) if cached is not None else None
+        author_id = getattr(author, "id", None) if author is not None else None
+
+        can_view_audit = bool(
+            getattr(bot_member.guild_permissions, "administrator", False)
+            or getattr(bot_member.guild_permissions, "view_audit_log", False)
+        )
+
+        audit_entry = None
+        if can_view_audit:
+            audit_entry = await self._find_recent_audit_entry(
+                guild,
+                discord.AuditLogAction.message_delete,
+                channel_id,
+                target_user_id=int(author_id) if author_id is not None else None,
+            )
+
+        if audit_entry is not None:
+            operator = getattr(audit_entry, "user", None)
+            operator_text = _format_user_mention(operator) if operator is not None else "未知"
+            if author is None:
+                author = getattr(audit_entry, "target", None)
+        elif not can_view_audit:
+            operator_text = "未知（缺少檢視審核日誌權限）"
+        elif author is not None:
+            operator_text = f"{_format_user_mention(author)}（本人）"
+        else:
+            operator_text = "未知"
+
+        target_ch = guild.get_channel_or_thread(channel_id)
+        channel_name = getattr(target_ch, "name", None)
+        message_id = int(getattr(payload, "message_id", 0) or 0)
+
+        try:
+            embed, attachment_file = build_message_delete_log_embed(
+                guild=guild,
+                channel_id=channel_id,
+                channel_name=channel_name,
+                message_id=message_id,
+                author=author,
+                operator_text=operator_text,
+                cached_message=cached,
+            )
+            await self._send_msg_history_payload(guild, bot_member, log_channel, embed, attachment_file)
+        except Exception as exc:
+            print(f"❌ [cogs.manage] on_raw_message_delete 記錄失敗: {exc}", file=sys.stderr)
+            traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
+            if hasattr(self.bot, "notify_owner_error"):
+                await self.bot.notify_owner_error(exc, extra_info=f"Manage.on_raw_message_delete guild={guild_id}")
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        """監聽批次刪訊事件（如 /manage_purge），記錄刪除數量、操作者與已快取訊息摘要。"""
+        guild_id = getattr(payload, "guild_id", None)
+        cfg = self._get_active_msg_history(guild_id)
+        if cfg is None:
+            return
+
+        all_cached = list(getattr(payload, "cached_messages", None) or [])
+        human_cached = [m for m in all_cached if not getattr(getattr(m, "author", None), "bot", False)]
+        message_ids = getattr(payload, "message_ids", None) or set()
+        if not human_cached and all_cached and len(all_cached) == len(message_ids):
+            return
+
+        channel_id = int(getattr(payload, "channel_id", 0) or 0)
+        log_channel_id = int(cfg["log_channel_id"])
+        if not human_cached and channel_id == log_channel_id:
+            return
+
+        guild = self.bot.get_guild(int(guild_id))
+        bot_member, log_channel = self._resolve_log_channel(guild, log_channel_id)
+        if guild is None or bot_member is None or log_channel is None:
+            return
+
+        can_view_audit = bool(
+            getattr(bot_member.guild_permissions, "administrator", False)
+            or getattr(bot_member.guild_permissions, "view_audit_log", False)
+        )
+        audit_entry = None
+        if can_view_audit:
+            audit_entry = await self._find_recent_audit_entry(
+                guild,
+                discord.AuditLogAction.message_bulk_delete,
+                channel_id,
+            )
+
+        if audit_entry is not None and getattr(audit_entry, "user", None) is not None:
+            operator_text = _format_user_mention(audit_entry.user)
+        elif not can_view_audit:
+            operator_text = "未知（缺少檢視審核日誌權限）"
+        else:
+            operator_text = "未知"
+
+        target_ch = guild.get_channel_or_thread(channel_id)
+        channel_name = getattr(target_ch, "name", None)
+        total_count = len(message_ids) if message_ids else len(all_cached)
+
+        try:
+            embed, attachment_file = build_bulk_delete_log_embed(
+                guild=guild,
+                channel_id=channel_id,
+                channel_name=channel_name,
+                total_count=total_count,
+                cached_messages=human_cached,
+                operator_text=operator_text,
+            )
+            await self._send_msg_history_payload(guild, bot_member, log_channel, embed, attachment_file)
+        except Exception as exc:
+            print(f"❌ [cogs.manage] on_raw_bulk_message_delete 記錄失敗: {exc}", file=sys.stderr)
+            traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
+            if hasattr(self.bot, "notify_owner_error"):
+                await self.bot.notify_owner_error(exc, extra_info=f"Manage.on_raw_bulk_message_delete guild={guild_id}")
 
 
 async def setup(bot: commands.Bot) -> None:

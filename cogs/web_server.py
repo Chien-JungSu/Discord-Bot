@@ -1,15 +1,20 @@
 import datetime
 import gzip
+import html as html_lib
 import json
 import math
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
+from collections import OrderedDict
 from typing import Any, Optional
 
 # 確保直接執行此檔案 (如 python cogs/web_server.py 或 IDE 單獨除錯) 時，
@@ -27,13 +32,18 @@ try:
 except ModuleNotFoundError:
     from sanitize import redact_secrets
 
+try:
+    from cogs.tls import create_verified_ssl_context
+except ModuleNotFoundError:
+    from tls import create_verified_ssl_context
+
 app = Flask(
     __name__,
     template_folder=os.path.join(BASE_DIR, 'templates'),
     static_folder=os.path.join(BASE_DIR, 'static'),
 )
-# 模板自動重載：開啟後修改 HTML 模板無需重啟機器人即可生效。
-app.config['TEMPLATES_AUTO_RELOAD'] = True
+# 模板自動重載：僅在明確啟用 FLASK_DEBUG（1/true/yes）時開啟，避免生產環境額外佔用記憶體。
+app.config['TEMPLATES_AUTO_RELOAD'] = os.environ.get('FLASK_DEBUG', '').strip().lower() in ('1', 'true', 'yes')
 
 # 靜態檔案快取與自動版本更新（Cache-Busting）：
 # 1. override_url_for 自動在 static url_for 附加檔案最後修改時間戳記 (?v=mtime)。
@@ -59,7 +69,11 @@ _static_mtime_cache: dict[str, tuple[float, int]] = {}
 _STATIC_MTIME_TTL = 5.0
 
 # 靜態資源 Gzip 壓縮快取：{(path, mtime_v): compressed_bytes}
-_static_gzip_cache: dict[tuple[str, str], bytes] = {}
+# 限制最大筆數與單檔大小上限，滿時淘汰最舊項目，避免長期運行無限成長
+_STATIC_GZIP_CACHE_MAX_ENTRIES = 32
+_STATIC_GZIP_CACHE_MAX_FILE_BYTES = 256 * 1024  # 256 KiB：超過此大小略過常駐快取
+_static_gzip_cache_lock = threading.Lock()
+_static_gzip_cache: OrderedDict[tuple[str, str], bytes] = OrderedDict()
 _COMPRESSIBLE_MIMETYPES = frozenset({
     'text/html',
     'text/css',
@@ -84,20 +98,28 @@ def _compress_and_optimize_response(response):
         return response
 
     try:
-        # 針對 /static/ 靜態 CSS/JS 資源啟用帶版本號的記憶體壓縮快取
+        # 針對 /static/ 靜態 CSS/JS 資源啟用帶版本號的記憶體壓縮快取（有容量與單檔大小上限）
         if request.path.startswith('/static/'):
             v_key = request.args.get('v', '')
             cache_key = (request.path, v_key)
-            gz_data = _static_gzip_cache.get(cache_key)
+            with _static_gzip_cache_lock:
+                gz_data = _static_gzip_cache.get(cache_key)
+                if gz_data is not None:
+                    _static_gzip_cache.move_to_end(cache_key)
             if gz_data is None:
                 response.direct_passthrough = False
                 raw_data = response.get_data()
                 if len(raw_data) < 512:
                     return response
                 gz_data = gzip.compress(raw_data, compresslevel=6)
-                if len(_static_gzip_cache) > 128:
-                    _static_gzip_cache.clear()
-                _static_gzip_cache[cache_key] = gz_data
+                if len(raw_data) <= _STATIC_GZIP_CACHE_MAX_FILE_BYTES:
+                    with _static_gzip_cache_lock:
+                        if cache_key in _static_gzip_cache:
+                            _static_gzip_cache.move_to_end(cache_key)
+                        else:
+                            while len(_static_gzip_cache) >= _STATIC_GZIP_CACHE_MAX_ENTRIES:
+                                _static_gzip_cache.popitem(last=False)
+                        _static_gzip_cache[cache_key] = gz_data
             else:
                 response.direct_passthrough = False
             response.set_data(gz_data)
@@ -358,11 +380,82 @@ def invite_redirect():
 # ---------- GitHub 最新 Commit 紀錄快取與解析 ----------
 COMMITS_CACHE_FILE = os.path.join(BASE_DIR, 'commits_cache.json')
 TZ_UTC8 = datetime.timezone(datetime.timedelta(hours=8))
+_commits_cache_lock = threading.RLock()
 _commits_cache: dict[str, Any] = {
     'timestamp': 0.0,
+    'remote_timestamp': 0.0,
     'commits': [],
+    'limit': 0,
+    'remote_commits': [],
+    'remote_etag': '',
+    'refreshing': False,
+    'source': '',
 }
-_COMMITS_CACHE_TTL = 60.0  # 記憶體快取 60 秒
+_commits_sync_thread_started = False
+_COMMITS_CACHE_TTL = 60.0       # 記憶體快取有效期（秒）
+_COMMITS_BG_SYNC_INTERVAL = 60.0  # 背景定期向 GitHub 同步 commits_cache.json 間隔（秒，ETag 304 不計入 REST 配額）
+_COMMITS_ERROR_COOLDOWN = 30.0  # 外部同步失敗後的最短重試冷卻時間（秒）
+
+
+def _format_relative_time_zh(iso_date: str, fallback_date: str = '') -> tuple[str, str, str]:
+    """將 ISO 時間正規化為 UTC+8 日期字串與中文相對時間。"""
+    date_str = fallback_date or iso_date
+    normalized_iso = iso_date
+    relative_time = date_str
+    if not iso_date:
+        return date_str, normalized_iso, relative_time
+    try:
+        clean_iso = str(iso_date).strip().replace('Z', '+00:00')
+        commit_dt = datetime.datetime.fromisoformat(clean_iso)
+        if commit_dt.tzinfo is None:
+            commit_dt = commit_dt.replace(tzinfo=TZ_UTC8)
+        else:
+            commit_dt = commit_dt.astimezone(TZ_UTC8)
+        date_str = commit_dt.strftime('%Y-%m-%d %H:%M:%S')
+        normalized_iso = commit_dt.isoformat()
+        now_dt = datetime.datetime.now(TZ_UTC8)
+        diff = max(0.0, (now_dt - commit_dt).total_seconds())
+        if diff < 60:
+            relative_time = '剛剛'
+        elif diff < 3600:
+            relative_time = f'{int(diff // 60)} 分鐘前'
+        elif diff < 86400:
+            relative_time = f'{int(diff // 3600)} 小時前'
+        elif diff < 86400 * 30:
+            relative_time = f'{int(diff // 86400)} 天前'
+        elif diff < 86400 * 365:
+            relative_time = f'{int(diff // (86400 * 30))} 個月前'
+        else:
+            relative_time = f'{int(diff // (86400 * 365))} 年前'
+    except Exception:
+        relative_time = date_str
+    return date_str, normalized_iso, relative_time
+
+
+def _with_fresh_relative_time(commit: dict[str, Any]) -> dict[str, Any]:
+    """回傳重新計算過相對時間的 commit 複本，避免記憶體快取隨時間推移顯示過期字串。"""
+    item = dict(commit)
+    iso = str(item.get('iso_date') or '')
+    if iso:
+        date_str, norm_iso, rel = _format_relative_time_zh(iso, str(item.get('date') or ''))
+        item['date'] = date_str
+        item['iso_date'] = norm_iso
+        item['relative_time'] = rel
+    return item
+
+
+def _parse_commit_iso_dt(iso_date: str) -> datetime.datetime:
+    """將 commit ISO 字串轉為可用於新舊比較的 UTC-aware datetime。"""
+    if not iso_date:
+        return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+    try:
+        clean_iso = str(iso_date).strip().replace('Z', '+00:00')
+        dt = datetime.datetime.fromisoformat(clean_iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=TZ_UTC8)
+        return dt.astimezone(datetime.timezone.utc)
+    except Exception:
+        return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
 
 
 def _format_commit_info(
@@ -395,33 +488,8 @@ def _format_commit_info(
         'chore': {'label': '專案維護', 'tag': 'CHORE', 'cls': 'badge-chore'},
     }.get(c_type, {'label': '提交更新', 'tag': c_type.upper() if len(c_type) <= 6 else 'COMMIT', 'cls': 'badge-commit'})
 
-    relative_time = date_str
-    if iso_date:
-        try:
-            clean_iso = iso_date.replace('Z', '+00:00')
-            commit_dt = datetime.datetime.fromisoformat(clean_iso)
-            if commit_dt.tzinfo is None:
-                commit_dt = commit_dt.replace(tzinfo=TZ_UTC8)
-            else:
-                commit_dt = commit_dt.astimezone(TZ_UTC8)
-            date_str = commit_dt.strftime('%Y-%m-%d %H:%M:%S')
-            iso_date = commit_dt.isoformat()
-            now_dt = datetime.datetime.now(TZ_UTC8)
-            diff = max(0.0, (now_dt - commit_dt).total_seconds())
-            if diff < 60:
-                relative_time = '剛剛'
-            elif diff < 3600:
-                relative_time = f'{int(diff // 60)} 分鐘前'
-            elif diff < 86400:
-                relative_time = f'{int(diff // 3600)} 小時前'
-            elif diff < 86400 * 30:
-                relative_time = f'{int(diff // 86400)} 天前'
-            elif diff < 86400 * 365:
-                relative_time = f'{int(diff // (86400 * 30))} 個月前'
-            else:
-                relative_time = f'{int(diff // (86400 * 365))} 年前'
-        except Exception:
-            relative_time = date_str
+    date_str, iso_date, relative_time = _format_relative_time_zh(iso_date, date_str)
+    repo = (os.getenv('GITHUB_REPO') or 'Chien-JungSu/Discord-Bot').strip() or 'Chien-JungSu/Discord-Bot'
 
     return {
         'full_hash': full_hash,
@@ -438,7 +506,7 @@ def _format_commit_info(
         'badge_label': type_meta['label'],
         'badge_tag': type_meta['tag'],
         'badge_cls': type_meta['cls'],
-        'github_url': f'https://github.com/Chien-JungSu/Discord-Bot/commit/{full_hash}',
+        'github_url': f'https://github.com/{repo}/commit/{full_hash}',
     }
 
 
@@ -566,21 +634,113 @@ def _fetch_commits_from_local_git(limit: int = 10) -> list[dict[str, Any]]:
         return []
 
 
-def _fetch_commits_from_github_api(limit: int = 10) -> list[dict[str, Any]]:
-    """當伺服器無本機 .git 目錄時，透過 GitHub 官方公開 REST API 取得最新 commit（自動忽略 commits_cache.json）。"""
-    try:
-        fetch_limit = max(50, limit * 4)
-        url = f"https://api.github.com/repos/Chien-JungSu/Discord-Bot/commits?per_page={fetch_limit}"
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (compatible; DiscordBot-CommitFetcher/1.0)',
-            'Accept': 'application/vnd.github.v3+json',
-        }
-        github_token = os.getenv('GITHUB_TOKEN', '').strip()
-        if github_token:
-            headers['Authorization'] = f"token {github_token}"
+def _parse_github_atom_commits(xml_text: str, limit: int = 10) -> list[dict[str, Any]]:
+    """解析 GitHub commits/<branch>.atom 公開訂閱源，作為 REST API 限流時的免配額備援。"""
+    if not xml_text or '<!ENTITY' in xml_text.upper():
+        return []
+    root = ET.fromstring(xml_text)
+    ns = {'atom': 'http://www.w3.org/2005/Atom'}
+    commits: list[dict[str, Any]] = []
+    for entry in root.findall('atom:entry', ns):
+        entry_id = (entry.findtext('atom:id', default='', namespaces=ns) or '').strip()
+        link_el = entry.find('atom:link', ns)
+        link_href = str(link_el.attrib.get('href', '')).strip() if link_el is not None else ''
 
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=6.0) as resp:
+        full_hash = ''
+        if '/Commit/' in entry_id:
+            full_hash = entry_id.rsplit('/Commit/', 1)[-1].strip()
+        elif '/' in entry_id:
+            full_hash = entry_id.rsplit('/', 1)[-1].strip()
+        if not full_hash and '/commit/' in link_href:
+            full_hash = link_href.rsplit('/commit/', 1)[-1].strip()
+        if not full_hash:
+            continue
+
+        raw_title = (entry.findtext('atom:title', default='', namespaces=ns) or '').strip()
+        title_lines = [line.strip() for line in raw_title.splitlines() if line.strip()]
+        raw_subject = title_lines[0] if title_lines else ''
+        author_name = (entry.findtext('atom:author/atom:name', default='', namespaces=ns) or '').strip() or 'GitHub User'
+        iso_date = (entry.findtext('atom:updated', default='', namespaces=ns) or '').strip()
+
+        body = ''
+        content_raw = entry.findtext('atom:content', default='', namespaces=ns) or ''
+        if content_raw:
+            plain = html_lib.unescape(re.sub(r'<[^>]+>', '', content_raw)).strip()
+            plain_lines = plain.splitlines()
+            if len(plain_lines) > 1:
+                body = '\n'.join(plain_lines[1:]).strip()
+
+        parsed = _format_commit_info(
+            full_hash=full_hash,
+            short_hash=full_hash[:7],
+            raw_subject=raw_subject,
+            author=author_name,
+            date_str=iso_date,
+            iso_date=iso_date,
+            body=body,
+        )
+        if not _is_cache_commit(parsed):
+            commits.append(parsed)
+            if len(commits) >= limit:
+                break
+    return commits
+
+
+def _fetch_commits_from_github_atom(limit: int = 10) -> list[dict[str, Any]]:
+    """當 GitHub REST API 遭遇共享 IP 限流 (403/429) 時，改由 commits Atom feed 同步最新紀錄。"""
+    repo = (os.getenv('GITHUB_REPO') or 'Chien-JungSu/Discord-Bot').strip() or 'Chien-JungSu/Discord-Bot'
+    branch = (os.getenv('GITHUB_COMMITS_BRANCH') or 'main').strip() or 'main'
+    safe_branch = urllib.parse.quote(branch, safe='')
+    url = f"https://github.com/{repo}/commits/{safe_branch}.atom"
+    req = urllib.request.Request(
+        url,
+        headers={
+            'User-Agent': 'Mozilla/5.0 (compatible; DiscordBot-CommitFetcher/1.0)',
+            'Accept': 'application/atom+xml, application/xml, text/xml',
+        },
+    )
+    try:
+        ssl_ctx = create_verified_ssl_context()
+        with urllib.request.urlopen(req, timeout=10.0, context=ssl_ctx) as resp:
+            if resp.status == 200:
+                xml_text = resp.read().decode('utf-8', errors='replace')
+                return _parse_github_atom_commits(xml_text, limit=limit)
+    except Exception as exc:
+        print(f">>> [Web] GitHub Atom feed 同步 commit 失敗: {redact_secrets(exc)}", file=sys.stderr, flush=True)
+    return []
+
+
+def _fetch_commits_from_github_api_with_etag(
+    limit: int = 10,
+    etag: str = '',
+) -> tuple[str, str, list[dict[str, Any]]]:
+    """透過 GitHub REST API 取得最新 commit（支援 ETag、certifi TLS 與 Atom feed 免限流備援）。
+
+    回傳 (status, etag, commits)，其中 status 為 'ok'、'not_modified' 或 'error'。
+    """
+    repo = (os.getenv('GITHUB_REPO') or 'Chien-JungSu/Discord-Bot').strip() or 'Chien-JungSu/Discord-Bot'
+    branch = (os.getenv('GITHUB_COMMITS_BRANCH') or '').strip()
+    per_page = min(100, max(30, limit * 4))
+    params = {'per_page': str(per_page)}
+    if branch:
+        params['sha'] = branch
+    url = f"https://api.github.com/repos/{repo}/commits?{urllib.parse.urlencode(params)}"
+
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (compatible; DiscordBot-CommitFetcher/1.0)',
+        'Accept': 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+    }
+    github_token = (os.getenv('GITHUB_TOKEN') or '').strip()
+    if github_token:
+        headers['Authorization'] = f"Bearer {github_token}"
+    if etag:
+        headers['If-None-Match'] = etag
+
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        ssl_ctx = create_verified_ssl_context()
+        with urllib.request.urlopen(req, timeout=10.0, context=ssl_ctx) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode('utf-8'))
                 commits: list[dict[str, Any]] = []
@@ -590,10 +750,27 @@ def _fetch_commits_from_github_api(limit: int = 10) -> list[dict[str, Any]]:
                         commits.append(parsed)
                         if len(commits) >= limit:
                             break
-                return commits
-    except Exception:
-        pass
-    return []
+                resp_etag = str(resp.headers.get('ETag') or '').strip() if resp.headers else ''
+                return 'ok', resp_etag, commits
+    except urllib.error.HTTPError as exc:
+        if exc.code == 304:
+            resp_etag = str(exc.headers.get('ETag') or etag or '').strip() if exc.headers else etag
+            return 'not_modified', resp_etag, []
+        print(f">>> [Web] GitHub API 同步 commit 失敗 (HTTP {exc.code}): {redact_secrets(exc)}", file=sys.stderr, flush=True)
+    except Exception as exc:
+        print(f">>> [Web] GitHub API 同步 commit 失敗: {redact_secrets(exc)}", file=sys.stderr, flush=True)
+
+    # 若 REST API 限流或異常，自動改用公開 Atom feed（無 60 次/小時 API 配額限制）
+    atom_commits = _fetch_commits_from_github_atom(limit=limit)
+    if atom_commits:
+        return 'ok', '', atom_commits
+    return 'error', '', []
+
+
+def _fetch_commits_from_github_api(limit: int = 10) -> list[dict[str, Any]]:
+    """透過 GitHub 官方公開 REST API 取得最新 commit（自動忽略 commits_cache.json）。"""
+    status, _, commits = _fetch_commits_from_github_api_with_etag(limit=limit, etag='')
+    return commits if status == 'ok' else []
 
 
 def _load_disk_cached_commits() -> list[dict[str, Any]]:
@@ -605,83 +782,247 @@ def _load_disk_cached_commits() -> list[dict[str, Any]]:
                 if isinstance(data, list):
                     commits = []
                     for c in data:
-                        if not _is_cache_commit(c):
-                            # 若快取中有 iso_date，重新以 UTC+8 校準 date 與 relative_time
-                            iso = c.get('iso_date') or ''
-                            if iso:
-                                try:
-                                    clean_iso = iso.replace('Z', '+00:00')
-                                    dt = datetime.datetime.fromisoformat(clean_iso)
-                                    if dt.tzinfo is None:
-                                        dt = dt.replace(tzinfo=TZ_UTC8)
-                                    else:
-                                        dt = dt.astimezone(TZ_UTC8)
-                                    c['date'] = dt.strftime('%Y-%m-%d %H:%M:%S')
-                                    c['iso_date'] = dt.isoformat()
-                                    now_dt = datetime.datetime.now(TZ_UTC8)
-                                    diff = max(0.0, (now_dt - dt).total_seconds())
-                                    if diff < 60:
-                                        c['relative_time'] = '剛剛'
-                                    elif diff < 3600:
-                                        c['relative_time'] = f'{int(diff // 60)} 分鐘前'
-                                    elif diff < 86400:
-                                        c['relative_time'] = f'{int(diff // 3600)} 小時前'
-                                    elif diff < 86400 * 30:
-                                        c['relative_time'] = f'{int(diff // 86400)} 天前'
-                                    elif diff < 86400 * 365:
-                                        c['relative_time'] = f'{int(diff // (86400 * 30))} 個月前'
-                                    else:
-                                        c['relative_time'] = f'{int(diff // (86400 * 365))} 年前'
-                                except Exception:
-                                    pass
-                            commits.append(c)
+                        if isinstance(c, dict) and not _is_cache_commit(c):
+                            commits.append(_with_fresh_relative_time(c))
                     return commits
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f">>> [Web] 讀取硬碟 commits 快取失敗: {redact_secrets(exc)}", file=sys.stderr)
     return []
 
 
 def _save_disk_cached_commits(commits: list[dict[str, Any]]) -> None:
-    """將成功的 commit 快取持久化至硬碟。"""
+    """以原子寫入將成功的 commit 快取持久化至硬碟。"""
     if not commits:
         return
+    target_path = os.path.abspath(COMMITS_CACHE_FILE)
+    target_dir = os.path.dirname(target_path) or '.'
+    tmp_path = None
     try:
-        with open(COMMITS_CACHE_FILE, 'w', encoding='utf-8') as f:
+        os.makedirs(target_dir, exist_ok=True)
+        if os.path.isfile(target_path):
+            try:
+                with open(target_path, 'r', encoding='utf-8') as rf:
+                    existing = json.load(rf)
+                if (
+                    isinstance(existing, list)
+                    and [c.get('full_hash') for c in existing] == [c.get('full_hash') for c in commits]
+                    and [c.get('relative_time') for c in existing] == [c.get('relative_time') for c in commits]
+                ):
+                    return
+            except Exception:
+                pass
+        fd, tmp_path = tempfile.mkstemp(prefix='.commits_cache_', suffix='.tmp', dir=target_dir)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(commits, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+        os.replace(tmp_path, target_path)
+        tmp_path = None
+    except Exception as exc:
+        print(f">>> [Web] 寫入硬碟 commits 快取失敗: {redact_secrets(exc)}", file=sys.stderr)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def _select_fresher_commits(
+    local_commits: list[dict[str, Any]],
+    remote_commits: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]]]:
+    """比較本機 Git 與遠端 GitHub 提交紀錄，回傳較新且具權威性的來源 (source, commits)。"""
+    if not local_commits and not remote_commits:
+        return '', []
+    if not local_commits:
+        return 'github', remote_commits
+    if not remote_commits:
+        return 'local', local_commits
+
+    local_head = local_commits[0].get('full_hash')
+    remote_head = remote_commits[0].get('full_hash')
+    if local_head and local_head == remote_head:
+        return 'github', remote_commits
+
+    local_hashes = {c.get('full_hash') for c in local_commits if c.get('full_hash')}
+    remote_hashes = {c.get('full_hash') for c in remote_commits if c.get('full_hash')}
+
+    # 遠端包含本機最新提交、但本機尚未拉取遠端最新提交 -> 託管端 .git 已過時，以 GitHub 為準
+    if local_head in remote_hashes and remote_head not in local_hashes:
+        return 'github', remote_commits
+
+    # 本機包含遠端最新提交、且本地另有尚未 push 的新提交 -> 開發機領先，保留本機紀錄
+    if remote_head in local_hashes and local_head not in remote_hashes:
+        return 'local', local_commits
+
+    remote_dt = _parse_commit_iso_dt(str(remote_commits[0].get('iso_date') or ''))
+    local_dt = _parse_commit_iso_dt(str(local_commits[0].get('iso_date') or ''))
+    if remote_dt >= local_dt:
+        return 'github', remote_commits
+    return 'local', local_commits
+
+
+def refresh_commits_cache(limit: int = 10, *, fetch_remote: bool = True) -> list[dict[str, Any]]:
+    """同步本機 Git 與 GitHub REST API 的最新提交並寫入記憶體與 commits_cache.json。"""
+    local_commits = _fetch_commits_from_local_git(limit)
+    remote_commits: list[dict[str, Any]] = []
+    remote_status = 'skipped'
+    new_etag = ''
+
+    if fetch_remote:
+        with _commits_cache_lock:
+            cached_remote = list(_commits_cache.get('remote_commits') or [])
+            cached_limit = int(_commits_cache.get('limit') or 0)
+            use_etag = str(_commits_cache.get('remote_etag') or '') if (cached_remote and cached_limit >= limit) else ''
+
+        remote_status, new_etag, fetched_remote = _fetch_commits_from_github_api_with_etag(
+            limit=limit,
+            etag=use_etag,
+        )
+        if remote_status == 'ok':
+            remote_commits = fetched_remote
+        elif remote_status == 'not_modified':
+            remote_commits = cached_remote
+
+    # 若遠端連線失敗但磁碟快取比本機 .git 還新（例如託管端 .git 未拉取更新且 GitHub 暫時限流），
+    # 不得讓過時的本機 .git 降級覆寫 commits_cache.json
+    if remote_status not in ('ok', 'not_modified'):
+        disk_commits = _load_disk_cached_commits()
+        if disk_commits:
+            if not local_commits:
+                source, selected = 'disk', disk_commits
+            else:
+                src_cand, chosen = _select_fresher_commits(local_commits, disk_commits)
+                source = 'disk' if src_cand == 'github' else src_cand
+                selected = chosen
+        else:
+            source, selected = ('local', local_commits) if local_commits else ('', [])
+    else:
+        source, selected = _select_fresher_commits(local_commits, remote_commits)
+
+    now = time.monotonic()
+
+    if selected:
+        fresh_list = [_with_fresh_relative_time(c) for c in selected[:limit]]
+        with _commits_cache_lock:
+            prev_cached = _commits_cache.get('commits') or []
+            prev_head = prev_cached[0].get('full_hash') if prev_cached else None
+            new_head = fresh_list[0].get('full_hash') if fresh_list else None
+        if source != 'disk':
+            _save_disk_cached_commits(fresh_list)
+        if prev_head != new_head and new_head:
+            print(
+                f"🔄 [Web] 已同步最新更新紀錄 ({source}: #{str(new_head)[:7]} · 共 {len(fresh_list)} 筆)",
+                flush=True,
+            )
+        with _commits_cache_lock:
+            _commits_cache['commits'] = fresh_list
+            _commits_cache['limit'] = max(limit, len(fresh_list))
+            _commits_cache['timestamp'] = (
+                now if source != 'disk' else (now - max(0.0, _COMMITS_CACHE_TTL - _COMMITS_ERROR_COOLDOWN))
+            )
+            _commits_cache['source'] = source
+            if remote_status in ('ok', 'not_modified'):
+                _commits_cache['remote_timestamp'] = now
+                if remote_status == 'ok' and remote_commits:
+                    _commits_cache['remote_commits'] = list(remote_commits)
+                _commits_cache['remote_etag'] = new_etag
+            elif fetch_remote:
+                _commits_cache['remote_timestamp'] = now
+        return [_with_fresh_relative_time(c) for c in fresh_list[:limit]]
+
+    with _commits_cache_lock:
+        if fetch_remote:
+            _commits_cache['remote_timestamp'] = now
+        _commits_cache['timestamp'] = now - max(0.0, _COMMITS_CACHE_TTL - _COMMITS_ERROR_COOLDOWN)
+    return []
+
+
+def _trigger_commits_bg_refresh(limit: int = 10) -> None:
+    """以 Stale-While-Revalidate 模式在背景非同步向 GitHub 同步 commits，不阻塞頁面回應。"""
+    with _commits_cache_lock:
+        if _commits_cache.get('refreshing'):
+            return
+        _commits_cache['refreshing'] = True
+
+    def _worker():
+        try:
+            refresh_commits_cache(limit=limit, fetch_remote=True)
+        finally:
+            with _commits_cache_lock:
+                _commits_cache['refreshing'] = False
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def get_latest_commits(limit: int = 10) -> list[dict[str, Any]]:
-    """讀取最新 commit 紀錄：三層容錯機制 (記憶體快取 -> 本機 Git -> GitHub API 備援 -> 硬碟持久快取)。"""
-    global _commits_cache
+    """讀取最新 commit 紀錄：即時比較本機 Git 與 GitHub API 並同步寫入 commits_cache.json。"""
     now = time.monotonic()
-    if _commits_cache['commits'] and (now - _commits_cache['timestamp'] < _COMMITS_CACHE_TTL):
-        return _commits_cache['commits'][:limit]
+    with _commits_cache_lock:
+        cached = list(_commits_cache.get('commits') or [])
+        cache_age = now - float(_commits_cache.get('timestamp') or 0.0)
+        cached_limit = int(_commits_cache.get('limit') or 0)
+        remote_age = now - float(_commits_cache.get('remote_timestamp') or 0.0)
+        cached_remote = list(_commits_cache.get('remote_commits') or [])
 
-    commits: list[dict[str, Any]] = []
+    if cached and cache_age < _COMMITS_CACHE_TTL and (cached_limit >= limit or len(cached) >= limit):
+        return [_with_fresh_relative_time(c) for c in cached[:limit]]
 
-    # 1. 優先嘗試本機 git log（若存在 .git 目錄）
-    commits = _fetch_commits_from_local_git(limit)
+    # 先快速檢查本機是否有 .git：
+    # - 無 .git 的託管伺服器：同步向 GitHub API 同步（遇 304 僅 ~80ms、失敗自動退回 commits_cache.json）
+    # - 有 .git 的環境：先比較已知較新結果並寫檔（不降級既有的更新磁碟快取），再於背景非同步向 GitHub 比對
+    local_commits = _fetch_commits_from_local_git(limit)
+    if not local_commits:
+        return refresh_commits_cache(limit=limit, fetch_remote=True)
 
-    # 2. 本機非 git 儲存庫或讀取失敗時，無縫切換至 GitHub REST API
-    if not commits:
-        commits = _fetch_commits_from_github_api(limit)
+    fallback_ref = cached_remote if cached_remote else _load_disk_cached_commits()
+    fast_source, fast_selected = _select_fresher_commits(local_commits, fallback_ref)
+    if not cached_remote and fast_source == 'github':
+        fast_source = 'disk'
+    fast_list = [_with_fresh_relative_time(c) for c in fast_selected[:limit]]
+    if fast_list:
+        if fast_source != 'disk':
+            _save_disk_cached_commits(fast_list)
+        with _commits_cache_lock:
+            _commits_cache['commits'] = fast_list
+            _commits_cache['limit'] = max(limit, len(fast_list))
+            _commits_cache['timestamp'] = now
+            if fast_source:
+                _commits_cache['source'] = fast_source
+        if remote_age >= _COMMITS_CACHE_TTL:
+            _trigger_commits_bg_refresh(limit=limit)
+    return [_with_fresh_relative_time(c) for c in fast_list[:limit]]
 
-    # 3. 網路異常或受限時，讀取硬碟快取備援
-    if not commits:
-        commits = _load_disk_cached_commits()
 
-    # 4. 更新快取
-    if commits:
-        _commits_cache['timestamp'] = now
-        _commits_cache['commits'] = commits
-        _save_disk_cached_commits(commits)
-        return commits[:limit]
+def start_commits_sync_thread() -> Optional[threading.Thread]:
+    """於 Web 伺服器啟動時啟動背景同步執行緒：開機立即同步並定期以 ETag 檢查更新。"""
+    global _commits_sync_thread_started
+    with _commits_cache_lock:
+        if _commits_sync_thread_started:
+            return None
+        _commits_sync_thread_started = True
 
-    # 若皆無資料，設定冷卻時間避免頻繁重複嘗試
-    _commits_cache['timestamp'] = now
-    return _commits_cache['commits'][:limit]
+    def _sync_loop():
+        try:
+            refresh_commits_cache(limit=10, fetch_remote=True)
+        except Exception as exc:
+            print(f">>> [Web] 啟動同步 commits 快取失敗: {redact_secrets(exc)}", file=sys.stderr)
+        while True:
+            time.sleep(_COMMITS_BG_SYNC_INTERVAL)
+            try:
+                refresh_commits_cache(limit=10, fetch_remote=True)
+            except Exception as exc:
+                print(f">>> [Web] 定期同步 commits 快取失敗: {redact_secrets(exc)}", file=sys.stderr)
+
+    t = threading.Thread(target=_sync_loop, daemon=True)
+    t.start()
+    return t
+
+
+@app.before_request
+def _ensure_commits_sync_started():
+    """確保無論由 run() 或 WSGI 伺服器啟動，背景 commits 同步執行緒均已運行。"""
+    if not app.testing and not os.environ.get('PYTEST_CURRENT_TEST'):
+        start_commits_sync_thread()
 
 
 @app.route('/commit')
@@ -761,9 +1102,17 @@ def run():
     改用 waitress 後監聽行為不變：照樣綁 0.0.0.0 與 PORT（託管面板
     綁定 0.0.0.0:20198 的部署方式不受影響）。
     """
+    start_commits_sync_thread()
     port = int(os.environ.get('PORT', 20198))
-    print(f"[Web] 伺服器已啟動，請開啟瀏覽器造訪: http://127.0.0.1:{port} 或 http://localhost:{port}", flush=True)
-    serve(app, host='0.0.0.0', port=port, threads=16)
+    try:
+        web_threads = max(2, int(os.environ.get('WEB_THREADS', '4')))
+    except ValueError:
+        web_threads = 4
+    print(
+        f"[Web] 伺服器已啟動，請開啟瀏覽器造訪: http://127.0.0.1:{port} 或 http://localhost:{port} (threads={web_threads})",
+        flush=True,
+    )
+    serve(app, host='0.0.0.0', port=port, threads=web_threads)
 
 
 def start_web_server():

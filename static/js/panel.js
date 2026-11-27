@@ -14,6 +14,7 @@
   let currentEmojis = [];
   let currentCommands = [];
   let currentReactionRoles = [];
+  let currentManageData = { msg_history: {}, warnings: [] };
   let currentGuildAiAuthorized = true;
 
   // DOM 元素快取
@@ -42,6 +43,7 @@
   const modalBackdrops = [
     document.getElementById('modal-auto-reply'),
     document.getElementById('modal-reaction-role'),
+    document.getElementById('modal-manage-warn'),
     modalConfirm,
   ].filter(Boolean);
 
@@ -77,22 +79,38 @@
     syncModalScrollLock();
   }
 
-  function showConfirmModal({ title, message, confirmText, cancelText, onConfirm }) {
+  function showConfirmModal({
+    title = '⚠️ 確認操作',
+    message = '確定要執行此操作嗎？',
+    confirmText = '確認',
+    cancelText = '取消',
+    variant = 'danger',
+    onConfirm,
+  }) {
     if (!modalConfirm) {
       if (window.confirm(message)) {
-        onConfirm();
+        if (typeof onConfirm === 'function') onConfirm();
       }
       return;
     }
-    if (modalConfirmTitle && title) modalConfirmTitle.textContent = title;
-    if (modalConfirmMessage && message) modalConfirmMessage.textContent = message;
-    if (modalConfirmOk && confirmText) {
+    if (modalConfirmTitle) modalConfirmTitle.textContent = title;
+    if (modalConfirmMessage) modalConfirmMessage.textContent = message;
+    if (modalConfirmOk) {
+      if (variant === 'primary') {
+        modalConfirmOk.classList.remove('btn-confirm-danger');
+        modalConfirmOk.classList.add('primary');
+      } else {
+        modalConfirmOk.classList.add('btn-confirm-danger');
+        modalConfirmOk.classList.remove('primary');
+      }
       const span = modalConfirmOk.querySelector('span');
       if (span) span.textContent = confirmText;
+      else modalConfirmOk.textContent = confirmText;
     }
-    if (modalConfirmCancel && cancelText) {
+    if (modalConfirmCancel) {
       const span = modalConfirmCancel.querySelector('span');
       if (span) span.textContent = cancelText;
+      else modalConfirmCancel.textContent = cancelText;
     }
     currentConfirmCallback = onConfirm;
     modalConfirm.style.display = 'flex';
@@ -188,6 +206,7 @@
     welcome: null,
     music: null,
     ai: null,
+    manage: null,
     ownerEconomy: null,
     ownerBotDefaults: null,
     ownerStatusRotation: null,
@@ -277,6 +296,7 @@
     const fWelcome = document.getElementById('form-welcome');
     const fMusic = document.getElementById('form-music');
     const fAi = document.getElementById('form-ai');
+    const fManageMsg = document.getElementById('form-manage-msg-history');
     const fOwnerEcon = document.getElementById('form-owner-economy');
     const fPersonalPlaylist = document.getElementById('form-update-personal-playlist');
 
@@ -295,7 +315,8 @@
       dirty =
         isFormDirty(fWelcome, savedFormState.welcome) ||
         isFormDirty(fMusic, savedFormState.music) ||
-        isFormDirty(fAi, savedFormState.ai);
+        isFormDirty(fAi, savedFormState.ai) ||
+        isFormDirty(fManageMsg, savedFormState.manage);
     }
     setUnsavedBarVisible(dirty);
   }
@@ -490,9 +511,10 @@
       currentEmojis = data.emojis || [];
       currentCommands = data.commands || [];
       currentReactionRoles = data.reaction_roles_messages || [];
+      currentManageData = data.manage || { msg_history: {}, warnings: [] };
 
-      // 1. 填入下拉選單 (歡迎頻道、身分組等)
-      populateDropdowns(data.welcome, data.music, data.ai);
+      // 1. 填入下拉選單 (歡迎頻道、身分組與管理模組等)
+      populateDropdowns(data.welcome, data.music, data.ai, currentManageData);
 
       // 2. 渲染自動回覆規則清單
       renderAutoReplyRules(data.auto_reply_rules || []);
@@ -500,7 +522,11 @@
       // 3. 渲染表符身分組配置
       renderReactionRoles(currentReactionRoles);
 
-      // 4. 渲染指令清單 (確保 owner_guild_only 依身分嚴格隔離)
+      // 4. 渲染伺服器管理模組 (訊息紀錄狀態與警告清單)
+      renderManageMsgHistoryBadges(currentManageData.msg_history || {});
+      renderManageWarnings();
+
+      // 5. 渲染指令清單 (確保 owner_guild_only 依身分嚴格隔離)
       renderCommandsTable(currentCommands);
 
       // 5. 處理 AI 智慧助手封測授權狀態 (未授權時全面鎖定控制項)
@@ -774,6 +800,9 @@
       'select-auto-role',
       'select-music-channel',
       'select-ai-channel',
+      'select-manage-msg-history-channel',
+      'select-manage-warn-filter-member',
+      'modal-manage-warn-member',
       'modal-rule-channel',
       'modal-rr-channel',
       'modal-rr-new-role',
@@ -787,13 +816,16 @@
     });
   }
 
-  function populateDropdowns(welcomeCfg = {}, musicCfg = {}, aiCfg = {}) {
+  function populateDropdowns(welcomeCfg = {}, musicCfg = {}, aiCfg = {}, manageCfg = {}) {
     const welcomeSelect = document.getElementById('select-welcome-channel');
     const rulesSelect = document.getElementById('select-rules-channel');
     const roleSelect = document.getElementById('select-role-channel');
     const autoRoleSelect = document.getElementById('select-auto-role');
     const musicSelect = document.getElementById('select-music-channel');
     const aiChannelSelect = document.getElementById('select-ai-channel');
+    const manageMsgChannelSelect = document.getElementById('select-manage-msg-history-channel');
+    const manageWarnFilterSelect = document.getElementById('select-manage-warn-filter-member');
+    const modalManageWarnMemberSelect = document.getElementById('modal-manage-warn-member');
     const modalRuleChannelSelect = document.getElementById('modal-rule-channel');
     const modalRrChannelSelect = document.getElementById('modal-rr-channel');
 
@@ -811,13 +843,40 @@
       selectEl.appendChild(frag);
     }
 
+    const msgHistoryCfg = (manageCfg && manageCfg.msg_history) ? manageCfg.msg_history : {};
     fillChannels(welcomeSelect, welcomeCfg.welcome_channel_id, '未設定（停用發送）');
     fillChannels(rulesSelect, welcomeCfg.rules_channel_id, '未指定（略過提及）');
     fillChannels(roleSelect, welcomeCfg.role_channel_id, '未指定（略過提及）');
     fillChannels(musicSelect, musicCfg.music_channel_id, '未綁定（所有頻道皆可使用）');
     fillChannels(aiChannelSelect, aiCfg.channel_id, '未綁定（所有文字頻道皆可使用）');
+    fillChannels(manageMsgChannelSelect, msgHistoryCfg.log_channel_id || '', '未設定');
     fillChannels(modalRuleChannelSelect, '', '全伺服器所有文字頻道生效');
     fillChannels(modalRrChannelSelect, welcomeCfg.role_channel_id || '', '請選擇要發送領取訊息的文字頻道');
+
+    const manageMsgEnabled = document.getElementById('manage-msg-history-enabled');
+    const manageMsgAdminOnly = document.getElementById('manage-msg-history-admin-only');
+    if (manageMsgEnabled) manageMsgEnabled.checked = Boolean(msgHistoryCfg.enabled);
+    if (manageMsgAdminOnly) {
+      manageMsgAdminOnly.checked = msgHistoryCfg.everyone_visible !== true;
+    }
+
+    function fillMembers(selectEl, selectedVal, defaultLabel) {
+      if (!selectEl) return;
+      selectEl.innerHTML = `<option value="">-- ${defaultLabel} --</option>`;
+      const frag = document.createDocumentFragment();
+      currentMembers.forEach((m) => {
+        const opt = document.createElement('option');
+        opt.value = m.id;
+        const uname = m.username ? ` (@${m.username})` : '';
+        opt.textContent = `${m.name || m.username || m.id}${uname}`;
+        if (String(m.id) === String(selectedVal)) opt.selected = true;
+        frag.appendChild(opt);
+      });
+      selectEl.appendChild(frag);
+    }
+
+    fillMembers(manageWarnFilterSelect, '', '所有成員');
+    fillMembers(modalManageWarnMemberSelect, '', '請選擇成員');
 
     if (autoRoleSelect) {
       autoRoleSelect.innerHTML = '<option value="">-- 未設定（不自動賦予） --</option>';
@@ -865,6 +924,7 @@
     savedFormState.welcome = getFormState(document.getElementById('form-welcome'));
     savedFormState.music = getFormState(document.getElementById('form-music'));
     savedFormState.ai = getFormState(document.getElementById('form-ai'));
+    savedFormState.manage = getFormState(document.getElementById('form-manage-msg-history'));
     checkUnsavedChanges();
   }
 
@@ -1132,6 +1192,417 @@
     });
   }
 
+  // ---------- 伺服器管理模組 (Manage Module) ----------
+  function renderManageMsgHistoryBadges(msgCfg = {}) {
+    const container = document.getElementById('manage-msg-history-badges');
+    if (!container) return;
+
+    const badges = [];
+    if (msgCfg.enabled) {
+      badges.push('<span class="rule-status-badge active">🟢 啟用中</span>');
+    } else {
+      badges.push('<span class="rule-status-badge paused">⏸️ 已停用</span>');
+    }
+
+    if (msgCfg.log_channel_id) {
+      if (msgCfg.channel_exists === false) {
+        badges.push('<span class="rule-status-badge paused">⚠️ 頻道不存在</span>');
+      } else if (msgCfg.everyone_visible === false) {
+        badges.push('<span class="rule-scope-badge">🔒 僅管理員可見</span>');
+      } else if (msgCfg.everyone_visible === true) {
+        badges.push('<span class="rule-scope-badge">🔓 一般成員可見</span>');
+      }
+    }
+    container.innerHTML = badges.join('');
+  }
+
+  function formatManageTimestamp(ts) {
+    if (!ts) return '未知時間';
+    try {
+      return new Date(Number(ts) * 1000).toLocaleString('zh-TW', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch (err) {
+      return '未知時間';
+    }
+  }
+
+  function renderManageWarnings() {
+    const container = document.getElementById('manage-warnings-list-container');
+    const filterSelect = document.getElementById('select-manage-warn-filter-member');
+    const searchInput = document.getElementById('input-manage-warn-search');
+    const btnClearMember = document.getElementById('btn-manage-warnings-clear');
+    if (!container) return;
+
+    const allWarnings = Array.isArray(currentManageData.warnings) ? currentManageData.warnings : [];
+    const selectedMemberId = filterSelect ? String(filterSelect.value || '').trim() : '';
+    const query = searchInput ? String(searchInput.value || '').trim().toLowerCase() : '';
+
+    const filtered = allWarnings.filter((w) => {
+      if (selectedMemberId && String(w.user_id) !== selectedMemberId) return false;
+      if (query) {
+        const hay = `${w.user_name || ''} ${w.user_id || ''} ${w.reason || ''} ${w.moderator_name || ''} #${w.id}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+
+    if (btnClearMember) {
+      const memberHasWarnings = Boolean(selectedMemberId) && allWarnings.some((w) => String(w.user_id) === selectedMemberId);
+      btnClearMember.style.display = memberHasWarnings ? 'inline-flex' : 'none';
+    }
+
+    if (filtered.length === 0) {
+      const emptyMsg = allWarnings.length === 0
+        ? '此伺服器目前沒有任何成員警告紀錄。'
+        : '沒有符合篩選條件的警告紀錄。';
+      container.innerHTML = `<div class="empty-rules-hint">${emptyMsg}</div>`;
+      return;
+    }
+
+    container.innerHTML = filtered.map((w) => `
+      <div class="manage-warning-card">
+        <div class="manage-warning-header">
+          <div class="manage-warning-meta">
+            <span class="manage-warning-id">#${escapeHtml(String(w.id))}</span>
+            <span class="manage-warning-member">${escapeHtml(w.user_name || `成員 ${w.user_id}`)}</span>
+            <span class="rule-scope-badge">ID: ${escapeHtml(String(w.user_id))}</span>
+          </div>
+          <button
+            type="button"
+            class="btn-icon-action danger btn-manage-warn-del"
+            data-warning-id="${escapeHtml(String(w.id))}"
+            data-user-id="${escapeHtml(String(w.user_id))}"
+            data-user-name="${escapeHtml(w.user_name || `成員 ${w.user_id}`)}"
+          >刪除</button>
+        </div>
+        <div class="manage-warning-reason">${escapeHtml(w.reason || '')}</div>
+        <div class="manage-warning-footer">
+          <span>執行者：${escapeHtml(w.moderator_name || `管理員 ${w.moderator_id}`)}</span>
+          <span>${escapeHtml(formatManageTimestamp(w.created_at))}</span>
+        </div>
+      </div>
+    `).join('');
+
+    container.querySelectorAll('.btn-manage-warn-del').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!currentGuildId) return;
+        const wid = btn.getAttribute('data-warning-id');
+        const uid = btn.getAttribute('data-user-id');
+        const uname = btn.getAttribute('data-user-name') || uid;
+        showConfirmModal({
+          title: '⚠️ 確認刪除警告紀錄',
+          message: `確定要刪除「${uname}」的警告 #${wid} 嗎？此操作無法復原。`,
+          confirmText: '確認刪除',
+          cancelText: '取消',
+          onConfirm: async () => {
+            try {
+              const res = await fetch(`/api/panel/guild/${currentGuildId}/manage/warnings/delete`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ warning_id: Number(wid), user_id: uid }),
+              });
+              const data = await res.json();
+              if (res.ok) {
+                currentManageData.warnings = Array.isArray(data.warnings) ? data.warnings : [];
+                renderManageWarnings();
+                showToast(data.message || `已刪除警告 #${wid}`);
+              } else {
+                showToast(data.message || '刪除失敗', 'error');
+              }
+            } catch (err) {
+              showToast('網路請求錯誤', 'error');
+            }
+          },
+        });
+      });
+    });
+  }
+
+  const formManageMsg = document.getElementById('form-manage-msg-history');
+  if (formManageMsg) {
+    formManageMsg.addEventListener('change', (e) => {
+      if (e.target && e.target.classList && e.target.classList.contains('searchable-select-input')) return;
+      checkUnsavedChanges();
+    });
+    formManageMsg.addEventListener('input', (e) => {
+      if (e.target && e.target.classList && e.target.classList.contains('searchable-select-input')) return;
+      checkUnsavedChanges();
+    });
+    formManageMsg.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!currentGuildId) return;
+
+      const enabledEl = document.getElementById('manage-msg-history-enabled');
+      const chEl = document.getElementById('select-manage-msg-history-channel');
+      const adminOnlyEl = document.getElementById('manage-msg-history-admin-only');
+      const payload = {
+        action: 'save',
+        enabled: enabledEl ? Boolean(enabledEl.checked) : false,
+        log_channel_id: chEl ? (chEl.value || null) : null,
+        admin_only: adminOnlyEl ? Boolean(adminOnlyEl.checked) : true,
+      };
+
+      const loading = showLoadingToast('正在儲存訊息紀錄設定...');
+      try {
+        const res = await fetch(`/api/panel/guild/${currentGuildId}/manage/msg-history`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          currentManageData.msg_history = data.msg_history || {};
+          renderManageMsgHistoryBadges(currentManageData.msg_history);
+          savedFormState.manage = getFormState(formManageMsg);
+          checkUnsavedChanges();
+          showToast(data.message || '訊息紀錄設定已儲存！');
+        } else {
+          showToast(data.message || '儲存失敗', 'error');
+        }
+      } catch (err) {
+        showToast('儲存請求發生網路錯誤', 'error');
+      } finally {
+        loading.dismiss();
+      }
+    });
+  }
+
+  const btnClearManageMsg = document.getElementById('btn-clear-manage-msg-history');
+  if (btnClearManageMsg) {
+    btnClearManageMsg.addEventListener('click', () => {
+      if (!currentGuildId) return;
+      showConfirmModal({
+        title: '⚠️ 確認停用訊息紀錄',
+        message: '確定要停用此伺服器的訊息修改與刪除紀錄嗎？原有紀錄頻道與歷史訊息將被保留。',
+        confirmText: '確認停用',
+        cancelText: '取消',
+        onConfirm: async () => {
+          try {
+            const res = await fetch(`/api/panel/guild/${currentGuildId}/manage/msg-history`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'disable' }),
+            });
+            const data = await res.json();
+            if (res.ok) {
+              const enabledEl = document.getElementById('manage-msg-history-enabled');
+              if (enabledEl) enabledEl.checked = false;
+              currentManageData.msg_history = data.msg_history || {};
+              renderManageMsgHistoryBadges(currentManageData.msg_history);
+              savedFormState.manage = getFormState(formManageMsg);
+              checkUnsavedChanges();
+              showToast(data.message || '已停用訊息紀錄');
+            } else {
+              showToast(data.message || '停用失敗', 'error');
+            }
+          } catch (err) {
+            showToast('請求發生網路錯誤', 'error');
+          }
+        },
+      });
+    });
+  }
+
+  const btnCreateManageMsgChannel = document.getElementById('btn-create-manage-msg-channel');
+  if (btnCreateManageMsgChannel) {
+    btnCreateManageMsgChannel.addEventListener('click', async () => {
+      if (!currentGuildId) return;
+      const adminOnlyEl = document.getElementById('manage-msg-history-admin-only');
+      const adminOnly = adminOnlyEl ? Boolean(adminOnlyEl.checked) : true;
+      btnCreateManageMsgChannel.disabled = true;
+      const loading = showLoadingToast('正在建立訊息紀錄頻道...');
+      try {
+        const res = await fetch(`/api/panel/guild/${currentGuildId}/manage/msg-history`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'create_channel', admin_only: adminOnly }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          if (data.created_channel && data.created_channel.id) {
+            const createdCh = data.created_channel;
+            if (!currentChannels.some((c) => String(c.id) === String(createdCh.id))) {
+              currentChannels.push(createdCh);
+              [
+                'select-welcome-channel',
+                'select-rules-channel',
+                'select-role-channel',
+                'select-music-channel',
+                'select-ai-channel',
+                'select-manage-msg-history-channel',
+                'modal-rule-channel',
+                'modal-rr-channel',
+              ].forEach((selId) => {
+                const selEl = document.getElementById(selId);
+                if (!selEl) return;
+                const opt = document.createElement('option');
+                opt.value = createdCh.id;
+                opt.textContent = `# ${createdCh.name}`;
+                selEl.appendChild(opt);
+              });
+            }
+          }
+          const mh = data.msg_history || {};
+          const chEl = document.getElementById('select-manage-msg-history-channel');
+          const enabledEl = document.getElementById('manage-msg-history-enabled');
+          if (chEl && mh.log_channel_id) chEl.value = String(mh.log_channel_id);
+          if (enabledEl) enabledEl.checked = Boolean(mh.enabled);
+          currentManageData.msg_history = mh;
+          renderManageMsgHistoryBadges(mh);
+          refreshAllSearchableSelects();
+          savedFormState.manage = getFormState(formManageMsg);
+          checkUnsavedChanges();
+          showToast(data.message || '已建立訊息紀錄頻道！');
+        } else {
+          showToast(data.message || '建立頻道失敗', 'error');
+        }
+      } catch (err) {
+        showToast('建立頻道請求發生網路錯誤', 'error');
+      } finally {
+        loading.dismiss();
+        btnCreateManageMsgChannel.disabled = false;
+      }
+    });
+  }
+
+  const selectManageWarnFilter = document.getElementById('select-manage-warn-filter-member');
+  if (selectManageWarnFilter) {
+    selectManageWarnFilter.addEventListener('change', () => {
+      renderManageWarnings();
+    });
+  }
+
+  const inputManageWarnSearch = document.getElementById('input-manage-warn-search');
+  if (inputManageWarnSearch) {
+    inputManageWarnSearch.addEventListener('input', () => {
+      renderManageWarnings();
+    });
+  }
+
+  const btnClearMemberWarnings = document.getElementById('btn-manage-warnings-clear');
+  if (btnClearMemberWarnings) {
+    btnClearMemberWarnings.addEventListener('click', () => {
+      if (!currentGuildId || !selectManageWarnFilter) return;
+      const uid = String(selectManageWarnFilter.value || '').trim();
+      if (!uid) return;
+      const memberObj = currentMembers.find((m) => String(m.id) === uid);
+      const memberLabel = memberObj ? (memberObj.name || memberObj.username || uid) : uid;
+      showConfirmModal({
+        title: '⚠️ 確認清空成員警告',
+        message: `確定要永久清空「${memberLabel}」在本伺服器的全部警告紀錄嗎？此操作無法復原。`,
+        confirmText: '確認清空',
+        cancelText: '取消',
+        onConfirm: async () => {
+          try {
+            const res = await fetch(`/api/panel/guild/${currentGuildId}/manage/warnings/clear`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ user_id: uid }),
+            });
+            const data = await res.json();
+            if (res.ok) {
+              currentManageData.warnings = Array.isArray(data.warnings) ? data.warnings : [];
+              renderManageWarnings();
+              showToast(data.message || '已清空成員警告紀錄');
+            } else {
+              showToast(data.message || '清空失敗', 'error');
+            }
+          } catch (err) {
+            showToast('網路請求錯誤', 'error');
+          }
+        },
+      });
+    });
+  }
+
+  const modalManageWarn = document.getElementById('modal-manage-warn');
+  const formModalManageWarn = document.getElementById('form-modal-manage-warn');
+  const btnOpenManageWarnModal = document.getElementById('btn-open-manage-warn-modal');
+  const btnCloseManageWarn = document.getElementById('modal-manage-warn-close');
+  const btnCancelManageWarn = document.getElementById('modal-manage-warn-cancel');
+
+  function openManageWarnModal() {
+    if (!modalManageWarn) return;
+    const memberSel = document.getElementById('modal-manage-warn-member');
+    const reasonEl = document.getElementById('modal-manage-warn-reason');
+    if (memberSel && selectManageWarnFilter && selectManageWarnFilter.value) {
+      memberSel.value = selectManageWarnFilter.value;
+    } else if (memberSel) {
+      memberSel.value = '';
+    }
+    if (reasonEl) reasonEl.value = '';
+    refreshAllSearchableSelects();
+    modalManageWarn.style.display = 'flex';
+    modalManageWarn.setAttribute('aria-hidden', 'false');
+    syncModalScrollLock();
+  }
+
+  function closeManageWarnModal() {
+    if (!modalManageWarn) return;
+    modalManageWarn.style.display = 'none';
+    modalManageWarn.setAttribute('aria-hidden', 'true');
+    syncModalScrollLock();
+  }
+
+  if (btnOpenManageWarnModal) btnOpenManageWarnModal.addEventListener('click', openManageWarnModal);
+  if (btnCloseManageWarn) btnCloseManageWarn.addEventListener('click', closeManageWarnModal);
+  if (btnCancelManageWarn) btnCancelManageWarn.addEventListener('click', closeManageWarnModal);
+  if (modalManageWarn) {
+    modalManageWarn.addEventListener('click', (e) => {
+      if (e.target === modalManageWarn) closeManageWarnModal();
+    });
+  }
+
+  if (formModalManageWarn) {
+    formModalManageWarn.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!currentGuildId) return;
+      const memberSel = document.getElementById('modal-manage-warn-member');
+      const reasonEl = document.getElementById('modal-manage-warn-reason');
+      const submitBtn = document.getElementById('btn-modal-manage-warn-submit');
+      const uid = memberSel ? String(memberSel.value || '').trim() : '';
+      const reason = reasonEl ? String(reasonEl.value || '').trim() : '';
+
+      if (!uid) {
+        showToast('請選擇目標成員', 'error');
+        return;
+      }
+      if (!reason) {
+        showToast('請輸入警告原因', 'error');
+        return;
+      }
+
+      if (submitBtn) submitBtn.disabled = true;
+      const loading = showLoadingToast('正在新增成員警告...');
+      try {
+        const res = await fetch(`/api/panel/guild/${currentGuildId}/manage/warnings/add`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: uid, reason }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          currentManageData.warnings = Array.isArray(data.warnings) ? data.warnings : [];
+          renderManageWarnings();
+          closeManageWarnModal();
+          showToast(data.message || '已新增成員警告紀錄！');
+        } else {
+          showToast(data.message || '新增警告失敗', 'error');
+        }
+      } catch (err) {
+        showToast('網路請求錯誤', 'error');
+      } finally {
+        loading.dismiss();
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+  }
+
   // ---------- 關鍵字自動回覆 (Auto Reply) ----------
   const autoReplyListContainer = document.getElementById('auto-reply-list-container');
   const modalAutoReply = document.getElementById('modal-auto-reply');
@@ -1180,10 +1651,22 @@
     modalRuleRepliesList.querySelectorAll('.btn-remove-reply-block').forEach((btn) => {
       btn.addEventListener('click', () => {
         const idx = parseInt(btn.getAttribute('data-idx'), 10);
-        if (!Number.isNaN(idx) && ruleDraftReplies.length > 1) {
-          ruleDraftReplies.splice(idx, 1);
-          renderRuleReplyBlocks();
-        }
+        if (Number.isNaN(idx) || ruleDraftReplies.length <= 1) return;
+        const previewRaw = String(ruleDraftReplies[idx] || '').trim().replace(/\s+/g, ' ');
+        const previewText = previewRaw
+          ? `「${previewRaw.length > 36 ? `${previewRaw.slice(0, 36)}…` : previewRaw}」`
+          : '（空白回覆區塊）';
+        showConfirmModal({
+          title: '🗑️ 確認移除回覆區塊',
+          message: `確定要移除第 #${idx + 1} 則回覆區塊${previewText}嗎？移除後需點擊「儲存規則」才會套用變更。`,
+          confirmText: '確認移除',
+          cancelText: '取消',
+          onConfirm: () => {
+            if (ruleDraftReplies.length <= 1 || idx < 0 || idx >= ruleDraftReplies.length) return;
+            ruleDraftReplies.splice(idx, 1);
+            renderRuleReplyBlocks();
+          },
+        });
       });
     });
   }
@@ -1576,6 +2059,8 @@
       closeConfirmModal();
     } else if (modalReactionRole && modalReactionRole.style.display === 'flex') {
       closeRrModal();
+    } else if (modalManageWarn && modalManageWarn.style.display === 'flex') {
+      closeManageWarnModal();
     } else if (modalAutoReply && modalAutoReply.style.display === 'flex') {
       closeModal();
     }
@@ -1617,7 +2102,7 @@
             ${roleOptionsHtml}
           </select>
         </div>
-        <button type="button" class="btn-icon-action delete btn-rr-remove-pair" data-idx="${idx}">✕ 移除</button>
+        <button type="button" class="btn-icon-action danger delete btn-rr-remove-pair" data-idx="${idx}">✕ 移除</button>
       `;
       modalRrPairsList.appendChild(row);
     });
@@ -1634,8 +2119,21 @@
     modalRrPairsList.querySelectorAll('.btn-rr-remove-pair').forEach((btn) => {
       btn.addEventListener('click', () => {
         const idx = parseInt(btn.getAttribute('data-idx'), 10);
-        rrDraftPairs.splice(idx, 1);
-        renderRrDraftPairs();
+        if (Number.isNaN(idx) || idx < 0 || idx >= rrDraftPairs.length) return;
+        const pair = rrDraftPairs[idx] || {};
+        const roleObj = currentRoles.find((r) => String(r.id) === String(pair.role_id));
+        const roleLabel = roleObj ? `@${roleObj.name}` : `身分組 ID: ${pair.role_id || '未知'}`;
+        showConfirmModal({
+          title: '🗑️ 確認移除表符身分組配對',
+          message: `確定要移除此組配對（${roleLabel}）嗎？移除後點擊儲存即會套用變更。`,
+          confirmText: '確認移除',
+          cancelText: '取消',
+          onConfirm: () => {
+            if (idx < 0 || idx >= rrDraftPairs.length) return;
+            rrDraftPairs.splice(idx, 1);
+            renderRrDraftPairs();
+          },
+        });
       });
     });
 
@@ -2155,6 +2653,9 @@
       if (formAi && isFormDirty(formAi, savedFormState.ai)) {
         submitFormSafely(formAi);
       }
+      if (formManageMsg && isFormDirty(formManageMsg, savedFormState.manage)) {
+        submitFormSafely(formManageMsg);
+      }
     });
   }
 
@@ -2192,6 +2693,9 @@
           if (sel && wrap) {
             wrap.style.display = sel.value === 'custom' ? 'block' : 'none';
           }
+        }
+        if (formManageMsg && savedFormState.manage) {
+          applyFormState(formManageMsg, savedFormState.manage);
         }
         refreshAllSearchableSelects();
       }
@@ -2876,9 +3380,27 @@
         showToast('至少需保留 1 則狀態訊息', 'warning');
         return;
       }
-      row.remove();
-      renumberStatusRotationRows();
-      checkUnsavedChanges();
+      const rowIdx = rows.indexOf(row);
+      const displayIdx = rowIdx >= 0 ? rowIdx + 1 : 1;
+      const rawText = String(textInput.value || '').trim();
+      const previewText = rawText ? `「${rawText}」` : '（未填寫文字）';
+      showConfirmModal({
+        title: '🗑️ 確認刪除狀態訊息',
+        message: `確定要刪除第 #${displayIdx} 則狀態訊息${previewText}嗎？刪除後需點擊「儲存設定」才會套用至機器人。`,
+        confirmText: '確認刪除',
+        cancelText: '取消',
+        onConfirm: () => {
+          const latestRows = getStatusRotationRowEls(listContainer);
+          if (latestRows.length <= 1) {
+            showToast('至少需保留 1 則狀態訊息', 'warning');
+            return;
+          }
+          if (!row.parentNode) return;
+          row.remove();
+          renumberStatusRotationRows();
+          checkUnsavedChanges();
+        },
+      });
     });
 
     // 綁定 HTML5 拖曳重新排序
@@ -3291,25 +3813,33 @@
     }).join('');
 
     tbody.querySelectorAll('.btn-revoke-profile').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', () => {
         const uid = btn.getAttribute('data-uid');
-        if (!confirm(`確定要撤銷使用者 (Discord ID: ${uid}) 的個人檔案編輯權限嗎？`)) return;
-        try {
-          const res = await fetch('/api/panel/owner/profile-permissions/revoke', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ user_id: uid }),
-          });
-          const ret = await res.json();
-          if (ret.status === 'success') {
-            showToast(ret.message, 'success');
-            loadOwnerProfileAuthData();
-          } else {
-            showToast(ret.message || '撤銷失敗', 'error');
-          }
-        } catch (e) {
-          showToast('連線失敗', 'error');
-        }
+        showConfirmModal({
+          title: '⚠️ 確認撤銷個人檔案權限',
+          message: `確定要撤銷使用者 (Discord ID: ${uid}) 的個人檔案編輯權限嗎？撤銷後該使用者將無法再編輯其個人主頁。`,
+          confirmText: '確認撤銷',
+          cancelText: '取消',
+          variant: 'danger',
+          onConfirm: async () => {
+            try {
+              const res = await fetch('/api/panel/owner/profile-permissions/revoke', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: uid }),
+              });
+              const ret = await res.json();
+              if (ret.status === 'success') {
+                showToast(ret.message, 'success');
+                loadOwnerProfileAuthData();
+              } else {
+                showToast(ret.message || '撤銷失敗', 'error');
+              }
+            } catch (e) {
+              showToast('連線失敗', 'error');
+            }
+          },
+        });
       });
     });
 
@@ -3426,51 +3956,65 @@
     });
 
     tbody.querySelectorAll('.btn-quick-authorize').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', () => {
         const tid = btn.getAttribute('data-tid');
         const uid = btn.getAttribute('data-uid');
-        if (!confirm(`確定要快捷發放個人檔案權限予 Discord ID: ${uid} 嗎？`)) return;
-
-        try {
-          const res = await fetch('/api/panel/owner/profile-applications/action', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ticket_id: tid, action: 'authorize', user_id: uid }),
-          });
-          const ret = await res.json();
-          if (ret.status === 'success') {
-            showToast(ret.message, 'success');
-            loadOwnerProfileAuthData();
-          } else {
-            showToast(ret.message || '授權失敗', 'error');
-          }
-        } catch (e) {
-          showToast('連線失敗', 'error');
-        }
+        showConfirmModal({
+          title: '✅ 確認發放個人檔案權限',
+          message: `確定要快捷發放個人檔案編輯權限予 Discord ID: ${uid} 嗎？`,
+          confirmText: '確認發放',
+          cancelText: '取消',
+          variant: 'primary',
+          onConfirm: async () => {
+            try {
+              const res = await fetch('/api/panel/owner/profile-applications/action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ticket_id: tid, action: 'authorize', user_id: uid }),
+              });
+              const ret = await res.json();
+              if (ret.status === 'success') {
+                showToast(ret.message, 'success');
+                loadOwnerProfileAuthData();
+              } else {
+                showToast(ret.message || '授權失敗', 'error');
+              }
+            } catch (e) {
+              showToast('連線失敗', 'error');
+            }
+          },
+        });
       });
     });
 
     tbody.querySelectorAll('.btn-reject-app').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', () => {
         const tid = btn.getAttribute('data-tid');
-        if (!confirm(`確定要拒絕單據 #${tid} 嗎？`)) return;
-
-        try {
-          const res = await fetch('/api/panel/owner/profile-applications/action', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ticket_id: tid, action: 'reject' }),
-          });
-          const ret = await res.json();
-          if (ret.status === 'success') {
-            showToast(ret.message, 'info');
-            loadOwnerProfileAuthData();
-          } else {
-            showToast(ret.message || '操作失敗', 'error');
-          }
-        } catch (e) {
-          showToast('連線失敗', 'error');
-        }
+        showConfirmModal({
+          title: '⚠️ 確認拒絕申請單據',
+          message: `確定要拒絕個人檔案申請單據 #${tid} 嗎？`,
+          confirmText: '確認拒絕',
+          cancelText: '取消',
+          variant: 'danger',
+          onConfirm: async () => {
+            try {
+              const res = await fetch('/api/panel/owner/profile-applications/action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ticket_id: tid, action: 'reject' }),
+              });
+              const ret = await res.json();
+              if (ret.status === 'success') {
+                showToast(ret.message, 'info');
+                loadOwnerProfileAuthData();
+              } else {
+                showToast(ret.message || '操作失敗', 'error');
+              }
+            } catch (e) {
+              showToast('連線失敗', 'error');
+            }
+          },
+        });
       });
     });
 
@@ -3537,27 +4081,34 @@
     `).join('');
 
     tbody.querySelectorAll('.btn-unblock-user').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', () => {
         const uid = btn.getAttribute('data-uid');
-        if (!confirm(`確定要解除使用者 (Discord ID: ${uid}) 的封鎖嗎？`)) return;
-
-        try {
-          const res = await fetch('/api/panel/owner/blocked-users/remove', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ user_id: uid }),
-          });
-          const ret = await res.json();
-          if (ret.status === 'success') {
-            showToast(ret.message, 'success');
-            loadOwnerBlockedUsers();
-            loadOwnerProfileAuthData();
-          } else {
-            showToast(ret.message || '解除失敗', 'error');
-          }
-        } catch (e) {
-          showToast('連線失敗', 'error');
-        }
+        showConfirmModal({
+          title: '🔓 確認解除使用者封鎖',
+          message: `確定要解除使用者 (Discord ID: ${uid}) 的封鎖嗎？解除後該使用者將可重新申請個人檔案編輯權限。`,
+          confirmText: '確認解除',
+          cancelText: '取消',
+          variant: 'primary',
+          onConfirm: async () => {
+            try {
+              const res = await fetch('/api/panel/owner/blocked-users/remove', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: uid }),
+              });
+              const ret = await res.json();
+              if (ret.status === 'success') {
+                showToast(ret.message, 'success');
+                loadOwnerBlockedUsers();
+                loadOwnerProfileAuthData();
+              } else {
+                showToast(ret.message || '解除失敗', 'error');
+              }
+            } catch (e) {
+              showToast('連線失敗', 'error');
+            }
+          },
+        });
       });
     });
   }

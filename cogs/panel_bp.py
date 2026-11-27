@@ -86,6 +86,13 @@ from cogs.database import (
     save_shared_playlist_for_user,
     remove_saved_playlist_for_user,
     get_saved_playlists_for_user,
+    get_message_history_settings,
+    set_message_history_channel,
+    disable_message_history,
+    get_guild_moderation_warnings,
+    add_moderation_warning,
+    remove_moderation_warning,
+    clear_moderation_warnings,
 )
 from cogs.sanitize import redact_secrets
 
@@ -716,6 +723,7 @@ def get_guild_data(guild_id: str):
         {"name": "/manage_nick", "description": "修改或重設成員暱稱", "category": "Manage", "permission": "管理員"},
         {"name": "/manage_voice", "description": "管理語音頻道成員", "category": "Manage", "permission": "管理員"},
         {"name": "/manage_member_info", "description": "查看成員管理資訊", "category": "Manage", "permission": "管理員"},
+        {"name": "/manage_msg_history", "description": "設定訊息紀錄頻道", "category": "Manage", "permission": "管理員"},
     ]
 
     # 關鍵防護：管理員專用指令 (owner_guild_only) 絕對不對一般使用者顯示，且僅在擁有者檢視專屬伺服器時附加
@@ -751,6 +759,10 @@ def get_guild_data(guild_id: str):
         },
         'music': {
             'music_channel_id': str(music_cfg.get('music_channel_id') or ''),
+        },
+        'manage': {
+            'msg_history': _serialize_msg_history(str(guild_id), guild_obj),
+            'warnings': _serialize_guild_warnings(str(guild_id), guild_obj),
         },
         'ai': {
             'is_enabled': bool(ai_cfg.get('is_enabled', True)),
@@ -891,6 +903,318 @@ def save_guild_music(guild_id: str):
     all_data[str(guild_id)] = {'music_channel_id': int(music_channel_id)}
     save_music_settings(all_data)
     return jsonify({'status': 'ok', 'message': '專屬點歌文字頻道已成功設定！'})
+
+
+# ==============================================================================
+# 伺服器管理模組 (Manage Module) 網頁控制面板 API
+# ==============================================================================
+
+
+def _get_live_guild(guild_id: str) -> Optional[discord.Guild]:
+    """安全取得連線中機器人所屬的伺服器物件。"""
+    bot = get_bot()
+    if bot and str(guild_id).isdigit():
+        return bot.get_guild(int(guild_id))
+    return None
+
+
+def _serialize_msg_history(guild_id: str, guild_obj: Optional[discord.Guild]) -> dict[str, Any]:
+    """序列化伺服器訊息紀錄設定，供前端呈現狀態與表單預設值。"""
+    cfg = get_message_history_settings(str(guild_id)) or {}
+    log_channel_id = str(cfg.get('log_channel_id') or '')
+    enabled = bool(cfg.get('enabled', False))
+    channel_exists = None
+    everyone_visible = None
+
+    if guild_obj is not None and log_channel_id.isdigit():
+        ch = guild_obj.get_channel(int(log_channel_id))
+        channel_exists = isinstance(ch, discord.TextChannel)
+        if channel_exists:
+            try:
+                ow = ch.overwrites_for(guild_obj.default_role)
+                if ow is not None and ow.view_channel is False:
+                    everyone_visible = False
+                else:
+                    everyone_visible = bool(ch.permissions_for(guild_obj.default_role).view_channel)
+            except Exception:
+                everyone_visible = None
+
+    return {
+        'enabled': enabled,
+        'log_channel_id': log_channel_id,
+        'channel_exists': channel_exists,
+        'everyone_visible': everyone_visible,
+    }
+
+
+def _serialize_guild_warnings(guild_id: str, guild_obj: Optional[discord.Guild]) -> list[dict[str, Any]]:
+    """序列化伺服器成員警告紀錄清單（Snowflake ID 轉為字串以確保 JS 精度）。"""
+    rows = get_guild_moderation_warnings(str(guild_id), limit=200)
+    out = []
+    for row in rows:
+        uid = int(row['user_id'])
+        mid = int(row['moderator_id'])
+        target_member = guild_obj.get_member(uid) if guild_obj else None
+        mod_member = guild_obj.get_member(mid) if guild_obj else None
+        out.append({
+            'id': int(row['id']),
+            'user_id': str(uid),
+            'user_name': target_member.display_name if target_member else f'成員 {uid}',
+            'moderator_id': str(mid),
+            'moderator_name': mod_member.display_name if mod_member else (f'管理員 {mid}' if mid else '控制面板'),
+            'reason': str(row['reason'] or ''),
+            'created_at': float(row['created_at'] or 0.0),
+        })
+    return out
+
+
+@panel_bp.route('/api/panel/guild/<guild_id>/manage/msg-history', methods=['POST'])
+def save_guild_manage_msg_history(guild_id: str):
+    """儲存、停用或自動建立伺服器的訊息修改與刪除紀錄頻道。"""
+    if not can_manage_guild(guild_id):
+        return jsonify({'status': 'error', 'message': '權限不足'}), 403
+
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get('action') or 'save').strip().lower()
+    actor_raw = (session.get('user') or {}).get('id')
+    actor_id = int(actor_raw) if str(actor_raw or '').isdigit() else 0
+    guild_obj = _get_live_guild(guild_id)
+    bot = get_bot()
+
+    if action in ('disable', 'clear'):
+        disable_message_history(guild_id, updated_by=actor_id)
+        _sync_cog_settings('Manage')
+        return jsonify({
+            'status': 'ok',
+            'message': '已停用訊息修改與刪除紀錄功能',
+            'msg_history': _serialize_msg_history(str(guild_id), guild_obj),
+        })
+
+    if action == 'create_channel':
+        admin_only = bool(payload.get('admin_only', True))
+        if not (bot and getattr(bot, 'loop', None) and bot.loop.is_running() and guild_obj is not None):
+            return jsonify({'status': 'error', 'message': '機器人尚未連線至此伺服器，無法自動建立頻道'}), 400
+
+        async def _create_log_channel():
+            g = bot.get_guild(int(guild_id))
+            if g is None:
+                raise RuntimeError('找不到目標伺服器')
+            bm = g.me or (g.get_member(bot.user.id) if bot.user else None)
+            if bm is None:
+                raise RuntimeError('無法取得機器人在該伺服器的成員資訊')
+            perms = bm.guild_permissions
+            if not perms.administrator:
+                if not perms.manage_channels:
+                    raise RuntimeError('機器人缺少「管理頻道」權限')
+                if admin_only and not perms.manage_roles:
+                    raise RuntimeError('機器人缺少「管理身分組」權限，無法設為僅管理員可見')
+
+            create_kwargs: dict[str, Any] = {
+                'name': '訊息紀錄',
+                'topic': '訊息編輯與刪除紀錄（預設僅管理員可見）',
+                'reason': f'透過網頁控制面板建立訊息紀錄頻道（操作者 ID：{actor_id}）',
+            }
+            if admin_only:
+                create_kwargs['overwrites'] = {
+                    g.default_role: discord.PermissionOverwrite(view_channel=False),
+                    bm: discord.PermissionOverwrite(
+                        view_channel=True,
+                        send_messages=True,
+                        embed_links=True,
+                        read_message_history=True,
+                    ),
+                }
+            ch = await g.create_text_channel(**create_kwargs)
+            try:
+                vis_note = '🔒 僅管理員可見' if admin_only else '🔓 預設權限'
+                intro = discord.Embed(
+                    title='📜 訊息紀錄頻道',
+                    description=f'自動記錄伺服器內的訊息編輯與刪除事件（{vis_note}）。',
+                    color=discord.Color.blurple(),
+                    timestamp=discord.utils.utcnow(),
+                )
+                await ch.send(embed=intro, allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException:
+                pass
+            return {'id': str(ch.id), 'name': ch.name}
+
+        try:
+            created_info = run_coroutine_threadsafe(_create_log_channel(), timeout=15)
+        except Exception as exc:
+            return jsonify({'status': 'error', 'message': f'建立紀錄頻道失敗：{exc}'}), 400
+
+        set_message_history_channel(guild_id, int(created_info['id']), updated_by=actor_id, enabled=True)
+        _sync_cog_settings('Manage')
+        return jsonify({
+            'status': 'ok',
+            'message': f"已建立訊息紀錄頻道 #{created_info['name']}！",
+            'created_channel': created_info,
+            'msg_history': _serialize_msg_history(str(guild_id), _get_live_guild(guild_id)),
+        })
+
+    if action != 'save':
+        return jsonify({'status': 'error', 'message': '不支援的操作類型'}), 400
+
+    enabled = bool(payload.get('enabled', False))
+    channel_id_str = str(payload.get('log_channel_id') or '').strip()
+    admin_only = bool(payload.get('admin_only', True))
+
+    if not enabled:
+        if channel_id_str.isdigit():
+            set_message_history_channel(guild_id, int(channel_id_str), updated_by=actor_id, enabled=False)
+        else:
+            disable_message_history(guild_id, updated_by=actor_id)
+        _sync_cog_settings('Manage')
+        return jsonify({
+            'status': 'ok',
+            'message': '訊息紀錄設定已儲存（目前已停用）',
+            'msg_history': _serialize_msg_history(str(guild_id), guild_obj),
+        })
+
+    if not channel_id_str or not channel_id_str.isdigit():
+        return jsonify({'status': 'error', 'message': '請選擇訊息紀錄頻道，或點擊「自動建立」'}), 400
+
+    if bot and getattr(bot, 'loop', None) and bot.loop.is_running() and guild_obj is not None:
+        async def _verify_and_restrict_channel():
+            g = bot.get_guild(int(guild_id))
+            if g is None:
+                raise RuntimeError('找不到目標伺服器')
+            ch = g.get_channel(int(channel_id_str))
+            if not isinstance(ch, discord.TextChannel):
+                raise RuntimeError('找不到指定的文字頻道')
+            bm = g.me or (g.get_member(bot.user.id) if bot.user else None)
+            if bm is None:
+                raise RuntimeError('無法取得機器人成員資訊')
+
+            ch_perms = ch.permissions_for(bm)
+            if not ch_perms.administrator:
+                missing = []
+                if not ch_perms.view_channel:
+                    missing.append('檢視頻道')
+                if not ch_perms.send_messages:
+                    missing.append('發送訊息')
+                if not ch_perms.embed_links:
+                    missing.append('嵌入連結')
+                if missing:
+                    raise RuntimeError(f"機器人在 #{ch.name} 缺少權限：{'、'.join(missing)}")
+
+            ow = ch.overwrites_for(g.default_role)
+            everyone_visible = False if (ow is not None and ow.view_channel is False) else bool(
+                ch.permissions_for(g.default_role).view_channel
+            )
+            if admin_only and everyone_visible:
+                if not ch_perms.administrator and not ch_perms.manage_roles:
+                    raise RuntimeError(f"機器人在 #{ch.name} 缺少「管理身分組」權限，無法設為僅管理員可見")
+                reason = f'透過網頁控制面板設為預設僅管理員可見（操作者 ID：{actor_id}）'
+                bot_ow = ch.overwrites_for(bm)
+                bot_ow.view_channel = True
+                bot_ow.send_messages = True
+                bot_ow.embed_links = True
+                bot_ow.read_message_history = True
+                await ch.set_permissions(bm, overwrite=bot_ow, reason=reason)
+                everyone_ow = ch.overwrites_for(g.default_role)
+                everyone_ow.view_channel = False
+                await ch.set_permissions(g.default_role, overwrite=everyone_ow, reason=reason)
+
+        try:
+            run_coroutine_threadsafe(_verify_and_restrict_channel(), timeout=15)
+        except Exception as exc:
+            return jsonify({'status': 'error', 'message': str(exc)}), 400
+
+    set_message_history_channel(guild_id, int(channel_id_str), updated_by=actor_id, enabled=True)
+    _sync_cog_settings('Manage')
+    return jsonify({
+        'status': 'ok',
+        'message': '訊息紀錄頻道設定已成功儲存！',
+        'msg_history': _serialize_msg_history(str(guild_id), _get_live_guild(guild_id)),
+    })
+
+
+@panel_bp.route('/api/panel/guild/<guild_id>/manage/warnings/add', methods=['POST'])
+def add_guild_manage_warning(guild_id: str):
+    """從控制面板新增一筆成員警告紀錄。"""
+    if not can_manage_guild(guild_id):
+        return jsonify({'status': 'error', 'message': '權限不足'}), 403
+
+    payload = request.get_json(silent=True) or {}
+    user_id_str = str(payload.get('user_id') or '').strip()
+    reason = str(payload.get('reason') or '').strip()
+
+    if not user_id_str or not user_id_str.isdigit():
+        return jsonify({'status': 'error', 'message': '請選擇有效的目標成員'}), 400
+    if not reason:
+        return jsonify({'status': 'error', 'message': '警告原因不得為空白'}), 400
+    if len(reason) > 500:
+        return jsonify({'status': 'error', 'message': '警告原因不可超過 500 字元'}), 400
+
+    actor_raw = (session.get('user') or {}).get('id')
+    actor_id = int(actor_raw) if str(actor_raw or '').isdigit() else 0
+    target_uid = int(user_id_str)
+    if actor_id and target_uid == actor_id:
+        return jsonify({'status': 'error', 'message': '無法對自己發送警告'}), 400
+
+    guild_obj = _get_live_guild(guild_id)
+    if guild_obj is not None:
+        if target_uid == guild_obj.owner_id:
+            return jsonify({'status': 'error', 'message': '無法對伺服器擁有者執行警告'}), 400
+        target_member = guild_obj.get_member(target_uid)
+        if target_member is not None and target_member.bot:
+            return jsonify({'status': 'error', 'message': '無法對機器人執行警告'}), 400
+
+    add_moderation_warning(guild_id, target_uid, actor_id, reason)
+    return jsonify({
+        'status': 'ok',
+        'message': '已新增成員警告紀錄！',
+        'warnings': _serialize_guild_warnings(str(guild_id), guild_obj),
+    })
+
+
+@panel_bp.route('/api/panel/guild/<guild_id>/manage/warnings/delete', methods=['POST'])
+def delete_guild_manage_warning(guild_id: str):
+    """從控制面板刪除單筆成員警告紀錄。"""
+    if not can_manage_guild(guild_id):
+        return jsonify({'status': 'error', 'message': '權限不足'}), 403
+
+    payload = request.get_json(silent=True) or {}
+    warning_id_raw = payload.get('warning_id')
+    user_id_str = str(payload.get('user_id') or '').strip()
+
+    try:
+        warning_id = int(warning_id_raw)
+    except (TypeError, ValueError):
+        return jsonify({'status': 'error', 'message': '無效的警告編號'}), 400
+    if warning_id <= 0 or not user_id_str.isdigit():
+        return jsonify({'status': 'error', 'message': '無效的成員或警告參數'}), 400
+
+    deleted = remove_moderation_warning(guild_id, int(user_id_str), warning_id)
+    if not deleted:
+        return jsonify({'status': 'error', 'message': '找不到指定的警告紀錄'}), 404
+
+    return jsonify({
+        'status': 'ok',
+        'message': f'已刪除警告 #{warning_id}',
+        'warnings': _serialize_guild_warnings(str(guild_id), _get_live_guild(guild_id)),
+    })
+
+
+@panel_bp.route('/api/panel/guild/<guild_id>/manage/warnings/clear', methods=['POST'])
+def clear_guild_manage_warnings(guild_id: str):
+    """從控制面板清空指定成員的全部警告紀錄。"""
+    if not can_manage_guild(guild_id):
+        return jsonify({'status': 'error', 'message': '權限不足'}), 403
+
+    payload = request.get_json(silent=True) or {}
+    user_id_str = str(payload.get('user_id') or '').strip()
+    if not user_id_str or not user_id_str.isdigit():
+        return jsonify({'status': 'error', 'message': '請指定有效的目標成員'}), 400
+
+    cleared = clear_moderation_warnings(guild_id, int(user_id_str))
+    return jsonify({
+        'status': 'ok',
+        'message': f'已清空該成員的 {cleared} 筆警告紀錄',
+        'cleared_count': cleared,
+        'warnings': _serialize_guild_warnings(str(guild_id), _get_live_guild(guild_id)),
+    })
 
 
 @panel_bp.route('/api/panel/guild/<guild_id>/auto-reply/save', methods=['POST'])
@@ -1829,6 +2153,9 @@ def owner_status_rotation():
     else:
         enabled_val = bool(raw_enabled)
 
+    prev_settings = get_bot_status_rotation_settings()
+    prev_mobile = str(prev_settings.get('online_status') or 'online').strip().lower() == 'mobile'
+
     updated = save_bot_status_rotation_settings({
         'enabled': enabled_val,
         'interval': interval_val,
@@ -1836,9 +2163,19 @@ def owner_status_rotation():
         'items': cleaned_items,
     })
     _sync_cog_settings('General')
+
+    next_mobile = online_status == 'mobile'
+    bot = get_bot()
+    vcs = getattr(bot, 'voice_clients', None) if bot is not None else None
+    has_active_voice = isinstance(vcs, (list, tuple, set)) and len(vcs) > 0
+    if prev_mobile != next_mobile and has_active_voice:
+        msg = '機器人狀態訊息輪替設定已儲存！因目前有語音頻道播放中，手機／桌面圖示切換將於語音結束或重新連線後套用。'
+    else:
+        msg = '機器人狀態訊息輪替設定已成功儲存並立即套用！'
+
     return jsonify({
         'status': 'ok',
-        'message': '機器人狀態訊息輪替設定已成功儲存並立即套用！',
+        'message': msg,
         'settings': updated,
     })
 
@@ -2186,30 +2523,22 @@ def user_playlist_add_track_api():
     from cogs.music import parse_youtube_playlist_url
     yt_url = parse_youtube_playlist_url(query)
     if yt_url:
-        rem_cap = PLAYLIST_MAX_TRACKS - len(current_tracks)
+        scan_limit = max(PLAYLIST_MAX_TRACKS, 1000)
         track_dicts = []
         bot = get_bot()
         if bot and getattr(bot, 'loop', None) and bot.loop.is_running():
             music_cog = bot.get_cog('Music')
             if music_cog is not None:
                 async def _resolve_yt_playlist():
-                    return await music_cog._fetch_youtube_playlist(yt_url, rem_cap)
+                    return await music_cog._fetch_youtube_playlist(
+                        yt_url, scan_limit, supplement_all=True
+                    )
                 try:
-                    fetch_res = run_coroutine_threadsafe(_resolve_yt_playlist(), timeout=20)
+                    fetch_res = run_coroutine_threadsafe(_resolve_yt_playlist(), timeout=45)
                     for yt_trk in (fetch_res.tracks if fetch_res else []):
-                        if yt_trk.playable and music_cog._is_live_track(yt_trk.playable):
-                            continue
-                        if yt_trk.playable:
-                            td = music_cog._playable_to_playlist_dict(yt_trk.playable)
-                        else:
-                            td = {
-                                "title": yt_trk.title,
-                                "author": "",
-                                "uri": yt_trk.search_text or "",
-                                "length": 0,
-                                "identifier": "",
-                            }
-                        track_dicts.append(td)
+                        td = music_cog._youtube_track_to_playlist_dict(yt_trk)
+                        if td is not None:
+                            track_dicts.append(td)
                 except Exception as exc:
                     print(f"⚠️ 網頁面板透過 Lavalink 解析 YouTube 歌單失敗 ({query}): {exc}")
 

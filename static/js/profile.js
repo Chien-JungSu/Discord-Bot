@@ -4426,15 +4426,30 @@
           const wId = removeSocialBtn.getAttribute('data-widget-id');
           const lId = removeSocialBtn.getAttribute('data-link-id');
           const targetWidget = widgets.find((w) => w.id === wId);
-          if (targetWidget && targetWidget.type === 'social_link' && Array.isArray(targetWidget.content?.links)) {
-            const lIdx = targetWidget.content.links.findIndex((l) => l.id === lId);
-            if (lIdx !== -1) {
-              targetWidget.content.links.splice(lIdx, 1);
-              refreshCardContent(wId);
-              debouncedAutoAdjustWidgetHeight(wId);
-              showToast('已移除社群連結', 'info');
-            }
-          }
+          const links = targetWidget && targetWidget.type === 'social_link' && Array.isArray(targetWidget.content?.links)
+            ? targetWidget.content.links
+            : null;
+          const targetLink = links ? links.find((l) => l.id === lId) : null;
+          if (!targetLink) return;
+          const linkLabel = String(targetLink.label || targetLink.platform || '此社群連結').trim();
+          showConfirmModal({
+            title: '確認刪除社群按鈕',
+            message: `確定要刪除「${linkLabel}」社群連結按鈕嗎？此操作將自卡片移除該按鈕，儲存後生效。`,
+            confirmText: '確認刪除',
+            cancelText: '取消',
+            onConfirm: () => {
+              const latestWidget = widgets.find((w) => w.id === wId);
+              if (latestWidget && latestWidget.type === 'social_link' && Array.isArray(latestWidget.content?.links)) {
+                const lIdx = latestWidget.content.links.findIndex((l) => l.id === lId);
+                if (lIdx !== -1) {
+                  latestWidget.content.links.splice(lIdx, 1);
+                  refreshCardContent(wId);
+                  debouncedAutoAdjustWidgetHeight(wId);
+                  showToast('已移除社群連結', 'info');
+                }
+              }
+            },
+          });
           return;
         }
 
