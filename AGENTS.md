@@ -119,6 +119,7 @@
   - `user_profiles` & `profile_permissions`：用戶個人主頁自訂背景、自介、社交連結與編輯審核權限。
   - `user_playlists` & `user_saved_playlists`：每位用戶上限 1 個專屬歌單（最多 500 首，自動攔截直播串流）、6 碼跨服分享碼、公開權限與他人收藏清單。
   - `temp_messages`：限時自毀訊息追蹤（伺服器、頻道、訊息 ID 與到期時間）。
+  - `bot_statistics`：機器人累計統計數據（斜線／右鍵指令累計使用次數、累計播放歌曲數等）。
 
 ### 3.3 音樂核心系統 (`cogs/music.py`)
 音樂系統為本專案技術密度最高之模組，核心機制包含：
@@ -248,6 +249,8 @@
    測試通過標準：**所有測試項目必須 100% 通過（FAIL 數為 0）**。
 3. 需要時使用: Use `agent-desktop` to see and operate desktop apps. Before the first use, run
 `agent-desktop skills get desktop` and `agent-desktop skills get platform`, and follow them.
+4. **背景任務（Background Task）必設 Timer 監控**：
+   - 當 `run_command` 因逾時轉入背景任務（回傳 `taskId`）時，**必須立即呼叫 `schedule` 工具設定一次性計時器（`DurationSeconds`）**，並將 `TimerCondition` 設為該背景任務的 `taskId`（或 `'any'`），以便任務完成時提前喚醒，若卡死或逾時也能由計時器喚醒檢查狀態、讀取 log 或終止卡住的任務，**嚴禁未設 timer 就直接結束回合乾等**。
 
 ### 5.2 文件同步義務
 當新增、修改或刪除任何斜線指令或重大功能時，必須同步更新以下文件：

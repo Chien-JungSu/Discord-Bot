@@ -208,7 +208,7 @@
         <div class="tag">Bus</div>
         <h2>公車資訊</h2>
         <ul>
-          <li><strong>/bus</strong>：查詢台澎金馬即時公車到站。</li>
+          <li><strong>/bus</strong>：選擇縣市、路線與站牌後，一次顯示雙向「往XXX方向」即時公車到站資訊；全程於原 ephemeral 訊息就地編輯更新，不重複洗版。</li>
         </ul>
       </article>
 
@@ -350,6 +350,8 @@
           <li><strong>/ai_config</strong>：檢視本伺服器目前的 AI 設定。</li>
           <li><strong>/ai_settings</strong> <em>[model] [instruction] [channel] [clear_channel] [temperature] [max_tokens] [enabled]</em>：設定伺服器預設模型、人設指令、專屬頻道、創意度與開關（亦可於網頁控制面板管理）。需「管理伺服器」權限。</li>
           <li><strong>LaTeX 自動排版與多 Container 卡片</strong>：行內公式（含純數值常數如 <code>$24$</code>）自動轉為高可讀性 Unicode 數學符號；獨立區塊公式（<code>$$...$$</code>、<code>\[...\]</code>、<code>\begin{...}</code>，支援多行公式）與 Markdown 表格自動渲染為純黑圓角高解析 PNG 卡片（內建 <code>STIX Two Math</code> 字型），超出圖數、元件數或字元上限時自動切割為多則 Container 卡片，避免回退純文字。</li>
+          <li><strong>智慧工具調用與權限確認防護</strong>：AI 可依需求即時讀取機器人狀態、伺服器資訊、經濟、音樂／歌單與天氣／公車等資料、呼叫免費多後端即時網路搜尋（<code>web_search</code>，預設免金鑰支援網頁／新聞／百科搜尋），或代為執行功能與管理指令；採用依意圖與權限動態篩選工具、單步工具第二輪自動省略工具定義及受限對話上下文（輕量操作精簡歷史），有效降低 Token 消耗與延遲。執行前嚴格驗證發起者 Discord 權限、頻道可見性與身分組階層，高風險／不可逆操作（如踢出、封鎖、清訊、刪頻道、轉帳、刪歌單、重載模組等）一律跳出限發起者點擊的確認按鈕卡片並於確認時重驗權限。</li>
+          <li><strong>應用程式表情符號支援</strong>：自動載入機器人擁有的 Discord 應用程式表情符號，以精簡 <code>:name:</code> 短碼注入提示詞節省 Token，輸出時自動轉為完整表情符號格式，並於 <code>/bot_steal</code> 新增後即時更新快取。</li>
         </ul>
       </article>
 
@@ -377,6 +379,8 @@
           <li><strong>/manage_nick</strong> <em>member:&lt;成員&gt; [nickname] [reason]</em>：修改或重設成員暱稱。需「管理暱稱」權限。</li>
           <li><strong>/manage_voice</strong> <em>action:&lt;動作&gt; member:&lt;成員&gt; [target_channel] [reason]</em>：語音斷線、移動、靜音或拒聽管理。需對應語音管理權限。</li>
           <li><strong>/manage_member_info</strong> <em>member:&lt;成員&gt;</em>：私密查看成員身分組、權限、狀態與警告數。需「禁言成員」權限。</li>
+          <li><strong>/manage_msg_history</strong> <em>[action] [channel] [admin_only]</em>：設定、查看或停用訊息編輯與刪除紀錄頻道（留空自動建立）；記錄編輯原／新內容對照、刪除內容與發送／操作者，頻道預設僅管理員可見（可手動調整頻道權限）。需「管理員」權限。</li>
+          <li><strong>Web 控制面板整合（伺服器管理模組）</strong>：擁有「管理伺服器」權限之管理員可於 Web 控制面板「伺服器管理」分頁設定、自動建立或停用訊息紀錄頻道，並透過搜尋與成員篩選檢視、新增、刪除或清空成員警告紀錄。</li>
         </ul>
       </article>
     </div>

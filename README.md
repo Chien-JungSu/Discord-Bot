@@ -62,10 +62,10 @@
 - `/economy_admin`：後台專屬（`owner_guild_only`）參數控制面板，修改簽到獎勵、小遊戲倍率與管理使用者金幣
 - `/temp_message`：發送限時訊息（可輸入文字或上傳圖片，由機器人代為傳送並於底部附上 `-# 由 {username} 傳送` 與動態剩餘時間，到期後自動刪除；亦支援對自己的訊息按右鍵「限時訊息」透過私密下拉選單設定時效）
 - `/shorten`（或 `/reurl`）：透過 Reurl.cc 快速縮短網址（支援 UTM 追蹤參數與公開／私密回覆），亦支援右鍵訊息選單「縮短訊息中的網址」
-- AI 智慧問答系列：`/ai`、`/ai_reset`（`/reset`）、`/ai_provider`（`/provider`）、`/ai_persona`（`/persona`）、`/ai_config`、`/ai_settings`，支援圖文雙模態與 `@機器人`／回覆／專屬頻道自然對話（自動過濾轉發訊息與非 AI 訊息回覆）、多供應商免費自動容錯鏈（Google AI Studio → NVIDIA NIM → Mistral AI）、預設 `gemini-3.5-flash-lite` 與獨立拆分 Gemini 模型選單（含 `gemini-4-hydrogen` 等），完全免費無 AI 貨幣扣款；內建行內 LaTeX Unicode 自動排版與區塊公式／Markdown 表格純黑圓角 PNG 卡片渲染，並於超出上限時自動切割為多則 Container
+- AI 智慧問答系列：`/ai`、`/ai_reset`（`/reset`）、`/ai_provider`（`/provider`）、`/ai_persona`（`/persona`）、`/ai_config`、`/ai_settings`，支援圖文雙模態與 `@機器人`／回覆／專屬頻道自然對話（自動過濾轉發訊息與非 AI 訊息回覆）、多供應商免費自動容錯鏈（Google AI Studio → NVIDIA NIM → Mistral AI）、預設 `gemini-3.5-flash-lite` 與獨立拆分 Gemini 模型選單（含 `gemini-4-hydrogen` 等），完全免費無 AI 貨幣扣款；支援動態工具調用（依需求讀取機器人資料／代執行指令，執行前嚴格驗證使用者權限與階層並對高風險操作顯示確認按鈕卡片）、Discord 應用程式表情符號使用、行內 LaTeX Unicode 自動排版與區塊公式／Markdown 表格純黑圓角 PNG 卡片渲染，並於超出上限時自動切割為多則 Container
 - `/幹話`（或 `/ganhua`）：無參數直接隨機生成一句道地台灣幹話吐槽；亦支援對任意訊息按右鍵「應用程式」→「用幹話回覆」直接於頻道針對該則訊息講幹話（修改 `memes_data.json` 後可使用 `/reload_cogs` 重載 `cogs.ganhua` 即時套用）
-- **伺服器管理套件（`/manage_*`）**：包含 `/manage_kick`、`/manage_ban`、`/manage_unban`、`/manage_timeout`、`/manage_untimeout`、`/manage_warn`、`/manage_warnings`、`/manage_purge`、`/manage_slowmode`、`/manage_lock`、`/manage_unlock`、`/manage_channel_create`、`/manage_channel_edit`、`/manage_channel_delete`、`/manage_announce`、`/manage_pin`、`/manage_role`、`/manage_nick`、`/manage_voice`、`/manage_member_info`，依指令分層嚴格驗證執行者與機器人權限、頻道覆寫、身分組階層及高風險二次確認按鈕
-- **機器人狀態訊息輪替**：自動定時輪替 Discord 狀態訊息（支援「正在玩／正在聽／正在觀看／競爭中／自訂狀態」與 `{guilds}`、`{users}`、`{commands}`、`{latency}` 動態變數），擁有者可於 Web 控制面板「管理員設定 → 狀態訊息輪替」即時增刪與調整秒數（預設 30 秒）
+- **伺服器管理套件（`/manage_*`）**：包含 `/manage_kick`、`/manage_ban`、`/manage_unban`、`/manage_timeout`、`/manage_untimeout`、`/manage_warn`、`/manage_warnings`、`/manage_purge`、`/manage_slowmode`、`/manage_lock`、`/manage_unlock`、`/manage_channel_create`、`/manage_channel_edit`、`/manage_channel_delete`、`/manage_announce`、`/manage_pin`、`/manage_role`、`/manage_nick`、`/manage_voice`、`/manage_member_info`、`/manage_msg_history`，依指令分層嚴格驗證執行者與機器人權限、頻道覆寫、身分組階層及高風險二次確認按鈕
+- **機器人狀態訊息輪替**：自動定時輪替 Discord 狀態訊息（支援「正在玩／正在聽／正在觀看／競爭中／自訂狀態」、手機上線圖示狀態 `mobile` 與 `{guilds}`、`{users}`、`{commands}`、`{latency}`、`{command_uses}`、`{songs_played}`、`{uptime}`、`{daily_checkins}` 動態變數），擁有者可於 Web 控制面板「管理員設定 → 狀態訊息輪替」即時增刪、拖曳排序與調整秒數（預設 30 秒）
 - `!sync`（擁有者專用）：即時同步全域斜線／右鍵指令；`!sync guild` 或 `!sync .` 可立即同步目前伺服器指令
 
 ### 點歌者操作鎖
@@ -156,6 +156,8 @@
   - 獨立區塊公式（`$$...$$`、`\[...\]`、`\begin{aligned}` 等，支援含換行之多行方程組與分數／根式／矩陣／積分）與 Markdown 表格分別透過 `cogs/latex_renderer.py` 與 `cogs/table_renderer.py`（內建 **STIX Two Math** 出版級數學字型）渲染為純黑圓角高解析 PNG 卡片。
   - 當單則回覆文字較長、元件數較多或公式與表格圖片數量接近 Discord 單則訊息 10 張附件上限時，系統自動切割為多則 **UI Components V2 Container** 分段送出，確保公式卡片不會因單則容器上限回退為純文字；Token 與模型延遲統計固定附於最後一則卡片末端。
 - **智慧防誤觸發防護**：自動忽略 Discord 轉發（Forward）訊息，且當成員直接回覆機器人的非 AI 訊息（如自動回覆或限時訊息）時不誤觸發 AI 回覆。
+- **智慧工具調用與權限安全防護 (`cogs/ai_tools.py`)**：AI 可依使用者需求即時讀取機器人狀態、伺服器資訊、經濟、音樂／歌單、天氣／公車等資料、呼叫免費多後端即時網路搜尋（`web_search`，預設免金鑰支援網頁／新聞／百科搜尋）或代執行功能與管理指令；導入**意圖與權限雙重動態工具篩選**、**單步工具第二輪自動省略 Schema** 與**受限對話上下文視窗**（輕量工具操作自動精簡歷史與字元長度），有效降低輕量操作 Token 消耗與延遲。所有工具在執行前嚴格檢驗發起者真實 Discord 權限、頻道可見性、身分組階層、點歌鎖與擁有者身分，高風險／不可逆操作（如踢出、封鎖、清訊、刪頻道、轉帳、刪歌單、重載模組等）一律改以「限發起者點擊」的二次確認卡片執行並於確認時重驗權限。
+- **Discord 應用程式表情符號支援**：自動載入並快取機器人擁有的應用程式表情符號（Application Emojis），提示詞改採精簡 `:name:` 短碼清單注入以節省 Token，輸出後自動轉為完整 `<:name:id>`／`<a:name:id>` 格式；透過 `/bot_steal` 新增後自動更新快取。
 
 專案也包含 `cogs/web_server.py`（搭配 `cogs/panel_bp.py` 與 `cogs/profile_bp.py`），會在背景啟動 Flask 網頁伺服器（支援官網儀表板、指令文檔 `/docs`、網頁控制面板 `/panel` 與個人公開主頁 `/profile`），提供 Discord OAuth2 登入原頁導回、伺服器設定與個人歌單分頁管理，並提供健康檢查與狀態 API，方便部署於需要存活檢查的雲端平台。
 
@@ -249,7 +251,7 @@ python main.py
 - `/steal emoji:<表情符號字串或引用>`：從 Discord 的表情符號 CDN 直接下載，並建立為本伺服器自訂表情；支援多個 emoji 一次處理，超過 256 KB 會回覆友善提示，不會直接顯示原始錯誤代碼
 - `/bot_steal emoji:<表情符號字串或引用>`：後台專屬（`owner_guild_only` 且限機器人擁有者）指令，解析與下載流程與 `/steal` 相同，但會透過機器人應用程式介面將表情符號直接新增至機器人的表情符號庫（自動避免與既有機器人表情符號名稱重複）
 - `/weather city:<縣市名稱或英文>`：查詢天氣，支援如 `臺北`、`Taichung`、`Matsu` 等對照
-- `/bus`：先選擇縣市，再輸入公車號碼，接著從下拉式選單選擇站牌並查詢即時到站資訊
+- `/bus`：先選擇縣市，再輸入公車號碼，從去重站牌選單選擇站牌後一次顯示雙向（以「往XXX方向」標示）即時到站資訊；全程於原 ephemeral 訊息就地編輯更新，不重複洗版
 - `/server_info`：顯示所在伺服器的詳細資訊
 - `/welcome_active`：開啟歡迎設定互動面板。透過下拉選單設定歡迎頻道（必填）、規則頻道（選填）、身份組領取頻道（選填）以及新成員自動給予的身份組（選填，加入時自動指派）。需要「管理伺服器」權限。
 - `/welcome_inactive`：停用本伺服器的歡迎訊息功能。需要「管理伺服器」權限。
@@ -328,6 +330,8 @@ python main.py
   - `/manage_nick member:<成員> [nickname] [reason]`：修改或重設成員暱稱。需「管理暱稱」權限。
   - `/manage_voice action:<動作> member:<成員> [target_channel] [reason]`：語音斷線、移動、靜音或拒聽管理。需對應語音管理權限。
   - `/manage_member_info member:<成員>`：私密查看成員身分組、權限、狀態與警告數。需「禁言成員」權限。
+  - `/manage_msg_history [action] [channel] [admin_only]`：設定、查看或停用訊息編輯與刪除紀錄頻道（留空自動建立）；發送 Embed 記錄編輯原／新內容對照、刪除內容及發送與操作者，紀錄頻道預設僅管理員可見（可由管理員手動修改頻道設定開放）。需「管理員」權限。
+  - **Web 控制面板整合（伺服器管理分頁）**：擁有「管理伺服器」權限之管理員可於 Web 控制面板設定、自動建立或停用訊息紀錄頻道，並線上篩選、搜尋、新增、刪除與清空成員警告紀錄。
 
 ## 表符身份組功能說明
 
