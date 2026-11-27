@@ -3,12 +3,12 @@ from __future__ import annotations
 import asyncio
 import io
 import re
+import threading
 import traceback
 
 import discord
 from discord import app_commands
 from discord.ext import commands
-from gtts import gTTS
 
 
 TTS_COOLDOWN_SECONDS = 15.0  # 每位使用者兩次 /tts 之間的冷卻秒數
@@ -58,13 +58,46 @@ LANGUAGE_ALIASES: dict[str, str] = {
     "fil": "tl",
 }
 
-try:
-    from gtts.lang import tts_langs
-    # 小寫 → gTTS 正確大小寫的代碼（例如 "fr-ca" → "fr-CA"）。gTTS 收到小寫的
-    # "fr-ca"、"pt-pt" 時會默默退回 "fr"、"pt"，所以要先還原成正確大小寫。
-    _CANONICAL_LANGS: dict[str, str] = {code.lower(): code for code in tts_langs()}
-except Exception:
-    _CANONICAL_LANGS = {}
+_canonical_langs_cache: dict[str, str] | None = None
+_canonical_langs_lock = threading.Lock()
+
+
+def get_canonical_langs() -> dict[str, str]:
+    """延遲載入並快取 gTTS 支援之語言代碼對照表（小寫 → gTTS 正確大小寫）。"""
+    # 若外部測試透過 patch("cogs.tts._CANONICAL_LANGS", ...) 覆寫模組屬性，優先使用覆寫值
+    if "_CANONICAL_LANGS" in globals():
+        return globals()["_CANONICAL_LANGS"]
+
+    global _canonical_langs_cache
+    if _canonical_langs_cache is not None:
+        return _canonical_langs_cache
+
+    with _canonical_langs_lock:
+        if _canonical_langs_cache is not None:
+            return _canonical_langs_cache
+        try:
+            from gtts.lang import tts_langs
+            # 小寫 → gTTS 正確大小寫的代碼（例如 "fr-ca" → "fr-CA"）。gTTS 收到小寫的
+            # "fr-ca"、"pt-pt" 時會默默退回 "fr"、"pt"，所以要先還原成正確大小寫。
+            _canonical_langs_cache = {code.lower(): code for code in tts_langs()}
+        except Exception:
+            _canonical_langs_cache = {}
+        return _canonical_langs_cache
+
+
+def _get_gtts_class():
+    """延遲載入 gTTS 類別，避免機器人啟動時預先載入 gtts 模組與其依賴。"""
+    if "gTTS" in globals():
+        return globals()["gTTS"]
+    from gtts import gTTS as _gTTS
+    return _gTTS
+
+
+def __getattr__(name: str):
+    """PEP 562 延遲屬性存取：相容 `from cogs.tts import _CANONICAL_LANGS` 並僅於實際使用時載入 gtts。"""
+    if name == "_CANONICAL_LANGS":
+        return get_canonical_langs()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def normalize_language(raw: str) -> str:
@@ -72,7 +105,7 @@ def normalize_language(raw: str) -> str:
     套用常見 typo / 別名對照，再還原成 gTTS 認得的大小寫。"""
     key = raw.strip().lower().replace("_", "-")
     key = LANGUAGE_ALIASES.get(key, key)
-    return _CANONICAL_LANGS.get(key.lower(), key)
+    return get_canonical_langs().get(key.lower(), key)
 
 
 class TTS(commands.Cog):
@@ -133,17 +166,19 @@ class TTS(commands.Cog):
         # 導致「正確」的 zh-TW / zh-CN 也被當成棄用的 zh-tw / zh-cn 而印出警告，
         # fr-CA / pt-PT 甚至會被降級成 fr / pt。所以改成自己用 tts_langs() 驗證，
         # 再以 lang_check=False 呼叫 gTTS 跳過它的 fallback。
-        # 若取不到語言清單（_CANONICAL_LANGS 為空），則退回讓 gTTS 自己檢查。
-        use_own_check = bool(_CANONICAL_LANGS)
-        if use_own_check and lang not in _CANONICAL_LANGS.values():
+        # 若取不到語言清單（canonical_langs 為空），則退回讓 gTTS 自己檢查。
+        canonical_langs = get_canonical_langs()
+        use_own_check = bool(canonical_langs)
+        if use_own_check and lang not in canonical_langs.values():
             await interaction.response.send_message(unsupported_msg, ephemeral=True)
             return
 
         await interaction.response.defer(thinking=True)
 
         def generate_audio() -> io.BytesIO:
+            gtts_cls = _get_gtts_class()
             fp = io.BytesIO()
-            tts_obj = gTTS(text=clean_text, lang=lang, slow=False, lang_check=not use_own_check)
+            tts_obj = gtts_cls(text=clean_text, lang=lang, slow=False, lang_check=not use_own_check)
             tts_obj.write_to_fp(fp)
             fp.seek(0)
             return fp
@@ -161,9 +196,11 @@ class TTS(commands.Cog):
 
         # 檔案大小檢查：伺服器內用該伺服器的上傳上限（會隨加成等級提高），
         # 私訊或取不到 guild 時退回 Discord 預設上限。
-        file_size = audio_fp.getbuffer().nbytes
+        with audio_fp.getbuffer() as buf_view:
+            file_size = buf_view.nbytes
         size_limit = interaction.guild.filesize_limit if interaction.guild else DEFAULT_FILESIZE_LIMIT
         if file_size > size_limit:
+            audio_fp.close()
             await interaction.followup.send(
                 f"❌ 產生的 MP3 檔案大小為 {format_size(file_size)}，超過此處的上傳上限 "
                 f"{format_size(size_limit)}，無法傳送。請縮短文字後再試一次。",
@@ -192,6 +229,9 @@ class TTS(commands.Cog):
                 )
                 return
             raise
+        finally:
+            discord_file.close()
+            audio_fp.close()
 
 
 async def setup(bot: commands.Bot):

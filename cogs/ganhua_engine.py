@@ -8,15 +8,11 @@ import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-try:
-    from sklearn.feature_extraction.text import TfidfVectorizer  # type: ignore[import-not-found]
-    from sklearn.metrics.pairwise import cosine_similarity  # type: ignore[import-not-found]
-
-    _HAS_SKLEARN = True
-except ImportError:  # pragma: no cover - 極簡環境未安裝 scikit-learn 時自動啟用純 Python 備援
-    TfidfVectorizer = None  # type: ignore[assignment]
-    cosine_similarity = None  # type: ignore[assignment]
-    _HAS_SKLEARN = False
+# 固定使用內建零外部依賴的純 Python 字元級 TF-IDF 引擎，避免載入大型科學計算套件消耗容器記憶體；
+# 保留下列模組級符號以維持既有呼叫端與測試 100% 向下相容。
+TfidfVectorizer = None
+cosine_similarity = None
+_HAS_SKLEARN: bool = False
 
 COGS_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(COGS_DIR)
@@ -69,7 +65,9 @@ def _resolve_data_path(data_path: str) -> str:
 
 
 class _PurePythonCharTfidf:
-    """純 Python 字元級 (1, 2)-gram TF-IDF 備援實作（零外部套件依賴）。"""
+    """純 Python 字元級 (1, 2)-gram TF-IDF 引擎（零外部套件依賴，與標準餘弦相似度等價）。"""
+
+    __slots__ = ("min_n", "max_n", "idf", "doc_vectors")
 
     def __init__(self, ngram_range: Tuple[int, int] = (1, 2)) -> None:
         self.min_n, self.max_n = ngram_range
@@ -77,7 +75,7 @@ class _PurePythonCharTfidf:
         self.doc_vectors: List[Dict[str, float]] = []
 
     def _extract_ngrams(self, text: str) -> List[str]:
-        normalized = text.lower()
+        normalized = WHITESPACE_REGEX.sub(" ", text.lower())
         length = len(normalized)
         tokens: List[str] = []
         for n in range(self.min_n, self.max_n + 1):
@@ -93,8 +91,9 @@ class _PurePythonCharTfidf:
         counts = Counter(tokens)
         vec: Dict[str, float] = {}
         norm_sq = 0.0
+        idf_get = self.idf.get
         for term, tf in counts.items():
-            idf_val = self.idf.get(term)
+            idf_val = idf_get(term)
             if idf_val is None:
                 continue
             weight = float(tf) * idf_val
@@ -125,9 +124,23 @@ class _PurePythonCharTfidf:
         query_vec = self._to_normalized_tfidf(self._extract_ngrams(query))
         if not query_vec:
             return [0.0] * len(self.doc_vectors)
+        q_len = len(query_vec)
+        q_items = query_vec.items()
+        q_get = query_vec.get
         scores: List[float] = []
         for doc_vec in self.doc_vectors:
-            dot = sum(weight * doc_vec.get(term, 0.0) for term, weight in query_vec.items())
+            dot = 0.0
+            if q_len <= len(doc_vec):
+                d_get = doc_vec.get
+                for term, weight in q_items:
+                    other = d_get(term)
+                    if other is not None:
+                        dot += weight * other
+            else:
+                for term, weight in doc_vec.items():
+                    other = q_get(term)
+                    if other is not None:
+                        dot += weight * other
             scores.append(dot)
         return scores
 
@@ -176,33 +189,19 @@ class LightweightGanhuaEngine:
             self._fallback_tfidf = None
             return 0
 
-        if _HAS_SKLEARN and TfidfVectorizer is not None:
-            self.vectorizer = TfidfVectorizer(analyzer="char", ngram_range=(1, 2))
-            self.tfidf_matrix = self.vectorizer.fit_transform(self.corpus_keys)
-            self._fallback_tfidf = None
-        else:
-            fallback_tfidf = _PurePythonCharTfidf(ngram_range=(1, 2))
-            fallback_tfidf.fit(self.corpus_keys)
-            self._fallback_tfidf = fallback_tfidf
-            self.vectorizer = None
-            self.tfidf_matrix = None
+        tfidf_engine = _PurePythonCharTfidf(ngram_range=(1, 2))
+        tfidf_engine.fit(self.corpus_keys)
+        self._fallback_tfidf = tfidf_engine
+        self.vectorizer = None
+        self.tfidf_matrix = None
 
         return len(self.categorized_memes)
 
     def _compute_similarities(self, cleaned_input: str) -> List[float]:
         """計算輸入字串與所有主題關鍵字的字元級餘弦相似度。"""
-        if not self.corpus_keys:
+        if not self.corpus_keys or self._fallback_tfidf is None:
             return []
-
-        if _HAS_SKLEARN and self.vectorizer is not None and self.tfidf_matrix is not None and cosine_similarity is not None:
-            query_vec = self.vectorizer.transform([cleaned_input])
-            sims = cosine_similarity(query_vec, self.tfidf_matrix).flatten()
-            return [float(score) for score in sims]
-
-        if self._fallback_tfidf is not None:
-            return self._fallback_tfidf.similarities(cleaned_input)
-
-        return []
+        return self._fallback_tfidf.similarities(cleaned_input)
 
     def reply(self, user_input: str, threshold: float = 0.30) -> str:
         """清理輸入後進行語意檢索；達門檻回傳對應主題幹話，否則由保底池隨機抽句。"""

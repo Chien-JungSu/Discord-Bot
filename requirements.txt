@@ -1,6 +1,5 @@
 discord.py>=2.3.2
 python-dotenv>=1.0.0
-scikit-learn>=1.3.0
 Flask
 waitress
 certifi
@@ -11,5 +10,6 @@ aiosqlite
 openai>=1.50.0
 Pillow
 yt-dlp
+ddgs
 
 

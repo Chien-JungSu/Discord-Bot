@@ -3,13 +3,18 @@ import sys
 import time
 import traceback
 
+from utils.memory import configure_low_memory_gc, trim_process_memory
+
+# 啟動早期即套用低記憶體 GC 門檻，降低容器常駐記憶體佔用
+configure_low_memory_gc()
+
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 from discord import app_commands
 from dotenv import load_dotenv
 
 from cogs.sanitize import redact_secrets
-from cogs.web_server import app, start_web_server, mark_bot_connected, mark_bot_disconnected
+from cogs.web_server import app, start_web_server, mark_bot_connected, mark_bot_disconnected, get_bot_uptime
 
 # ================= 環境變數載入 =================
 dotenv_path = os.path.join(os.path.dirname(__file__), '.env')
@@ -25,6 +30,24 @@ except ValueError:
     OWNER_ID = None
 
 OWNER_GUILD_ID = os.getenv('DISCORD_OWNER_GUILD_ID') or os.getenv('OWNER_GUILD_ID')
+try:
+    OWNER_GUILD_ID = int(OWNER_GUILD_ID) if OWNER_GUILD_ID else None
+except ValueError:
+    print('❌ 環境變數 DISCORD_OWNER_GUILD_ID 必須是 Discord 伺服器 ID 的整數格式。')
+    OWNER_GUILD_ID = None
+
+
+def _parse_int_env(name: str, default: int, minimum: int) -> int:
+    """安全解析整數環境變數並套用最小值保護；格式異常時回退預設值。"""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return max(minimum, default)
+    try:
+        return max(minimum, int(raw.strip()))
+    except ValueError:
+        print(f"⚠️ 環境變數 {name} 格式無效（{raw!r}），將使用預設值 {default}。")
+        return max(minimum, default)
+
 
 # ================= Owner DM 錯誤通知限流（H4） =================
 # 修正：任何使用者只要連續觸發錯誤（例如狂打外部 API 或輸入異常內容），
@@ -62,26 +85,6 @@ def _should_send_owner_error(error: Exception) -> bool:
     _owner_error_send_times.append(now)
     return True
 
-
-try:
-    OWNER_GUILD_ID = int(OWNER_GUILD_ID) if OWNER_GUILD_ID else None
-except ValueError:
-    print('❌ 環境變數 DISCORD_OWNER_GUILD_ID 必須是 Discord 伺服器 ID 的整數格式。')
-    OWNER_GUILD_ID = None
-
-# ================= Owner DM 錯誤通知限流（H4） =================
-# 修正：任何使用者只要連續觸發錯誤（例如狂打外部 API 或輸入異常內容），
-# 就會透過 notify_owner_error 灌爆開發者的 DM，也可能撞到 Discord 的 DM
-# rate limit。這裡加入兩層保護：
-#   1. 去重：相同「錯誤類型 + 錯誤訊息」在 OWNER_ERROR_DEDUP_SECONDS 秒內只送一次。
-#   2. 上限：任何 60 秒滾動視窗內最多送 OWNER_ERROR_MAX_PER_WINDOW 封，
-#      超過就略過並在後台 log 提示（錯誤本身仍會完整印到 stderr，不會漏掉）。
-OWNER_ERROR_DEDUP_SECONDS = 60.0
-OWNER_ERROR_MAX_PER_WINDOW = 5
-OWNER_ERROR_WINDOW_SECONDS = 60.0
-_owner_error_last_sent: dict[str, float] = {}
-_owner_error_send_times: list[float] = []
-
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True       # on_member_join（歡迎訊息）需要
@@ -109,10 +112,22 @@ INITIAL_EXTENSIONS = [
 
 class MyBot(commands.Bot):
     def __init__(self):
-        super().__init__(command_prefix=('!', '/'), intents=intents)
+        max_messages = _parse_int_env("BOT_MAX_MESSAGES", 300, 50)
+        super().__init__(command_prefix=('!', '/'), intents=intents, max_messages=max_messages)
         self._global_synced = False
         self.owner_id = OWNER_ID
         self.owner_guild_id = OWNER_GUILD_ID
+
+    @tasks.loop(minutes=10)
+    async def periodic_memory_trim(self):
+        """定期執行垃圾回收並於 Linux 環境嘗試歸還閒置堆積記憶體給作業系統。"""
+        trim_process_memory()
+
+    async def close(self):
+        """安全停止定期記憶體整理背景任務後再關閉機器人連線。"""
+        if self.periodic_memory_trim.is_running():
+            self.periodic_memory_trim.cancel()
+        await super().close()
 
     def _print_synced_commands(self, synced_commands, scope: str):
         if not synced_commands:
@@ -243,6 +258,10 @@ class MyBot(commands.Bot):
             print(f"❌ 同步全域指令時發生錯誤: {e}")
             traceback.print_exc()
 
+        # 啟動週期性記憶體回收與堆積歸還任務
+        if not self.periodic_memory_trim.is_running():
+            self.periodic_memory_trim.start()
+
     async def on_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
         responded = interaction.response.is_done()
 
@@ -346,6 +365,12 @@ async def sync_commands(ctx: commands.Context, scope: str | None = None) -> None
 async def on_connect():
     # 儀表板的「運行時間」是以這次連線為準：每次（重）連線都重新計時，
     # 這樣掉線過就會看得出來，而不是一直顯示從行程啟動算起的天數。
+    # 若為切換手機圖示狀態所觸發的短暫主動重新識別，則保留既有運行時間。
+    if getattr(bot, '_skip_next_uptime_reset_until', 0.0) > time.monotonic() and get_bot_uptime()[1]:
+        bot._skip_next_uptime_reset_until = 0.0
+        print('🟢 已完成狀態識別切換重新連線，保留目前運行時間。')
+        return
+    bot._skip_next_uptime_reset_until = 0.0
     mark_bot_connected()
     print('🟢 已與 Discord 建立連線，上線時間重新開始計算。')
 
@@ -362,6 +387,8 @@ async def on_resumed():
 @bot.event
 async def on_disconnect():
     # 非主動關閉時 discord.py 會自動重連，重連後的 on_connect / on_resumed 會再重新計時。
+    if getattr(bot, '_skip_next_uptime_reset_until', 0.0) > time.monotonic() and get_bot_uptime()[1]:
+        return
     mark_bot_disconnected()
     print('🔴 與 Discord 的連線已中斷（若非主動關閉，將自動重連）。')
 
