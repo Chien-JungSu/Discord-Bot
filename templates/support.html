@@ -58,6 +58,60 @@
     .support-center { text-align: center; padding: 8px 0; }
     .support-center .state-actions { display: flex; flex-direction: column; gap: 10px; max-width: 320px; margin: 0 auto; }
 
+    .already-auth-notice {
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.32);
+      border-radius: 14px;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 18px;
+      color: #e0f2fe;
+      font-size: 0.86rem;
+      line-height: 1.5;
+    }
+    .already-auth-notice a {
+      color: #7dd3fc;
+      font-weight: 700;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .support-form-error {
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      border-radius: 12px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      color: #fca5a5;
+      font-size: 0.85rem;
+      line-height: 1.5;
+      display: none;
+    }
+    .already-auth-link-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 100%;
+      padding: 8px 14px;
+      margin: 4px 0 18px;
+      border-radius: 10px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #7dd3fc;
+      font-size: 0.85rem;
+      font-weight: 600;
+      text-decoration: none;
+      word-break: break-all;
+      transition: background-color 0.18s ease, border-color 0.18s ease;
+    }
+    .already-auth-link-pill:hover {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: rgba(125, 211, 252, 0.65);
+    }
+
     /* 確認彈窗 */
     .modal-overlay {
       position: fixed; inset: 0; background: rgba(0, 0, 0, 0.7);
@@ -137,7 +191,11 @@
       </div>
 
       <!-- 表單 -->
-      <form id="support-ticket-form">
+      <form
+        id="support-ticket-form"
+        data-has-profile-auth="{{ 'true' if has_profile_auth else 'false' }}"
+        data-profile-url="{{ profile_url or '/profile' }}"
+      >
         <div class="form-group">
           <label class="form-label" for="ticket-category">問題或申請分類</label>
           <select class="form-select" id="ticket-category" required>
@@ -146,6 +204,17 @@
             <option value="bug_report" {% if initial_category == 'bug' %}selected{% endif %}>問題回報與異常</option>
             <option value="other" {% if initial_category == 'other' %}selected{% endif %}>其他諮詢</option>
           </select>
+        </div>
+
+        <div
+          id="already-auth-inline-notice"
+          class="already-auth-notice"
+          style="display: {{ 'flex' if (has_profile_auth and (initial_category in ('', 'profile', 'profile_request'))) else 'none' }};"
+        >
+          <div>
+            <strong>您已獲得個人檔案授權</strong>：您的帳號無需重複申請，可直接前往專屬個人主頁進行編輯。
+          </div>
+          <a href="{{ profile_url or '/profile' }}">前往我的個人檔案 ({{ profile_url or '/profile' }})</a>
         </div>
 
         <div class="form-group">
@@ -161,6 +230,8 @@
           ></textarea>
           <span class="form-hint" id="hint-ticket-reason">請詳細填寫理由，字數至少 10 字，上限 2000 字。個人檔案申請每 30 天僅能提交一次。</span>
         </div>
+
+        <div id="support-form-error" class="support-form-error" role="alert"></div>
 
         <div class="alert-irrevocable">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" class="shrink-0 mt-0.5">
@@ -180,6 +251,26 @@
         </button>
       </form>
 
+      <!-- 已獲得授權無需申請提示卡片 -->
+      <div id="support-already-authorized-container" style="display: none;" class="support-center">
+        <div class="unauth-logo" style="background: rgba(56, 189, 248, 0.22); border: 1px solid rgba(125, 211, 252, 0.5); color: #7dd3fc; box-shadow: 0 6px 20px rgba(56, 189, 248, 0.25);">
+          <svg class="is-stroke" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"></polyline>
+          </svg>
+        </div>
+        <h3 class="unauth-title">您已獲得個人檔案權限，無需申請</h3>
+        <p class="unauth-desc" id="already-auth-message-text">
+          您的帳號已具備個人檔案建立與編輯權限，無需重複提交申請單據，可直接前往您的專屬個人檔案頁面。
+        </p>
+        <a id="already-auth-profile-link" class="already-auth-link-pill" href="{{ profile_url or '/profile' }}">
+          <span>{{ profile_url or '/profile' }}</span>
+        </a>
+        <div class="state-actions">
+          <a id="already-auth-profile-btn" href="{{ profile_url or '/profile' }}" class="btn primary"><span>前往我的個人檔案</span></a>
+          <button type="button" id="btn-switch-other-support" class="btn secondary"><span>改為提交問題回報 / 建議</span></button>
+        </div>
+      </div>
+
       <!-- 成功訊息卡片 (預設隱藏) -->
       <div id="support-success-container" style="display: none;" class="support-center">
         <div class="unauth-logo" style="background:#10b981; box-shadow:0 6px 20px rgba(16,185,129,.35);">
@@ -189,10 +280,10 @@
         </div>
         <h3 class="unauth-title">申請已成功提交！</h3>
         <p class="unauth-desc" id="success-message-text">
-          您的個人檔案申請已成功送出，並已同步通報 Bot Owner！請靜候管理團隊審核，審核通過後您即可在用戶中心直接進入個人主頁編輯器。
+          您的個人檔案申請已成功送出，並已同步通報 Bot Owner！請靜候管理團隊審核，審核通過後您即可在個人設定直接進入個人主頁編輯器。
         </p>
         <div class="state-actions">
-          <a href="/panel" class="btn primary"><span>前往用戶中心</span></a>
+          <a href="/panel/personal#profile" class="btn primary"><span>前往個人設定</span></a>
           <a href="/" class="btn secondary"><span>返回首頁</span></a>
         </div>
       </div>
@@ -226,33 +317,105 @@
       const reasonLabel = document.getElementById('label-ticket-reason');
       const reasonInput = document.getElementById('ticket-reason');
       const reasonHint = document.getElementById('hint-ticket-reason');
+      const inlineAuthNotice = document.getElementById('already-auth-inline-notice');
+      const formErrorBox = document.getElementById('support-form-error');
       const btnOpenConfirm = document.getElementById('btn-open-confirm');
       const modalConfirm = document.getElementById('modal-confirm-submit');
       const btnCancelSubmit = document.getElementById('btn-cancel-submit');
       const btnConfirmSubmit = document.getElementById('btn-confirm-submit');
       const formEl = document.getElementById('support-ticket-form');
+      const alreadyAuthContainer = document.getElementById('support-already-authorized-container');
+      const alreadyAuthMsgText = document.getElementById('already-auth-message-text');
+      const alreadyAuthProfileLink = document.getElementById('already-auth-profile-link');
+      const alreadyAuthProfileBtn = document.getElementById('already-auth-profile-btn');
+      const btnSwitchOtherSupport = document.getElementById('btn-switch-other-support');
       const successContainer = document.getElementById('support-success-container');
       const successMsgText = document.getElementById('success-message-text');
 
+      const showFormError = (msg) => {
+        if (!formErrorBox) return;
+        if (!msg) {
+          formErrorBox.style.display = 'none';
+          formErrorBox.textContent = '';
+          return;
+        }
+        formErrorBox.textContent = msg;
+        formErrorBox.style.display = 'block';
+      };
+
+      const restoreSubmitBtn = () => {
+        if (!btnOpenConfirm) return;
+        btnOpenConfirm.disabled = false;
+        btnOpenConfirm.innerHTML = '<span>確認並送出申請</span>';
+      };
+
+      const showAlreadyAuthorizedView = (profileUrl, customMsg) => {
+        const targetUrl = profileUrl || (formEl && formEl.dataset.profileUrl) || '/profile';
+        if (modalConfirm) modalConfirm.classList.remove('active');
+        if (formEl) formEl.style.display = 'none';
+        if (successContainer) successContainer.style.display = 'none';
+        if (alreadyAuthMsgText && customMsg) {
+          alreadyAuthMsgText.textContent = customMsg;
+        }
+        const fullUrlText = `${window.location.origin}${targetUrl}`;
+        if (alreadyAuthProfileLink) {
+          alreadyAuthProfileLink.setAttribute('href', targetUrl);
+          alreadyAuthProfileLink.textContent = fullUrlText;
+        }
+        if (alreadyAuthProfileBtn) {
+          alreadyAuthProfileBtn.setAttribute('href', targetUrl);
+        }
+        if (alreadyAuthContainer) alreadyAuthContainer.style.display = 'block';
+        restoreSubmitBtn();
+      };
+
+      const syncCategoryUi = () => {
+        if (!categorySelect) return;
+        const isProfileReq = categorySelect.value === 'profile_request';
+        const hasAuth = Boolean(formEl && formEl.dataset.hasProfileAuth === 'true');
+        showFormError('');
+        if (inlineAuthNotice) {
+          inlineAuthNotice.style.display = (isProfileReq && hasAuth) ? 'flex' : 'none';
+        }
+        if (isProfileReq) {
+          if (reasonLabel) reasonLabel.textContent = '申請理由與說明';
+          if (reasonInput) reasonInput.placeholder = '請簡述您希望建立個人主頁的用途、預計展示的內容或社群連結...';
+          if (reasonHint) reasonHint.textContent = '請詳細填寫理由，字數至少 10 字，上限 2000 字。個人檔案申請每 30 天僅能提交一次。';
+        } else {
+          if (reasonLabel) reasonLabel.textContent = '詳細問題或建議內容';
+          if (reasonInput) reasonInput.placeholder = '請詳述您遭遇的問題、錯誤發生步驟或期望新增的功能...';
+          if (reasonHint) reasonHint.textContent = '請詳細說明，字數至少 10 字，上限 2000 字。';
+        }
+      };
+
       if (categorySelect) {
-        categorySelect.addEventListener('change', () => {
-          if (categorySelect.value === 'profile_request') {
-            if (reasonLabel) reasonLabel.textContent = '申請理由與說明';
-            if (reasonInput) reasonInput.placeholder = '請簡述您希望建立個人主頁的用途、預計展示的內容或社群連結...';
-            if (reasonHint) reasonHint.textContent = '請詳細填寫理由，字數至少 10 字，上限 2000 字。';
-          } else {
-            if (reasonLabel) reasonLabel.textContent = '詳細問題或建議內容';
-            if (reasonInput) reasonInput.placeholder = '請詳述您遭遇的問題、錯誤發生步驟或期望新增的功能...';
-            if (reasonHint) reasonHint.textContent = '請詳細說明，字數至少 10 字，上限 2000 字。';
+        categorySelect.addEventListener('change', syncCategoryUi);
+        syncCategoryUi();
+      }
+
+      if (btnSwitchOtherSupport) {
+        btnSwitchOtherSupport.addEventListener('click', () => {
+          if (alreadyAuthContainer) alreadyAuthContainer.style.display = 'none';
+          if (formEl) formEl.style.display = 'block';
+          if (categorySelect) {
+            categorySelect.value = 'feature_request';
+            syncCategoryUi();
           }
+          reasonInput?.focus();
         });
       }
 
       if (btnOpenConfirm) {
         btnOpenConfirm.addEventListener('click', () => {
+          showFormError('');
+          const category = categorySelect ? categorySelect.value : 'profile_request';
+          if (category === 'profile_request' && formEl && formEl.dataset.hasProfileAuth === 'true') {
+            showAlreadyAuthorizedView(formEl.dataset.profileUrl);
+            return;
+          }
           const reason = reasonInput ? reasonInput.value.trim() : '';
           if (!reason || reason.length < 10) {
-            alert('請至少填寫 10 個字元之說明理由！');
+            showFormError('請至少填寫 10 個字元之說明理由。');
             reasonInput?.focus();
             return;
           }
@@ -269,6 +432,7 @@
       if (btnConfirmSubmit) {
         btnConfirmSubmit.addEventListener('click', async () => {
           if (modalConfirm) modalConfirm.classList.remove('active');
+          showFormError('');
           if (btnOpenConfirm) {
             btnOpenConfirm.disabled = true;
             btnOpenConfirm.innerHTML = '<span>傳送中...</span>';
@@ -285,24 +449,20 @@
             });
             const data = await res.json();
 
-            if (data.success) {
+            if (data.already_authorized) {
+              showAlreadyAuthorizedView(data.profile_url, data.message);
+            } else if (data.success) {
               if (formEl) formEl.style.display = 'none';
               if (successContainer) successContainer.style.display = 'block';
               if (successMsgText && data.message) successMsgText.textContent = data.message;
             } else {
-              alert(data.error || '提交失敗，請稍後再試。');
-              if (btnOpenConfirm) {
-                btnOpenConfirm.disabled = false;
-                btnOpenConfirm.innerHTML = '<span>確認並送出申請</span>';
-              }
+              showFormError(data.error || '提交失敗，請稍後再試。');
+              restoreSubmitBtn();
             }
           } catch (err) {
             console.error(err);
-            alert('連線失敗，請檢查網路連線。');
-            if (btnOpenConfirm) {
-              btnOpenConfirm.disabled = false;
-              btnOpenConfirm.innerHTML = '<span>確認並送出申請</span>';
-            }
+            showFormError('連線失敗，請檢查網路連線。');
+            restoreSubmitBtn();
           }
         });
       }

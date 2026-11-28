@@ -32,7 +32,7 @@
         使用者 <b>@{{ username }}</b> 尚未建立個人主頁，或該主頁網址不存在。
       </p>
       {% if session.get('user') %}
-      <a class="btn-discord-login" href="/panel"><span>前往用戶中心</span></a>
+      <a class="btn-discord-login" href="/panel/personal#profile"><span>前往個人設定</span></a>
       {% else %}
       <a class="btn-discord-login" href="/support?category=profile"><span>申請我自己的個人主頁</span></a>
       {% endif %}
