@@ -40,12 +40,35 @@ from cogs.database import (
     save_guild_ai_settings,
 )
 from cogs.latex_formatter import format_latex_in_text
-from cogs.llm_router import router, strip_thinking_tags, strip_roleplay_prefix
+from cogs.llm_router import (
+    DEFAULT_VIDEO_MODEL,
+    DEFAULT_VIDEO_PROVIDER_ID,
+    router,
+    strip_roleplay_prefix,
+    strip_thinking_tags,
+)
 from cogs.memory import memory_manager
 from cogs.sanitize import redact_secrets
 
 # 觸發延遲載入 LaTeX 圖片渲染器所需之數學標記（避免一般對話載入 Pillow 與字型模組）
 _LATEX_RENDER_MARKERS: Tuple[str, ...] = ("$", "\\(", "\\[", "\\begin{")
+_IMAGE_EXTENSIONS: Tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+_VIDEO_EXTENSIONS: Tuple[str, ...] = (".mp4", ".mov", ".webm", ".mkv", ".avi")
+_MAX_VIDEO_ATTACHMENT_BYTES: int = 50 * 1024 * 1024
+
+
+def _is_image_attachment(attachment: Any) -> bool:
+    """判斷 Discord 附件是否為支援的圖片格式。"""
+    content_type = (getattr(attachment, "content_type", None) or "").lower()
+    filename = (getattr(attachment, "filename", None) or "").lower()
+    return content_type.startswith("image/") or filename.endswith(_IMAGE_EXTENSIONS)
+
+
+def _is_video_attachment(attachment: Any) -> bool:
+    """判斷 Discord 附件是否為支援的影片格式。"""
+    content_type = (getattr(attachment, "content_type", None) or "").lower()
+    filename = (getattr(attachment, "filename", None) or "").lower()
+    return content_type.startswith("video/") or filename.endswith(_VIDEO_EXTENSIONS)
 
 
 def __getattr__(name: str) -> Any:
@@ -101,6 +124,12 @@ def _build_ai_model_choices() -> List[app_commands.Choice[str]]:
             label = "gemini-3.5-flash-lite (預設 · text, vision)"
         elif model_id == "gemini:gemini-4-hydrogen":
             label = "gemini-4-hydrogen (高階 · text, vision)"
+        elif model_id == "nvidia:z-ai/glm-5.3-flash":
+            label = "z-ai/glm-5.3-flash (NVIDIA 預設 · text, vision)"
+        elif model_id == "nvidia:minimaxai/minimax-m3.1-flash":
+            label = "minimaxai/minimax-m3.1-flash (影片預設 · text, vision, video)"
+        elif model_id == "nvidia:mistralai/mistral-large-4-1t-a52b":
+            label = "mistralai/mistral-large-4-1t-a52b (Mistral Large 4 · text, vision)"
         else:
             label = base_name
         choices.append(app_commands.Choice(name=label[:100], value=model_id))
@@ -708,7 +737,7 @@ async def notify_owner_ai_fallback_failure(
 
 
 class AI(commands.Cog):
-    """多供應商免費 LLM 智慧對話模組 (Gemini / NVIDIA / Mistral)。
+    """多供應商免費 LLM 智慧對話模組 (Gemini / NVIDIA)。
 
     支援文字/視覺圖片雙模態、自動限速 429 容錯容災輪詢與每頻道 15 則滑動視窗記憶。
     """
@@ -1376,6 +1405,7 @@ class AI(commands.Cog):
         user_memory_text: str,
         prompt_summary: str,
         img_url: Optional[str],
+        video_url: Optional[str] = None,
         preferred_provider_id: Optional[str],
         preferred_model: Optional[str],
         temperature: float,
@@ -1437,6 +1467,7 @@ class AI(commands.Cog):
             effective_messages,
             system_instruction=full_instruction,
             image_url=img_url,
+            video_url=video_url,
             preferred_provider_id=preferred_provider_id,
             preferred_model=preferred_model,
             temperature=temperature,
@@ -1510,13 +1541,14 @@ class AI(commands.Cog):
             await self._send_pending_confirmations(target, tool_ctx, is_interaction=is_interaction)
 
     # ==========================================================================
-    # /ai 斜線指令 (支援文字與圖片附件)
+    # /ai 斜線指令 (支援文字、圖片與影片多模態附件)
     # ==========================================================================
 
-    @app_commands.command(name="ai", description="向免費 AI 智慧多供應商閘道發問（支援文字與圖片雙模態）")
+    @app_commands.command(name="ai", description="向免費 AI 智慧多供應商閘道發問（支援文字、圖片與影片多模態）")
     @app_commands.describe(
         prompt="你想詢問 AI 的問題或對話內容",
         image="可選附帶圖片（支援 PNG/JPG/WebP/GIF，自動啟用視覺多模態分析）",
+        video="可選附帶影片（支援 MP4/MOV/WebM/MKV/AVI，上限 50 MB，預設使用 MiniMax-M3.1-Flash）",
         provider="臨時指定優先使用的 AI 模型或供應商 (預設 auto 自動容錯容災鏈)",
         system_prompt="臨時覆蓋本次回答的 AI 人設指令 (留空則使用伺服器預設)",
     )
@@ -1526,12 +1558,13 @@ class AI(commands.Cog):
         interaction: discord.Interaction,
         prompt: str,
         image: Optional[discord.Attachment] = None,
+        video: Optional[discord.Attachment] = None,
         provider: Optional[str] = "auto",
         system_prompt: Optional[str] = None,
     ):
         clean_prompt = prompt.strip()
-        if not clean_prompt and not image:
-            await interaction.response.send_message("請輸入提問內容或上傳圖片！", ephemeral=True)
+        if not clean_prompt and not image and not video:
+            await interaction.response.send_message("請輸入提問內容或上傳圖片／影片！", ephemeral=True)
             return
 
         guild_id = interaction.guild_id
@@ -1574,16 +1607,42 @@ class AI(commands.Cog):
             )
             return
 
-        # 3. 圖片格式驗證與 URL 提取（於 defer 與進入頻道排隊鎖前先完成，避免無效附件產生思考訊息）
-        img_url = None
+        # 3. 圖片與影片格式驗證與 URL 提取（於 defer 與進入頻道排隊鎖前先完成，避免無效附件產生思考訊息）
+        img_url: Optional[str] = None
+        video_url: Optional[str] = None
+
+        def _validate_video_attachment(att: discord.Attachment) -> Optional[str]:
+            size = getattr(att, "size", None)
+            if isinstance(size, int) and size > _MAX_VIDEO_ATTACHMENT_BYTES:
+                return f"⚠️ 影片附件大小超過上限（最大 50 MB，目前約 {size / (1024 * 1024):.1f} MB）。"
+            return None
+
         if image:
-            content_type = image.content_type or ""
-            filename = (image.filename or "").lower()
-            if content_type.startswith("image/") or any(filename.endswith(ext) for ext in [".png", ".jpg", ".jpeg", ".webp", ".gif"]):
+            if _is_image_attachment(image):
                 img_url = image.url
+            elif video is None and _is_video_attachment(image):
+                size_err = _validate_video_attachment(image)
+                if size_err:
+                    await interaction.response.send_message(size_err, ephemeral=True)
+                    return
+                video_url = image.url
             else:
                 await interaction.response.send_message(
                     "⚠️ 上傳的附件非支援的圖片格式 (僅支援 PNG/JPG/WebP/GIF)。",
+                    ephemeral=True,
+                )
+                return
+
+        if video:
+            if _is_video_attachment(video):
+                size_err = _validate_video_attachment(video)
+                if size_err:
+                    await interaction.response.send_message(size_err, ephemeral=True)
+                    return
+                video_url = video.url
+            else:
+                await interaction.response.send_message(
+                    "⚠️ 上傳的附件非支援的影片格式 (僅支援 MP4/MOV/WebM/MKV/AVI)。",
                     ephemeral=True,
                 )
                 return
@@ -1592,9 +1651,22 @@ class AI(commands.Cog):
         #    若排隊已滿直接以 ephemeral 初始回覆通知，避免公開 defer 後第一則 followup 忽略 ephemeral 造成公開洗版
         channel_id = interaction.channel_id
         user_name = interaction.user.display_name or interaction.user.name
-        prompt_text = clean_prompt or "請分析圖片"
-        user_memory_text = clean_prompt or "[圖片提問]"
-        prompt_summary = prompt or "[圖片提問]"
+        if clean_prompt:
+            prompt_text = clean_prompt
+            user_memory_text = clean_prompt
+            prompt_summary = prompt or clean_prompt
+        elif img_url and video_url:
+            prompt_text = "請分析這張圖片與這段影片"
+            user_memory_text = "[圖片與影片提問]"
+            prompt_summary = "[圖片與影片提問]"
+        elif video_url:
+            prompt_text = "請分析這段影片"
+            user_memory_text = "[影片提問]"
+            prompt_summary = "[影片提問]"
+        else:
+            prompt_text = "請分析圖片"
+            user_memory_text = "[圖片提問]"
+            prompt_summary = "[圖片提問]"
         selected_provider = provider
         override_system_prompt = system_prompt
 
@@ -1640,10 +1712,13 @@ class AI(commands.Cog):
                 context_messages.append({"role": "user", "content": f"[{user_name}]: {prompt_text}"})
 
                 # 7. 呼叫 Multi-Provider Router（含工具呼叫與應用程式表情符號注入）執行生成與發送
-                preferred_p, preferred_m = _resolve_provider_and_model(
-                    selected_provider,
-                    str(latest_cfg.get("model") or "auto"),
-                )
+                if video_url and (not selected_provider or selected_provider == "auto"):
+                    preferred_p, preferred_m = DEFAULT_VIDEO_PROVIDER_ID, DEFAULT_VIDEO_MODEL
+                else:
+                    preferred_p, preferred_m = _resolve_provider_and_model(
+                        selected_provider,
+                        str(latest_cfg.get("model") or "auto"),
+                    )
 
                 await self._run_ai_turn(
                     target=interaction,
@@ -1657,6 +1732,7 @@ class AI(commands.Cog):
                     user_memory_text=user_memory_text,
                     prompt_summary=prompt_summary,
                     img_url=img_url,
+                    video_url=video_url,
                     preferred_provider_id=preferred_p,
                     preferred_model=preferred_m,
                     temperature=temperature,
@@ -1698,8 +1774,8 @@ class AI(commands.Cog):
     # /reset 與 /ai_reset: 清除頻道對話記憶
     # ==========================================================================
 
-    @app_commands.command(name="ai_reset", description="清除當前頻道的 AI 對話記憶")
-    async def ai_reset_command(self, interaction: discord.Interaction):
+    async def _handle_ai_reset(self, interaction: discord.Interaction) -> None:
+        """清除當前頻道的 AI 對話記憶並回覆確認訊息。"""
         count = memory_manager.clear_channel(interaction.channel_id)
         embed = discord.Embed(
             title="頻道記憶已清除",
@@ -1708,24 +1784,29 @@ class AI(commands.Cog):
         )
         await interaction.response.send_message(embed=embed)
 
+    @app_commands.command(name="ai_reset", description="清除當前頻道的 AI 對話記憶")
+    async def ai_reset_command(self, interaction: discord.Interaction):
+        await self._handle_ai_reset(interaction)
+
     @app_commands.command(name="reset", description="[快捷] 清除當前頻道的 AI 對話記憶")
     async def reset_shortcut_command(self, interaction: discord.Interaction):
-        await self.ai_reset_command(interaction)
+        await self._handle_ai_reset(interaction)
 
     # ==========================================================================
     # /provider 與 /ai_provider: 檢視提供商在線狀態與容災鏈
     # ==========================================================================
 
-    @app_commands.command(name="ai_provider", description="查看 AI 供應商狀態")
-    async def ai_provider_command(self, interaction: discord.Interaction):
+    async def _handle_ai_provider(self, interaction: discord.Interaction) -> None:
+        """組裝並傳送 AI 供應商在線狀態與容災鏈監控面板。"""
         statuses = router.get_providers_status()
         embed = discord.Embed(
             title="多供應商免費 AI 網關狀態監控",
             description=(
                 "本系統採用動態多供應商容錯容災架構（Failover Gateway），調用時遇 `429 速率限制` 或服務端錯誤時，"
                 "**0 秒自動無縫切換**至下一順位提供商！\n\n"
-                "**文字請求鏈**：Google AI Studio ➔ NVIDIA NIM ➔ Mistral AI\n"
-                "**圖片視覺鏈**：Google AI Studio ➔ NVIDIA NIM ➔ Mistral AI"
+                "**文字請求鏈**：Google AI Studio ➔ NVIDIA NIM\n"
+                "**圖片視覺鏈**：Google AI Studio ➔ NVIDIA NIM\n"
+                f"**影片分析預設**：NVIDIA NIM (`{DEFAULT_VIDEO_MODEL}`)"
             ),
             color=0x818cf8,
         )
@@ -1739,33 +1820,38 @@ class AI(commands.Cog):
             ]
             if s['supports_vision']:
                 lines.append(f"• **視覺模型**：`{s['default_vision_model']}` (支援圖片分析)")
+            if s.get('supports_video') and s.get('default_video_model'):
+                lines.append(f"• **影片模型**：`{s['default_video_model']}` (支援影片分析)")
             if s['last_error']:
                 lines.append(f"• **最近事件**：`{s['last_error'][:60]}`")
             embed.add_field(name=s['name'], value="\n".join(lines), inline=False)
 
         embed.set_footer(text="動態容災智慧輪詢架構 · 炙彗JI器人")
-        view = build_panel_link_view(interaction.guild_id, label="前往後台檢視 AI 配置") if interaction.guild_id else None
-        await interaction.response.send_message(embed=embed, view=view)
+        if interaction.guild_id:
+            view = build_panel_link_view(interaction.guild_id, label="前往後台檢視 AI 配置")
+            await interaction.response.send_message(embed=embed, view=view)
+        else:
+            await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="ai_provider", description="查看 AI 供應商狀態")
+    async def ai_provider_command(self, interaction: discord.Interaction):
+        await self._handle_ai_provider(interaction)
 
     @app_commands.command(name="provider", description="查看 AI 供應商狀態")
     async def provider_shortcut_command(self, interaction: discord.Interaction):
-        await self.ai_provider_command(interaction)
+        await self._handle_ai_provider(interaction)
 
     # ==========================================================================
     # /persona 與 /ai_persona: 設定或清除頻道自訂人設
     # ==========================================================================
 
-    @app_commands.command(name="ai_persona", description="設定當前頻道的 AI 人設")
-    @app_commands.describe(
-        instruction="為當前頻道自訂的人設指令 (留空且 clear=True 則還原為伺服器預設)",
-        clear="設為 True 則清除頻道專屬人設，恢復使用本伺服器控制面板預設人設",
-    )
-    async def ai_persona_command(
+    async def _handle_ai_persona(
         self,
         interaction: discord.Interaction,
         instruction: Optional[str] = None,
         clear: Optional[bool] = False,
-    ):
+    ) -> None:
+        """檢視、設定或清除當前頻道的 AI 專屬人設。"""
         channel_id = interaction.channel_id
         if clear:
             memory_manager.reset_channel_persona(channel_id)
@@ -1785,10 +1871,23 @@ class AI(commands.Cog):
             cur_persona = memory_manager.get_channel_persona(channel_id, fallback_default="（未設定，套用伺服器預設）")
             await interaction.response.send_message(f"**當前頻道自訂人設**：\n```{cur_persona}```")
 
+    @app_commands.command(name="ai_persona", description="設定當前頻道的 AI 人設")
+    @app_commands.describe(
+        instruction="為當前頻道自訂的人設指令 (留空且 clear=True 則還原為伺服器預設)",
+        clear="設為 True 則清除頻道專屬人設，恢復使用本伺服器控制面板預設人設",
+    )
+    async def ai_persona_command(
+        self,
+        interaction: discord.Interaction,
+        instruction: Optional[str] = None,
+        clear: Optional[bool] = False,
+    ):
+        await self._handle_ai_persona(interaction, instruction, clear)
+
     @app_commands.command(name="persona", description="[快捷] 查看或設定當前頻道 AI 人設")
     @app_commands.describe(instruction="為當前頻道自訂的人設指令", clear="設為 True 則清除頻道專屬人設")
     async def persona_shortcut_command(self, interaction: discord.Interaction, instruction: Optional[str] = None, clear: Optional[bool] = False):
-        await self.ai_persona_command(interaction, instruction, clear)
+        await self._handle_ai_persona(interaction, instruction, clear)
 
     # ==========================================================================
     # /ai_config 斜線指令：快速檢視當前伺服器配置
@@ -1826,8 +1925,11 @@ class AI(commands.Cog):
         embed.add_field(name="目前人設指令 (Instruction)", value=f"```\n{inst_preview}\n```", inline=False)
         embed.set_footer(text="Multi-Provider Failover Gateway · 炙彗JI器人")
 
-        view = build_panel_link_view(guild_id, label="前往控制面板自訂 AI 人設") if guild_id else None
-        await interaction.response.send_message(embed=embed, view=view)
+        if guild_id:
+            view = build_panel_link_view(guild_id, label="前往控制面板自訂 AI 人設")
+            await interaction.response.send_message(embed=embed, view=view)
+        else:
+            await interaction.response.send_message(embed=embed)
 
     # ==========================================================================
     # /ai_settings 斜線指令：伺服器管理員自訂
@@ -1952,17 +2054,19 @@ class AI(commands.Cog):
             return
 
         guild = message.guild
-        guild_id = guild.id if guild else None
+        # 僅處理伺服器文字頻道，私訊（DM）不自動觸發 AI 對話呼叫
+        if guild is None or isinstance(message.channel, discord.DMChannel):
+            return
+        guild_id = guild.id
 
         # 封測階段授權檢查 (未獲授權之伺服器不觸發)
-        if guild_id and not is_guild_ai_authorized(guild_id):
+        if not is_guild_ai_authorized(guild_id):
             return
 
         cfg = self._get_guild_cfg(guild_id)
         if not cfg.get("is_enabled", True):
             return
 
-        is_dm = isinstance(message.channel, discord.DMChannel)
         # 檢查訊息內文是否明確輸入 @機器人 標註（區別於 Discord 回覆訊息時自動附加的被回覆者 mention）
         is_explicitly_mentioned = bool(re.search(rf'<@!?{bot_user.id}>', message.content or ''))
         is_mentioned = is_explicitly_mentioned or (bot_user in message.mentions and message.reference is None)
@@ -1998,34 +2102,44 @@ class AI(commands.Cog):
         dedicated_channel_id = cfg.get("channel_id")
         is_in_dedicated_channel = dedicated_channel_id and (message.channel.id == dedicated_channel_id)
 
-        # 僅在提及機器人、回覆 AI 訊息、DM 或在專屬 AI 頻道時觸發
-        should_respond = is_mentioned or is_reply_to_bot or is_dm or is_in_dedicated_channel
+        # 僅在提及機器人、回覆 AI 訊息或在專屬 AI 頻道時觸發（不包含私訊 DM）
+        should_respond = is_mentioned or is_reply_to_bot or is_in_dedicated_channel
         if not should_respond:
             return
 
         # 濾除 @機器人 標註後的實際文字
         clean_content = re.sub(rf'<@!?{bot_user.id}>', '', message.content or '').strip()
 
-        # 檢查是否有圖片附件 (優先使用當前訊息的附件)
-        img_url = None
+        # 檢查是否有圖片或影片附件 (優先使用當前訊息的附件)
+        img_url: Optional[str] = None
+        video_url: Optional[str] = None
+        oversized_video_msg: Optional[str] = None
         for att in message.attachments:
-            ct = att.content_type or ""
-            fn = att.filename.lower()
-            if ct.startswith("image/") or any(fn.endswith(ext) for ext in [".png", ".jpg", ".jpeg", ".webp", ".gif"]):
+            if not img_url and _is_image_attachment(att):
                 img_url = att.url
-                break
+            elif not video_url and _is_video_attachment(att):
+                size = getattr(att, "size", None)
+                if isinstance(size, int) and size > _MAX_VIDEO_ATTACHMENT_BYTES:
+                    oversized_video_msg = f"⚠️ 影片附件大小超過上限（最大 50 MB，目前約 {size / (1024 * 1024):.1f} MB）。"
+                else:
+                    video_url = att.url
 
-        # 若當前訊息未附帶圖片，但用戶正在回覆某一則訊息，自動抓取被回覆訊息中帶有的圖片
-        if not img_url and ref_msg:
+        # 若當前訊息未附帶圖片或影片，但用戶正在回覆某一則訊息，自動抓取被回覆訊息中帶有的媒體
+        if (not img_url or not video_url) and ref_msg:
             # 1. 優先檢查被回覆訊息的附件（略過 AI 自身渲染產生的 table_*.png / math_*.png 圖片）
             for att in ref_msg.attachments:
-                ct = att.content_type or ""
-                fn = att.filename.lower()
+                fn = (getattr(att, "filename", None) or "").lower()
                 if ref_msg.author.id == bot_user.id and RENDERED_MEDIA_FILENAME_PATTERN.match(fn):
                     continue
-                if ct.startswith("image/") or any(fn.endswith(ext) for ext in [".png", ".jpg", ".jpeg", ".webp", ".gif"]):
+                if not img_url and _is_image_attachment(att):
                     img_url = att.url
-                    break
+                elif not video_url and _is_video_attachment(att):
+                    size = getattr(att, "size", None)
+                    if isinstance(size, int) and size > _MAX_VIDEO_ATTACHMENT_BYTES:
+                        if not oversized_video_msg:
+                            oversized_video_msg = f"⚠️ 被回覆的影片附件大小超過上限（最大 50 MB，目前約 {size / (1024 * 1024):.1f} MB）。"
+                    else:
+                        video_url = att.url
             # 2. 若無附件圖片，檢查被回覆訊息中的 Embeds 圖片或縮圖
             if not img_url and ref_msg.embeds:
                 for emb in ref_msg.embeds:
@@ -2036,14 +2150,21 @@ class AI(commands.Cog):
                         img_url = emb.thumbnail.url
                         break
 
-        # 若僅標註卻無文字亦無圖片，發送親切引導問候；非明確 @機器人 標註（例如僅回覆貼圖或空白訊息）則不觸發罐頭訊息
-        if not clean_content and not img_url:
+        if oversized_video_msg and not video_url and not img_url and not clean_content:
+            try:
+                await message.reply(oversized_video_msg, mention_author=False)
+            except Exception:
+                pass
+            return
+
+        # 若僅標註卻無文字亦無圖片或影片，發送親切引導問候；非明確 @機器人 標註（例如僅回覆貼圖或空白訊息）則不觸發罐頭訊息
+        if not clean_content and not img_url and not video_url:
             if not is_mentioned:
                 return
             greeting = (
                 f"嗨 {message.author.mention}！有什麼我可以幫忙的嗎？\n"
-                "你可以直接在訊息中提及我並輸入問題、上傳圖片，或使用 `/ai` 指令開始智慧對話！\n"
-                "提示：使用 `/ai_provider` 可即時檢視 Gemini、NVIDIA、Mistral 等免費 AI 引擎的在線狀態。"
+                "你可以直接在訊息中提及我並輸入問題、上傳圖片或影片，或使用 `/ai` 指令開始智慧對話！\n"
+                "提示：使用 `/ai_provider` 可即時檢視 Gemini 與 NVIDIA 等免費 AI 引擎的在線狀態。"
             )
             try:
                 sent_greeting = await message.reply(greeting, mention_author=False)
@@ -2069,9 +2190,22 @@ class AI(commands.Cog):
                     "role": "user",
                     "content": f"[引述 {ref_author} 的訊息]: {ref_text}",
                 }
-        prompt_text = clean_content or "請分析這張圖片"
-        user_memory_text = clean_content or "[圖片提問]"
-        prompt_summary = clean_content or "[圖片提問]"
+        if clean_content:
+            prompt_text = clean_content
+            user_memory_text = clean_content
+            prompt_summary = clean_content
+        elif img_url and video_url:
+            prompt_text = "請分析這張圖片與這段影片"
+            user_memory_text = "[圖片與影片提問]"
+            prompt_summary = "[圖片與影片提問]"
+        elif video_url:
+            prompt_text = "請分析這段影片"
+            user_memory_text = "[影片提問]"
+            prompt_summary = "[影片提問]"
+        else:
+            prompt_text = "請分析這張圖片"
+            user_memory_text = "[圖片提問]"
+            prompt_summary = "[圖片提問]"
 
         # 進入按頻道隔離的 FIFO 序列鎖（超額時立即友善提示，不覆蓋或取消前面進行中的請求）
         channel_lock = self._try_reserve_channel_slot(channel_id)
@@ -2114,11 +2248,14 @@ class AI(commands.Cog):
 
                 context_messages.append({"role": "user", "content": f"[{user_name}]: {prompt_text}"})
 
-                # 解析伺服器預設模型與提供商
-                configured_p, configured_m = _resolve_provider_and_model(
-                    None,
-                    str(latest_cfg.get("model") or "auto"),
-                )
+                # 解析伺服器預設模型與提供商（含影片輸入時預設優先路由至 MiniMax-M3.1-Flash）
+                if video_url:
+                    configured_p, configured_m = DEFAULT_VIDEO_PROVIDER_ID, DEFAULT_VIDEO_MODEL
+                else:
+                    configured_p, configured_m = _resolve_provider_and_model(
+                        None,
+                        str(latest_cfg.get("model") or "auto"),
+                    )
 
                 # 打字動態與調用 Router（含工具呼叫與應用程式表情符號注入）
                 async with message.channel.typing():
@@ -2134,6 +2271,7 @@ class AI(commands.Cog):
                         user_memory_text=user_memory_text,
                         prompt_summary=prompt_summary,
                         img_url=img_url,
+                        video_url=video_url,
                         preferred_provider_id=configured_p,
                         preferred_model=configured_m,
                         temperature=temperature,

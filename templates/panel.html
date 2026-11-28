@@ -180,7 +180,7 @@
     <!-- 已登入：控制面板雙分流首頁 + 伺服器設定 + 個人設定 -->
 
     <!-- 0. 控制面板首頁 (僅顯示「伺服器設定」與「個人設定」兩大入口) -->
-    <section id="view-panel-home" class="panel-hub-view" style="{% if panel_section != 'home' %}display: none;{% endif %}">
+    <section id="view-panel-home" class="panel-hub-view"{% if panel_section != 'home' %} style="display: none;"{% endif %}>
       <header class="panel-hub-header">
         <h1 class="panel-hub-title">控制面板</h1>
         <hr class="panel-hub-divider" />
@@ -225,7 +225,7 @@
     </section>
 
     <!-- 1. 伺服器選擇畫面 (/panel/guild) -->
-    <section id="view-server-selection" class="server-selection-view{% if guilds %} server-selector-section{% endif %}" style="{% if panel_section != 'guild' %}display: none;{% endif %}">
+    <section id="view-server-selection" class="server-selection-view{% if guilds %} server-selector-section{% endif %}"{% if panel_section != 'guild' %} style="display: none;"{% endif %}>
       <div class="server-selection-topbar">
         <a href="/panel" id="btn-back-from-guild-list" class="btn-back-inline">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
@@ -297,7 +297,7 @@
     </section>
 
     <!-- 2. 設定工作區 (包含伺服器設定與個人設定) -->
-    <div id="view-server-settings" class="server-settings-view{% if panel_section == 'personal' %} personal-mode{% elif panel_section == 'owner' and is_owner %} owner-mode{% endif %}" style="{% if not (panel_section == 'personal' or (panel_section == 'owner' and is_owner)) %}display: none;{% endif %}">
+    <div id="view-server-settings" class="server-settings-view{% if panel_section == 'personal' %} personal-mode{% elif panel_section == 'owner' and is_owner %} owner-mode{% endif %}"{% if not (panel_section == 'personal' or (panel_section == 'owner' and is_owner)) %} style="display: none;"{% endif %}>
       {% if guilds %}
       <!-- 伺服器未加入機器人提示卡 -->
       <div id="bot-invite-banner" class="invite-banner" style="display: none;">
@@ -594,13 +594,14 @@
               <label for="select-ai-model">預設免費 AI 引擎 (Multi-Provider LLM)</label>
               <select id="select-ai-model" class="form-control">
                 {% for m in ai_models %}
-                <option value="{{ m.id }}">{% if m.id == 'gemini:gemini-3.5-flash-lite' %}{{ m.name }} · 預設 Flash-Lite{% elif m.id == 'gemini:gemini-4-hydrogen' %}{{ m.name }} · 高階推理{% else %}{{ m.name }}{% endif %}</option>
+                <option value="{{ m.id }}">{% if m.id == 'gemini:gemini-3.5-flash-lite' %}{{ m.name }} · 預設 Flash-Lite{% elif m.id == 'gemini:gemini-4-hydrogen' %}{{ m.name }} · 高階推理{% elif m.id == 'nvidia:minimaxai/minimax-m3.1-flash' %}{{ m.name }} · 影片預設{% else %}{{ m.name }}{% endif %}</option>
                 {% else %}
                 <option value="auto">auto (text, vision)</option>
                 <option value="gemini:gemini-3.5-flash-lite">gemini-3.5-flash-lite (text, vision) · 預設 Flash-Lite</option>
                 <option value="gemini:gemini-4-hydrogen">gemini-4-hydrogen (text, vision) · 高階推理</option>
-                <option value="nvidia:deepseek-ai/deepseek-v4.1-flash">deepseek-ai/deepseek-v4.1-flash (text, vision)</option>
-                <option value="mistral:ministral-8b-latest">ministral-8b-latest (text, vision)</option>
+                <option value="nvidia:z-ai/glm-5.3-flash">z-ai/glm-5.3-flash (text, vision)</option>
+                <option value="nvidia:minimaxai/minimax-m3.1-flash">minimaxai/minimax-m3.1-flash (text, vision, video) · 影片預設</option>
+                <option value="nvidia:mistralai/mistral-large-4-1t-a52b">mistralai/mistral-large-4-1t-a52b (text, vision)</option>
                 {% endfor %}
                 <option value="custom">自訂模型</option>
               </select>
@@ -1041,8 +1042,9 @@
                     <option value="gemini:gemini-3.5-flash-lite">gemini-3.5-flash-lite (Google Gemini 預設 · 最新 Flash-Lite)</option>
                     <option value="gemini:gemini-4-hydrogen">gemini-4-hydrogen (Google Gemini 4 Hydrogen · 高階執行與推理)</option>
                     <option value="gemini:gemini-flash-latest">gemini-flash-latest (Google Gemini)</option>
-                    <option value="nvidia:deepseek-ai/deepseek-v4.1-flash">deepseek-ai/deepseek-v4.1-flash (NVIDIA NIM)</option>
-                    <option value="mistral:ministral-8b-latest">ministral-8b-latest (Mistral AI)</option>
+                    <option value="nvidia:z-ai/glm-5.3-flash">z-ai/glm-5.3-flash (NVIDIA NIM · 預設圖文備援)</option>
+                    <option value="nvidia:minimaxai/minimax-m3.1-flash">minimaxai/minimax-m3.1-flash (NVIDIA NIM · 影片預設)</option>
+                    <option value="nvidia:mistralai/mistral-large-4-1t-a52b">mistralai/mistral-large-4-1t-a52b (NVIDIA NIM · Mistral Large 4)</option>
                     {% endfor %}
                   </select>
                 </div>

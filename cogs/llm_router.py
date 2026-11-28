@@ -191,12 +191,23 @@ def strip_roleplay_prefix(text: str) -> str:
     return cleaned
 
 
+DEFAULT_VIDEO_PROVIDER_ID = "nvidia"
+DEFAULT_VIDEO_MODEL = "minimaxai/minimax-m3.1-flash"
+
 # 已停用或過期模型自動轉發對照表 (確保舊設定或資料庫殘留模型不致報 404/410)
 DEPRECATED_MODEL_MAPPING = {
-    "llama-3.3-70b-versatile": "deepseek-ai/deepseek-v4.1-flash",
-    "meta/llama-3.3-70b-instruct": "deepseek-ai/deepseek-v4.1-flash",
-    "meta/llama-3.2-11b-vision-instruct": "deepseek-ai/deepseek-v4.1-flash",
-    "nvidia:meta/llama-3.2-11b-vision-instruct": "nvidia:deepseek-ai/deepseek-v4.1-flash",
+    "llama-3.3-70b-versatile": "z-ai/glm-5.3-flash",
+    "meta/llama-3.3-70b-instruct": "z-ai/glm-5.3-flash",
+    "meta/llama-3.2-11b-vision-instruct": "z-ai/glm-5.3-flash",
+    "nvidia:meta/llama-3.2-11b-vision-instruct": "nvidia:z-ai/glm-5.3-flash",
+    "deepseek-ai/deepseek-v4.1-flash": "z-ai/glm-5.3-flash",
+    "nvidia:deepseek-ai/deepseek-v4.1-flash": "nvidia:z-ai/glm-5.3-flash",
+    "glm-5-3-flash": "z-ai/glm-5.3-flash",
+    "z-ai/glm-5-3-flash": "z-ai/glm-5.3-flash",
+    "nvidia:z-ai/glm-5-3-flash": "nvidia:z-ai/glm-5.3-flash",
+    "minimax-m3.1-flash": "minimaxai/minimax-m3.1-flash",
+    "mistral-large-4": "mistralai/mistral-large-4-1t-a52b",
+    "mistralai/mistral-large-4": "mistralai/mistral-large-4-1t-a52b",
     "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
     "gemini:gemini-2.5-flash-lite": "gemini:gemini-3.5-flash-lite",
     "gemini-2.0-flash": "gemini-3.5-flash-lite",
@@ -205,7 +216,12 @@ DEPRECATED_MODEL_MAPPING = {
     "gemini:gemini-2.0-flash-exp:free": "gemini:gemini-3.5-flash-lite",
     "gemini-3.0-flash": "gemini-3-flash-preview",
     "gemini:gemini-3.0-flash": "gemini:gemini-3-flash-preview",
-    "mistral-small-latest": "ministral-8b-latest",
+    "ministral-8b-latest": "gemini-3.5-flash-lite",
+    "mistral:ministral-8b-latest": "gemini:gemini-3.5-flash-lite",
+    "mistral-small-latest": "gemini-3.5-flash-lite",
+    "mistral:mistral-small-latest": "gemini:gemini-3.5-flash-lite",
+    "ministral-14b-latest": "gemini-3.5-flash-lite",
+    "mistral:ministral-14b-latest": "gemini:gemini-3.5-flash-lite",
     "gemma-4-31b-it": "gemini-3.5-flash-lite",
     "gemini:gemma-4-31b-it": "gemini:gemini-3.5-flash-lite",
     "kilo-auto/free": "gemini-3.5-flash-lite",
@@ -220,10 +236,9 @@ def _infer_provider_from_model(model: Optional[str]) -> Optional[str]:
     lower = model.strip().lower()
     if lower.startswith(("gemini-", "gemma-")):
         return "gemini"
-    if lower.startswith(("deepseek-ai/", "z-ai/", "meta/", "nvidia/", "qwen/")):
+    # 支援 NVIDIA NIM 上託管的各類開源旗艦模型（含 mistralai/）
+    if lower.startswith(("deepseek-ai/", "z-ai/", "meta/", "nvidia/", "qwen/", "minimaxai/", "mistralai/")):
         return "nvidia"
-    if lower.startswith(("mistral", "ministral", "codestral", "pixtral")):
-        return "mistral"
     return None
 
 
@@ -249,8 +264,10 @@ class LLMProvider:
     env_keys: List[str]
     default_text_model: str
     default_vision_model: Optional[str] = None
+    default_video_model: Optional[str] = None
     fallback_models: List[str] = field(default_factory=list)
     supports_vision: bool = False
+    supports_video: bool = False
     is_zero_key: bool = False  # 是否支援無需 API Key 直接調用 (如未配置則略過)
     rpm_limit_desc: str = ""
     quota_desc: str = ""
@@ -320,8 +337,8 @@ class LLMProvider:
 class MultiProviderLLMRouter:
     """多供應商免費 LLM 智慧路由器與自動容錯容災 (Failover) 閘道。
 
-    文字請求鏈：Google AI Studio → NVIDIA NIM → Mistral AI
-    視覺圖片鏈：Google AI Studio → NVIDIA NIM → Mistral AI
+    文字請求鏈：Google AI Studio → NVIDIA NIM
+    視覺圖片鏈：Google AI Studio → NVIDIA NIM
     """
 
     def __init__(self):
@@ -359,30 +376,25 @@ class MultiProviderLLMRouter:
                 name="NVIDIA NIM (大容量備援 #1)",
                 base_url="https://integrate.api.nvidia.com/v1",
                 env_keys=["NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY"],
-                default_text_model="deepseek-ai/deepseek-v4.1-flash",
-                default_vision_model="deepseek-ai/deepseek-v4.1-flash",
-                fallback_models=["z-ai/glm-5.3-flash", "meta/muse-glimmer-30b"],
+                default_text_model="z-ai/glm-5.3-flash",
+                default_vision_model="z-ai/glm-5.3-flash",
+                default_video_model=DEFAULT_VIDEO_MODEL,
+                fallback_models=[
+                    DEFAULT_VIDEO_MODEL,
+                    "mistralai/mistral-large-4-1t-a52b",
+                    "meta/muse-glimmer-30b",
+                ],
                 supports_vision=True,
+                supports_video=True,
                 rpm_limit_desc="40 RPM",
-                quota_desc="10,000 RPD (圖文雙模態支援)",
-            ),
-            "mistral": LLMProvider(
-                id="mistral",
-                name="Mistral AI (突發與視覺備援 #2)",
-                base_url="https://api.mistral.ai/v1",
-                env_keys=["MISTRAL_API_KEY"],
-                default_text_model="ministral-8b-latest",
-                default_vision_model="ministral-8b-latest",
-                fallback_models=["mistral-small-latest", "ministral-14b-latest"],
-                supports_vision=True,
-                rpm_limit_desc="60 RPM",
-                quota_desc="500K TPM (支援圖文雙模態)",
+                quota_desc="10,000 RPD (文字／圖片／影片多模態)",
             ),
         }
 
         # 預設優先容錯容災鏈
-        self.text_chain: List[str] = ["gemini", "nvidia", "mistral"]
-        self.vision_chain: List[str] = ["gemini", "nvidia", "mistral"]
+        self.text_chain: List[str] = ["gemini", "nvidia"]
+        self.vision_chain: List[str] = ["gemini", "nvidia"]
+        self.video_chain: List[str] = [DEFAULT_VIDEO_PROVIDER_ID]
 
     def reload_env_keys(self) -> None:
         """重新載入 .env 檔案，僅於提供商金鑰確實變更時重置 Client，避免破壞執行中的連線池。"""
@@ -503,11 +515,78 @@ class MultiProviderLLMRouter:
             safe_log(f"⚠️ 圖片 Base64 轉換失敗 ({redact_secrets(image_url)}): {redact_secrets(exc)}")
         return None
 
+    @staticmethod
+    def _infer_video_mime_type(video_url: str, content_type: Optional[str]) -> str:
+        """從 HTTP Content-Type 或網址副檔名推斷影片 MIME 型別，預設為 video/mp4。"""
+        ct = (content_type or "").split(";", 1)[0].strip().lower()
+        if ct.startswith("video/"):
+            return ct
+        path = video_url.split("?", 1)[0].split("#", 1)[0].lower()
+        ext_map = {
+            ".mp4": "video/mp4",
+            ".mov": "video/quicktime",
+            ".webm": "video/webm",
+            ".mkv": "video/x-matroska",
+            ".avi": "video/x-msvideo",
+        }
+        for ext, mime in ext_map.items():
+            if path.endswith(ext):
+                return mime
+        return "video/mp4"
+
+    async def video_url_to_base64_data_uri(
+        self,
+        video_url: str,
+        *,
+        max_bytes: int = 20 * 1024 * 1024,
+    ) -> Optional[str]:
+        """將影片附件 URL 下載並轉為 Base64 Data URI（超過 max_bytes 時放棄內嵌並回傳 None，由呼叫端退回直傳 URL）。"""
+        if not video_url:
+            return None
+        try:
+            session = await self._get_http_session()
+            async with session.get(video_url) as resp:
+                if resp.status != 200:
+                    return None
+                raw_len = resp.headers.get("Content-Length")
+                if raw_len is not None:
+                    try:
+                        if int(raw_len) > max_bytes:
+                            return None
+                    except (TypeError, ValueError):
+                        pass
+
+                chunks: List[bytes] = []
+                total = 0
+                content = getattr(resp, "content", None)
+                if content is not None and hasattr(content, "iter_chunked"):
+                    async for chunk in content.iter_chunked(65536):
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > max_bytes:
+                            return None
+                        chunks.append(chunk)
+                    data = b"".join(chunks)
+                else:
+                    data = await resp.read()
+                    if len(data) > max_bytes:
+                        return None
+
+                if not data:
+                    return None
+                mime = self._infer_video_mime_type(video_url, resp.headers.get("Content-Type"))
+                b64 = base64.b64encode(data).decode("utf-8")
+                return f"data:{mime};base64,{b64}"
+        except Exception as exc:
+            safe_log(f"⚠️ 影片 Base64 轉換失敗 ({redact_secrets(video_url)}): {redact_secrets(exc)}")
+        return None
+
     def get_providers_status(self) -> List[Dict[str, Any]]:
         """取得所有 AI 提供商當前的設定、在線與冷卻狀態。"""
         result = []
         now = time.time()
-        for pid in ["gemini", "nvidia", "mistral"]:
+        for pid in ["gemini", "nvidia"]:
             p = self.providers[pid]
             is_configured = p.is_configured()
             is_cooldown = now < p.cooldown_until
@@ -530,17 +609,28 @@ class MultiProviderLLMRouter:
                 "rpm_limit": p.rpm_limit_desc,
                 "quota": p.quota_desc,
                 "supports_vision": p.supports_vision,
+                "supports_video": p.supports_video,
                 "default_text_model": p.default_text_model,
                 "default_vision_model": p.default_vision_model,
+                "default_video_model": p.default_video_model,
                 "last_error": p.last_error,
                 "total_calls": p.total_calls,
                 "total_failures": p.total_failures,
             })
         return result
 
-    def get_active_providers_for_chain(self, is_vision: bool = False, preferred_provider_id: Optional[str] = None) -> List[LLMProvider]:
+    def get_active_providers_for_chain(
+        self,
+        is_vision: bool = False,
+        preferred_provider_id: Optional[str] = None,
+        *,
+        is_video: bool = False,
+    ) -> List[LLMProvider]:
         """取得符合條件且目前未在冷卻中的提供商鏈條，若有指定 preferred 則優先置頂。"""
-        chain_ids = self.vision_chain if is_vision else self.text_chain
+        if is_video:
+            chain_ids = getattr(self, "video_chain", [DEFAULT_VIDEO_PROVIDER_ID])
+        else:
+            chain_ids = self.vision_chain if is_vision else self.text_chain
         active_list: List[LLMProvider] = []
         fallback_cooldown_list: List[LLMProvider] = []
 
@@ -550,6 +640,8 @@ class MultiProviderLLMRouter:
             if not prov or not prov.is_configured():
                 continue
             if is_vision and not prov.supports_vision:
+                continue
+            if is_video and not getattr(prov, "supports_video", False):
                 continue
 
             if prov.is_cooling_down():
@@ -747,22 +839,33 @@ class MultiProviderLLMRouter:
         is_vision: bool,
         preferred_provider_id: Optional[str],
         preferred_model: Optional[str],
+        is_video: bool = False,
     ) -> List[Tuple[LLMProvider, str]]:
         """組裝去重後的 `(provider, model)` 容災候選順序清單。"""
         candidate_providers = self.get_active_providers_for_chain(
             is_vision=is_vision,
             preferred_provider_id=preferred_provider_id,
+            is_video=is_video,
         )
         candidate_targets: List[Tuple[LLMProvider, str]] = []
         for prov in candidate_providers:
-            base_model = prov.default_vision_model if (is_vision and prov.default_vision_model) else prov.default_text_model
-            if preferred_model and preferred_provider_id == prov.id:
-                base_model = preferred_model
+            if is_video:
+                video_default = getattr(prov, "default_video_model", None) or DEFAULT_VIDEO_MODEL
+                base_model = video_default
+                if preferred_model and preferred_provider_id == prov.id:
+                    base_model = preferred_model
+                models_to_try = [base_model]
+                if video_default not in models_to_try:
+                    models_to_try.append(video_default)
+            else:
+                base_model = prov.default_vision_model if (is_vision and prov.default_vision_model) else prov.default_text_model
+                if preferred_model and preferred_provider_id == prov.id:
+                    base_model = preferred_model
 
-            models_to_try = [base_model]
-            for fb in prov.fallback_models:
-                if fb not in models_to_try:
-                    models_to_try.append(fb)
+                models_to_try = [base_model]
+                for fb in prov.fallback_models:
+                    if fb not in models_to_try:
+                        models_to_try.append(fb)
 
             for prov_model in models_to_try:
                 candidate_targets.append((prov, prov_model))
@@ -787,6 +890,7 @@ class MultiProviderLLMRouter:
         timeout_seconds: float = 100.0,
         tools: Optional[List[Dict[str, Any]]] = None,
         tool_choice: Optional[str] = None,
+        is_video: bool = False,
     ) -> Tuple[str, Dict[str, Any]]:
         """執行單一提供商模型的對話生成請求（支援 OpenAI 相容 Function Calling）。"""
         client = prov.get_client()
@@ -849,7 +953,7 @@ class MultiProviderLLMRouter:
         raw_content = choice.message.content or ""
         clean_content = strip_roleplay_prefix(strip_thinking_tags(raw_content))
 
-        # 若無 tool_calls 且正式 content 為空，檢查 reasoning_content (相容深度思考推理模型如 DeepSeek、GLM、Muse)
+        # 若無 tool_calls 且正式 content 為空，檢查 reasoning_content (相容深度思考推理模型如 MiniMax、GLM、Muse)
         if not tool_calls and not clean_content:
             reasoning = getattr(choice.message, "reasoning_content", None)
             if not reasoning and hasattr(choice.message, "model_extra") and choice.message.model_extra:
@@ -879,7 +983,7 @@ class MultiProviderLLMRouter:
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": total_tokens,
-            "is_multimodal": is_vision,
+            "is_multimodal": bool(is_vision or is_video),
         }
         if tool_calls:
             stats["tool_calls"] = tool_calls
@@ -920,6 +1024,7 @@ class MultiProviderLLMRouter:
         start_time: float,
         tools: Optional[List[Dict[str, Any]]] = None,
         tool_choice: Optional[str] = None,
+        is_video: bool = False,
     ) -> Tuple[Optional[str], Optional[str], Dict[str, Any], List[str]]:
         """執行單回合 15 秒預熱對沖容錯請求，回傳 `(text, error_msg, stats, failover_history)`。"""
         failover_history: List[str] = []
@@ -949,6 +1054,7 @@ class MultiProviderLLMRouter:
                         timeout_seconds=100.0,
                         tools=tools,
                         tool_choice=tool_choice,
+                        is_video=is_video,
                     )
                 )
 
@@ -999,6 +1105,7 @@ class MultiProviderLLMRouter:
                             timeout_seconds=100.0,
                             tools=tools,
                             tool_choice=tool_choice,
+                            is_video=is_video,
                         )
                     )
 
@@ -1097,6 +1204,7 @@ class MultiProviderLLMRouter:
         *,
         system_instruction: Optional[str] = None,
         image_url: Optional[str] = None,
+        video_url: Optional[str] = None,
         preferred_provider_id: Optional[str] = None,
         preferred_model: Optional[str] = None,
         temperature: float = 0.7,
@@ -1108,7 +1216,7 @@ class MultiProviderLLMRouter:
         max_tool_calls_per_round: int = 6,
         should_drop_tools_next_round: Optional[Callable[[List[Dict[str, Any]]], bool]] = None,
     ) -> Tuple[Optional[str], Optional[str], Dict[str, Any]]:
-        """執行跨提供商智慧容錯對話請求，支援多輪工具呼叫 (Function Calling)。
+        """執行跨提供商智慧容錯對話請求，支援文字、圖片、影片多模態與多輪工具呼叫 (Function Calling)。
         
         採用 15 秒預熱對沖並行備援機制 (Hedged Requests)：
         - 主模型發起後等待 15 秒，若尚未產出回覆，在背景預先啟動備援模型請求。
@@ -1117,6 +1225,7 @@ class MultiProviderLLMRouter:
         """
         start_time = time.perf_counter()
         is_vision = bool(image_url)
+        is_video = bool(video_url)
 
         # 0. 自動解析 provider:model 前綴、轉發過期模型並推斷對應供應商
         if preferred_model:
@@ -1132,15 +1241,37 @@ class MultiProviderLLMRouter:
                         preferred_model = rest
             if preferred_model in DEPRECATED_MODEL_MAPPING:
                 preferred_model = DEPRECATED_MODEL_MAPPING[preferred_model]
+                if ":" in preferred_model:
+                    prefix, rest = preferred_model.split(":", 1)
+                    if prefix in self.providers:
+                        preferred_provider_id = prefix
+                        preferred_model = rest
+            if preferred_provider_id and preferred_provider_id not in self.providers:
+                preferred_provider_id = None
             if not preferred_provider_id:
                 inferred_provider = _infer_provider_from_model(preferred_model)
                 if inferred_provider and inferred_provider in self.providers:
                     preferred_provider_id = inferred_provider
+        elif preferred_provider_id and preferred_provider_id not in self.providers:
+            preferred_provider_id = None
 
-        # 1. 圖片處理：嘗試將 Discord URL 轉為 Base64 Data URI
+        # 含影片輸入時，若未指定供應商或所選供應商不支援影片，自動切換至預設影片模型 (MiniMax-M3.1-Flash)
+        if is_video:
+            prov_obj = self.providers.get(preferred_provider_id) if preferred_provider_id else None
+            if prov_obj is None or not getattr(prov_obj, "supports_video", False):
+                preferred_provider_id = DEFAULT_VIDEO_PROVIDER_ID
+                preferred_model = DEFAULT_VIDEO_MODEL
+            elif not preferred_model:
+                preferred_model = getattr(prov_obj, "default_video_model", None) or DEFAULT_VIDEO_MODEL
+
+        # 1. 圖片與影片處理：嘗試轉為 Base64 Data URI，超限或失敗時退回原始 HTTPS URL
         final_image_data_uri: Optional[str] = None
         if image_url:
             final_image_data_uri = await self.image_url_to_base64_data_uri(image_url) or image_url
+
+        final_video_url: Optional[str] = None
+        if video_url:
+            final_video_url = await self.video_url_to_base64_data_uri(video_url) or video_url
 
         # 2. 構建請求訊息列表
         formatted_messages: List[Dict[str, Any]] = []
@@ -1169,34 +1300,42 @@ class MultiProviderLLMRouter:
         for msg in messages:
             formatted_messages.append(self._clone_message(msg))
 
-        # 若有圖片且最後一條是使用者提問，轉換為多模態格式（絕不原地修改呼叫端傳入之 messages）
-        if final_image_data_uri and formatted_messages:
+        # 若有圖片或影片且最後一條是使用者提問，轉換為多模態格式（絕不原地修改呼叫端傳入之 messages）
+        if (final_image_data_uri or final_video_url) and formatted_messages:
             last_msg = formatted_messages[-1]
             if isinstance(last_msg, dict) and last_msg.get("role") == "user":
                 orig_content = last_msg.get("content")
                 if isinstance(orig_content, list):
                     new_blocks = list(orig_content)
-                    new_blocks.append({"type": "image_url", "image_url": {"url": final_image_data_uri}})
-                    last_msg["content"] = new_blocks
                 else:
                     orig_text = str(orig_content or "")
-                    last_msg["content"] = [
-                        {"type": "text", "text": orig_text or "請分析這張圖片的內容。"},
-                        {"type": "image_url", "image_url": {"url": final_image_data_uri}},
-                    ]
+                    if not orig_text:
+                        if final_image_data_uri and final_video_url:
+                            orig_text = "請分析這張圖片與這段影片的內容。"
+                        elif final_video_url:
+                            orig_text = "請分析這段影片的內容。"
+                        else:
+                            orig_text = "請分析這張圖片的內容。"
+                    new_blocks = [{"type": "text", "text": orig_text}]
+                if final_image_data_uri:
+                    new_blocks.append({"type": "image_url", "image_url": {"url": final_image_data_uri}})
+                if final_video_url:
+                    new_blocks.append({"type": "video_url", "video_url": {"url": final_video_url}})
+                last_msg["content"] = new_blocks
 
         # 3. 取得候選提供商與模型順序
         candidate_targets = self._build_candidate_targets(
             is_vision=is_vision,
             preferred_provider_id=preferred_provider_id,
             preferred_model=preferred_model,
+            is_video=is_video,
         )
 
         if not candidate_targets:
             return (
                 None,
                 "⚠️ **沒有可用的 AI 提供商**\n"
-                "目前沒有配置任何有效的 API Key（例如 `GEMINI_API_KEY`、`NVIDIA_API_KEY`、`MISTRAL_API_KEY`），"
+                "目前沒有配置任何有效的 API Key（例如 `GEMINI_API_KEY`、`NVIDIA_API_KEY`），"
                 "且備援通道目前無法連線。請至控制面板或主機 `.env` 配置至少一組免費金鑰！",
                 {
                     "provider": "None",
@@ -1216,6 +1355,7 @@ class MultiProviderLLMRouter:
                 max_tokens=max_tokens,
                 is_vision=is_vision,
                 start_time=start_time,
+                is_video=is_video,
             )
             if stats:
                 stats.pop("tool_calls", None)
@@ -1240,6 +1380,7 @@ class MultiProviderLLMRouter:
                 is_vision=is_vision,
                 preferred_provider_id=pinned_provider_id,
                 preferred_model=pinned_model,
+                is_video=is_video,
             )
             if not round_targets:
                 round_targets = candidate_targets
@@ -1256,6 +1397,7 @@ class MultiProviderLLMRouter:
                 start_time=start_time,
                 tools=round_tools,
                 tool_choice="auto" if round_tools else None,
+                is_video=is_video,
             )
             all_failover_history.extend(turn_failovers)
 

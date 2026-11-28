@@ -595,7 +595,7 @@ def save_music_settings(data: dict):
 
 
 # ==============================================================================
-# AI Settings API (Multi-Provider Free LLM Architecture: Gemini / NVIDIA / Mistral)
+# AI Settings API (Multi-Provider Free LLM Architecture: Gemini / NVIDIA)
 # ==============================================================================
 
 DEFAULT_AI_MODEL = "auto"
@@ -683,16 +683,22 @@ AI_PROVIDER_MODELS = [
         "desc": "Google Gemini Flash-Lite 最新滾動別名",
     },
     {
-        "id": "nvidia:deepseek-ai/deepseek-v4.1-flash",
+        "id": "nvidia:z-ai/glm-5.3-flash",
         "provider": "nvidia",
-        "name": "deepseek-ai/deepseek-v4.1-flash (text, vision)",
-        "desc": "NVIDIA NIM",
+        "name": "z-ai/glm-5.3-flash (text, vision)",
+        "desc": "NVIDIA NIM · 預設圖文備援",
     },
     {
-        "id": "mistral:ministral-8b-latest",
-        "provider": "mistral",
-        "name": "ministral-8b-latest (text, vision)",
-        "desc": "Mistral AI",
+        "id": "nvidia:minimaxai/minimax-m3.1-flash",
+        "provider": "nvidia",
+        "name": "minimaxai/minimax-m3.1-flash (text, vision, video)",
+        "desc": "NVIDIA NIM · 影片預設模型",
+    },
+    {
+        "id": "nvidia:mistralai/mistral-large-4-1t-a52b",
+        "provider": "nvidia",
+        "name": "mistralai/mistral-large-4-1t-a52b (text, vision)",
+        "desc": "NVIDIA NIM · Mistral Large 4",
     },
 ]
 
