@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -34,7 +34,14 @@ from discord.ext import commands
 
 import cogs.ganhua as ganhua_mod
 import cogs.ganhua_engine as engine_mod
-from cogs.ganhua import Ganhua, build_ganhua_embed
+from cogs.ganhua import (
+    GANHUA_FALLBACK_MODEL,
+    GANHUA_PRIMARY_MODEL,
+    GANHUA_SYSTEM_PROMPT,
+    Ganhua,
+    build_ganhua_embed,
+    parse_generated_ganhua_payload,
+)
 from cogs.ganhua_engine import (
     EMPTY_INPUT_REPLY,
     LightweightGanhuaEngine,
@@ -348,6 +355,528 @@ def test_main_integration() -> None:
     check("幹話測試群" in fake_ctx.reply.call_args.args[0], "!sync guild 立即同步當前伺服器")
 
 
+def test_engine_match_and_atomic_add() -> None:
+    print("\n--- [7] 測試 match_reply 與 add_categorized_meme 原子寫入 ---")
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        tmp_json = os.path.join(tmp_dir, "memes_tmp.json")
+        with open(tmp_json, "w", encoding="utf-8") as fp:
+            json.dump(
+                {
+                    "categorized_memes": [
+                        {"keywords": ["週一", "不想上班"], "replies": ["星期一就是人類集體意志的測試日。"]}
+                    ],
+                    "fallback_memes": ["保底幹話測試"],
+                },
+                fp,
+                ensure_ascii=False,
+            )
+
+        engine = LightweightGanhuaEngine(data_path=tmp_json)
+        check(engine.match_reply("週一 不想上班") == "星期一就是人類集體意志的測試日。", "match_reply 命中時回傳對應幹話")
+        check(engine.match_reply("完全無關星際黑洞量子貓") is None, "match_reply 未命中時回傳 None")
+        check(engine.match_reply("   <@12345>  ") is None, "match_reply 空輸入時回傳 None")
+        check(engine.fallback_reply() == "保底幹話測試", "fallback_reply 回傳保底池內容")
+
+        check(not engine.add_categorized_meme([], "缺少關鍵字"), "add_categorized_meme 拒絕空關鍵字")
+        check(not engine.add_categorized_meme(["測試"], "   "), "add_categorized_meme 拒絕空幹話")
+
+        added = engine.add_categorized_meme(
+            ["手搖飲", "珍奶", "手搖飲", "微糖"],
+            "台南的微糖就是台北的全糖加倍。",
+        )
+        check(added is True, "add_categorized_meme 成功寫入新幹話")
+        check(
+            engine.match_reply("買手搖飲點珍奶微糖") == "台南的微糖就是台北的全糖加倍。",
+            "add_categorized_meme 寫入後無需手動 reload 即可立刻命中新關鍵字",
+        )
+
+        # 相同關鍵字集合再次寫入應合併至同一分類而不重複建立
+        added_same = engine.add_categorized_meme(
+            ["微糖", "手搖飲", "珍奶"],
+            "喝手搖飲配雞排才是標準台灣日常。",
+        )
+        check(added_same is True, "相同關鍵字集合追加新幹話成功")
+        engine.add_categorized_meme(["珍奶", "手搖飲", "微糖"], "喝手搖飲配雞排才是標準台灣日常。")
+
+        with open(tmp_json, "r", encoding="utf-8") as fp:
+            saved = json.load(fp)
+        check(len(saved["categorized_memes"]) == 2, "相同關鍵字集合自動合併，不重複新增分類項目")
+        check(
+            saved["categorized_memes"][1]["replies"]
+            == ["台南的微糖就是台北的全糖加倍。", "喝手搖飲配雞排才是標準台灣日常。"],
+            "合併時保留原順序且過濾重複幹話文字",
+        )
+        check(saved["fallback_memes"] == ["保底幹話測試"], "寫入時完整保留既有 fallback_memes")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_llm_prompt_parser_and_api() -> None:
+    print("\n--- [8] 測試幹話提示詞格式、JSON 解析與快速免費模型呼叫 ---")
+    check("JSON" in GANHUA_SYSTEM_PROMPT, "後台系統提示詞直接要求 JSON 格式輸出")
+    check('"keywords"' in GANHUA_SYSTEM_PROMPT and '"reply"' in GANHUA_SYSTEM_PROMPT, "提示詞明確規範 keywords 與 reply 欄位")
+    check("關鍵字" in GANHUA_SYSTEM_PROMPT, "提示詞明確要求 AI 填入關鍵字")
+    check(GANHUA_PRIMARY_MODEL == "gemini-3.5-flash-lite", "主模型固定為高速免費 gemini-3.5-flash-lite")
+    check(GANHUA_FALLBACK_MODEL == "z-ai/glm-5.3-flash", "備援模型固定為高速免費 z-ai/glm-5.3-flash")
+
+    with open(os.path.join(PROJECT_ROOT, "cogs/ganhua.py"), "r", encoding="utf-8") as fp:
+        ganhua_src = fp.read()
+    check("ministral-8b-latest" not in ganhua_src, "cogs/ganhua.py 已完全移除需訂閱的 ministral-8b-latest")
+
+    parsed_pure = parse_generated_ganhua_payload('{"keywords": ["電梯", "遲到"], "reply": "電梯永遠在你趕時間的時候每層都停。"}')
+    check(
+        parsed_pure == (["電梯", "遲到"], "電梯永遠在你趕時間的時候每層都停。"),
+        "parse_generated_ganhua_payload 正確解析純 JSON",
+    )
+
+    parsed_fence = parse_generated_ganhua_payload(
+        '<think>想一下</think>\n```json\n{"keywords": ["冷氣", "電費", "冷氣"], "replies": ["夏天開冷氣就是在幫台電做業績。"]}\n```'
+    )
+    check(
+        parsed_fence == (["冷氣", "電費"], "夏天開冷氣就是在幫台電做業績。"),
+        "parse_generated_ganhua_payload 支援移除 think/code fence、關鍵字去重與 replies 容錯",
+    )
+
+    check(parse_generated_ganhua_payload("這不是 JSON") is None, "非法 JSON 回傳 None")
+    check(parse_generated_ganhua_payload('{"keywords": [], "reply": "缺關鍵字"}') is None, "空 keywords 回傳 None")
+    check(parse_generated_ganhua_payload('{"keywords": ["測試"], "reply": ""}') is None, "空 reply 回傳 None")
+
+    bot = make_fake_bot()
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        tmp_json = os.path.join(tmp_dir, "memes_api.json")
+        with open(tmp_json, "w", encoding="utf-8") as fp:
+            json.dump({"categorized_memes": [], "fallback_memes": ["保底幹話"]}, fp, ensure_ascii=False)
+
+        cog = Ganhua(bot, engine=LightweightGanhuaEngine(data_path=tmp_json))
+
+        # 缺少任何 API Key 時安全回傳 None
+        with patch.dict(
+            os.environ,
+            {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "NVIDIA_API_KEY": "", "NVIDIA_NIM_API_KEY": ""},
+            clear=False,
+        ):
+            res_no_key = run_coro(cog._generate_ganhua_via_llm("今天公車又誤點"))
+        check(res_no_key is None, "未設定任何可用 API Key 時安全回傳 None")
+
+        # 正常呼叫 gemini-3.5-flash-lite 並帶系統提示詞、minimal 思考與 json_object 格式
+        mock_post = AsyncMock(
+            return_value=(
+                200,
+                json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "keywords": ["公車", "誤點", "通勤"],
+                                            "reply": "台灣公車的準點率跟老闆加薪承諾一樣只存在傳說裡。",
+                                        },
+                                        ensure_ascii=False,
+                                    )
+                                }
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        )
+        cog._post_llm_chat = mock_post  # type: ignore[method-assign]
+        with patch.dict(
+            os.environ,
+            {"GEMINI_API_KEY": "test-gemini-secret", "NVIDIA_API_KEY": ""},
+            clear=False,
+        ):
+            res_ok = run_coro(cog._generate_ganhua_via_llm("今天公車又誤點"))
+
+        check(
+            res_ok == (["公車", "誤點", "通勤"], "台灣公車的準點率跟老闆加薪承諾一樣只存在傳說裡。"),
+            "_generate_ganhua_via_llm 正確解析 API 回傳幹話與關鍵字",
+        )
+        sent_url, sent_api_key, sent_payload = mock_post.call_args.args
+        check("generativelanguage.googleapis.com" in sent_url, "優先呼叫 Gemini OpenAI 相容端點")
+        check(sent_api_key == "test-gemini-secret", "使用 GEMINI_API_KEY 呼叫 API")
+        check(sent_payload["model"] == "gemini-3.5-flash-lite", "請求 payload 指定高速 gemini-3.5-flash-lite")
+        check(sent_payload["reasoning_effort"] == "minimal", "主模型啟用 reasoning_effort=minimal 加速回覆")
+        check(sent_payload["response_format"] == {"type": "json_object"}, "請求 payload 啟用 json_object 格式")
+        check(sent_payload["messages"][0]["content"] == GANHUA_SYSTEM_PROMPT, "請求附帶後台格式規範系統提示詞")
+
+        # 若端點回報 400 不支援 response_format / reasoning_effort，應自動降級重試
+        mock_retry = AsyncMock(
+            side_effect=[
+                (400, '{"error": "response_format and reasoning_effort not supported"}'),
+                (
+                    200,
+                    json.dumps(
+                        {
+                            "choices": [
+                                {
+                                    "message": {
+                                        "content": '{"keywords": ["降級"], "reply": "沒關係，降級重試照樣能嘴。"}'
+                                    }
+                                }
+                            ]
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            ]
+        )
+        cog._post_llm_chat = mock_retry  # type: ignore[method-assign]
+        with patch.dict(
+            os.environ,
+            {"GEMINI_API_KEY": "test-gemini-secret", "NVIDIA_API_KEY": ""},
+            clear=False,
+        ):
+            res_retry = run_coro(cog._generate_ganhua_via_llm("測試降級"))
+        check(mock_retry.await_count == 2, "遇到 400 參數錯誤時自動移除不支援參數並重試")
+        retried_payload = mock_retry.call_args_list[1].args[2]
+        check(
+            "response_format" not in retried_payload and "reasoning_effort" not in retried_payload,
+            "重試請求已移除 response_format 與 reasoning_effort",
+        )
+        check(res_retry == (["降級"], "沒關係，降級重試照樣能嘴。"), "降級重試成功取得解析結果")
+
+        # Gemini HTTP 500 失敗時自動切換至 NVIDIA NIM z-ai/glm-5.3-flash 備援
+        mock_failover = AsyncMock(
+            side_effect=[
+                (500, "Gemini Internal Server Error"),
+                (
+                    200,
+                    json.dumps(
+                        {
+                            "choices": [
+                                {
+                                    "message": {
+                                        "content": '{"keywords": ["備援", "高速"], "reply": "主線塞車直接切備援高架橋，幹話照送不誤。"}'
+                                    }
+                                }
+                            ]
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            ]
+        )
+        cog._post_llm_chat = mock_failover  # type: ignore[method-assign]
+        with patch.dict(
+            os.environ,
+            {"GEMINI_API_KEY": "test-gemini-secret", "NVIDIA_API_KEY": "test-nvidia-secret"},
+            clear=False,
+        ):
+            res_failover = run_coro(cog._generate_ganhua_via_llm("測試容錯備援"))
+        check(mock_failover.await_count == 2, "Gemini 失敗時自動切換至備援模型")
+        fb_url, fb_key, fb_payload = mock_failover.call_args_list[1].args
+        check("integrate.api.nvidia.com" in fb_url and fb_key == "test-nvidia-secret", "備援呼叫 NVIDIA NIM 端點與金鑰")
+        check(fb_payload["model"] == "z-ai/glm-5.3-flash", "備援模型指定 z-ai/glm-5.3-flash")
+        check(
+            res_failover == (["備援", "高速"], "主線塞車直接切備援高架橋，幹話照送不誤。"),
+            "備援容錯成功取得生成幹話與關鍵字",
+        )
+
+        # 全部模型皆失敗時安全回傳 None
+        cog._post_llm_chat = AsyncMock(return_value=(503, "Service Unavailable"))  # type: ignore[method-assign]
+        with patch.dict(
+            os.environ,
+            {"GEMINI_API_KEY": "test-gemini-secret", "NVIDIA_API_KEY": "test-nvidia-secret"},
+            clear=False,
+        ):
+            res_err = run_coro(cog._generate_ganhua_via_llm("伺服器錯誤"))
+        check(res_err is None, "所有快速模型皆失敗時安全回傳 None")
+
+        run_coro(cog.cog_unload())
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_context_menu_ai_fallback_and_persist() -> None:
+    print("\n--- [9] 測試右鍵選單無匹配時呼叫 AI 生成、僅輸出幹話與自動入庫 ---")
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        tmp_json = os.path.join(tmp_dir, "memes_flow.json")
+        with open(tmp_json, "w", encoding="utf-8") as fp:
+            json.dump(
+                {
+                    "categorized_memes": [
+                        {"keywords": ["明天要段考", "段考"], "replies": ["本地命中段考幹話！"]}
+                    ],
+                    "fallback_memes": ["保底萬用幹話"],
+                },
+                fp,
+                ensure_ascii=False,
+            )
+
+        bot = make_fake_bot()
+        engine = LightweightGanhuaEngine(data_path=tmp_json)
+        cog = Ganhua(bot, engine=engine)
+
+        mock_post = AsyncMock(
+            return_value=(
+                200,
+                json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "keywords": ["貓咪", "半夜跑酷", "主子"],
+                                            "reply": "貓咪半夜三點跑酷不是失眠，是在幫你檢查屋頂隔音。",
+                                        },
+                                        ensure_ascii=False,
+                                    )
+                                }
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        )
+        cog._post_llm_chat = mock_post  # type: ignore[method-assign]
+
+        # 1) 本地命中時不應呼叫 LLM API
+        inter_hit = make_fake_interaction()
+        msg_hit = make_fake_message(content="明天要段考怎麼辦")
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-secret"}, clear=False):
+            run_coro(cog.ganhua_context_menu(inter_hit, msg_hit))
+        mock_post.assert_not_awaited()
+        check(msg_hit.reply.call_args.args[0] == "本地命中段考幹話！", "本地命中時直接回覆本地幹話且不呼叫 API")
+
+        # 2) 本地無匹配時呼叫 gemini-3.5-flash-lite，只輸出幹話內容並自動寫入 JSON
+        inter_miss = make_fake_interaction()
+        msg_miss = make_fake_message(content="我家貓咪每天半夜跑酷都不睡覺")
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-secret"}, clear=False):
+            run_coro(cog.ganhua_context_menu(inter_miss, msg_miss))
+        mock_post.assert_awaited_once()
+        bot_output = msg_miss.reply.call_args.args[0]
+        check(bot_output == "貓咪半夜三點跑酷不是失眠，是在幫你檢查屋頂隔音。", "無匹配時機器人訊息只輸出純幹話內容")
+        check("keywords" not in bot_output and "{" not in bot_output, "機器人輸出不包含 JSON 或關鍵字欄位")
+
+        with open(tmp_json, "r", encoding="utf-8") as fp:
+            saved_data = json.load(fp)
+        check(len(saved_data["categorized_memes"]) == 2, "AI 生成之幹話與關鍵字已自動寫入 JSON 檔")
+        check(
+            saved_data["categorized_memes"][1]
+            == {
+                "keywords": ["貓咪", "半夜跑酷", "主子"],
+                "replies": ["貓咪半夜三點跑酷不是失眠，是在幫你檢查屋頂隔音。"],
+            },
+            "寫入 JSON 的格式完全符合 categorized_memes 結構",
+        )
+
+        # 3) 第二次針對同樣話題執行右鍵回覆時直接命中本地 JSON，不再呼叫 API
+        mock_post.reset_mock()
+        inter_second = make_fake_interaction()
+        msg_second = make_fake_message(content="主子又在貓咪半夜跑酷")
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-secret"}, clear=False):
+            run_coro(cog.ganhua_context_menu(inter_second, msg_second))
+        mock_post.assert_not_awaited()
+        check(
+            msg_second.reply.call_args.args[0] == "貓咪半夜三點跑酷不是失眠，是在幫你檢查屋頂隔音。",
+            "自動入庫後第二次命中相同關鍵字不再呼叫 API",
+        )
+
+        # 4) 無匹配且 API 失敗時安全退回保底池，不汙染 JSON 檔
+        cog._post_llm_chat = AsyncMock(return_value=(503, "Service Unavailable"))  # type: ignore[method-assign]
+        inter_fail = make_fake_interaction()
+        msg_fail = make_fake_message(content="宇宙大爆炸前的湯圓口味")
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-secret"}, clear=False):
+            run_coro(cog.ganhua_context_menu(inter_fail, msg_fail))
+        check(msg_fail.reply.call_args.args[0] == "保底萬用幹話", "API 失敗時安全退回保底幹話池")
+        with open(tmp_json, "r", encoding="utf-8") as fp:
+            saved_after_fail = json.load(fp)
+        check(len(saved_after_fail["categorized_memes"]) == 2, "API 失敗時不會寫入異常資料至 JSON")
+
+        run_coro(cog.cog_unload())
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_reply_message_ganhua_command() -> None:
+    print("\n--- [10] 測試回覆其他訊息時輸入 /幹話 或 /ganhua 觸發相同邏輯 ---")
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        tmp_json = os.path.join(tmp_dir, "memes_reply_cmd.json")
+        with open(tmp_json, "w", encoding="utf-8") as fp:
+            json.dump(
+                {
+                    "categorized_memes": [
+                        {"keywords": ["明天要段考", "段考"], "replies": ["本地命中段考幹話！"]}
+                    ],
+                    "fallback_memes": ["保底萬用幹話"],
+                },
+                fp,
+                ensure_ascii=False,
+            )
+
+        bot = make_fake_bot()
+        engine = LightweightGanhuaEngine(data_path=tmp_json)
+        cog = Ganhua(bot, engine=engine)
+
+        # 確認未註冊傳統前綴指令
+        check(bot.get_command("幹話") is None, "未註冊傳統前綴指令 !幹話 / /幹話")
+        check(bot.get_command("ganhua") is None, "未註冊傳統前綴指令 !ganhua / /ganhua")
+
+        mock_post = AsyncMock(
+            return_value=(
+                200,
+                json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "keywords": ["便當", "漲價", "荷包"],
+                                            "reply": "便當漲價沒關係，至少你的食量也一起被錢包物理節食了。",
+                                        },
+                                        ensure_ascii=False,
+                                    )
+                                }
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        )
+        cog._post_llm_chat = mock_post  # type: ignore[method-assign]
+
+        def make_channel(channel_id: int = 88888, fetch_map: dict | None = None) -> MagicMock:
+            ch = MagicMock()
+            ch.id = channel_id
+            ch.send = AsyncMock()
+
+            async def _fetch(mid: int):
+                if fetch_map and mid in fetch_map:
+                    return fetch_map[mid]
+                raise discord.NotFound(MagicMock(status=404, reason="Not Found"), "Unknown Message")
+
+            ch.fetch_message = AsyncMock(side_effect=_fetch)
+            return ch
+
+        def make_chat_msg(
+            content: str = "",
+            *,
+            is_bot: bool = False,
+            channel: MagicMock | None = None,
+            ref_msg_id: int | None = None,
+            resolved: object = None,
+            ref_channel_id: int | None = None,
+            snapshots: list | None = None,
+        ) -> MagicMock:
+            msg = MagicMock(spec=discord.Message)
+            msg.content = content
+            msg.author = SimpleNamespace(bot=is_bot, id=55555)
+            msg.channel = channel or make_channel()
+            msg.reply = AsyncMock()
+            msg.message_snapshots = snapshots or []
+            if ref_msg_id is not None:
+                msg.reference = SimpleNamespace(
+                    message_id=ref_msg_id,
+                    channel_id=ref_channel_id if ref_channel_id is not None else msg.channel.id,
+                    resolved=resolved,
+                    type=None,
+                )
+            else:
+                msg.reference = None
+            return msg
+
+        # 1) 非回覆訊息、一般聊天包含 /幹話、Bot 訊息、轉發訊息均不觸發
+        ch_ignore = make_channel()
+        for ignored_msg in (
+            make_chat_msg("/幹話", channel=ch_ignore, ref_msg_id=None),
+            make_chat_msg("剛才用了 /幹話 好笑", channel=ch_ignore, ref_msg_id=1, resolved=make_chat_msg("早安")),
+            make_chat_msg("/幹話", is_bot=True, channel=ch_ignore, ref_msg_id=1, resolved=make_chat_msg("早安")),
+            make_chat_msg("/幹話", channel=ch_ignore, ref_msg_id=1, resolved=make_chat_msg("早安"), snapshots=[MagicMock()]),
+        ):
+            with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-secret"}, clear=False):
+                run_coro(cog.on_message(ignored_msg))
+        mock_post.assert_not_awaited()
+        ch_ignore.send.assert_not_awaited()
+        check(True, "非回覆訊息、一般對話夾帶指令、Bot 與轉發訊息皆不誤觸發")
+
+        # 2) 回覆本地命中訊息並輸入 /幹話：直接針對對象訊息回覆且不呼叫 API
+        ch_hit = make_channel()
+        target_hit = make_chat_msg("明天要段考救命", channel=ch_hit)
+        trigger_hit = make_chat_msg(" /幹話 ", channel=ch_hit, ref_msg_id=101, resolved=target_hit)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-secret"}, clear=False):
+            run_coro(cog.on_message(trigger_hit))
+        mock_post.assert_not_awaited()
+        target_hit.reply.assert_awaited_once()
+        check(target_hit.reply.call_args.args[0] == "本地命中段考幹話！", "回覆本地命中訊息輸入 /幹話 時直接輸出本地幹話")
+        check(target_hit.reply.call_args.kwargs["mention_author"] is False, "回覆對象訊息時關閉 mention_author")
+
+        # 3) 回覆無本地匹配訊息並輸入 /ganhua（含大小寫）：呼叫高速免費模型、僅輸出純幹話並自動入庫
+        ch_miss = make_channel()
+        target_miss = make_chat_msg("今天中午便當又漲價了氣死", channel=ch_miss)
+        trigger_miss = make_chat_msg(" /Ganhua ", channel=ch_miss, ref_msg_id=102, resolved=target_miss)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-secret"}, clear=False):
+            run_coro(cog.on_message(trigger_miss))
+        mock_post.assert_awaited_once()
+        target_miss.reply.assert_awaited_once()
+        ai_out = target_miss.reply.call_args.args[0]
+        check(ai_out == "便當漲價沒關係，至少你的食量也一起被錢包物理節食了。", "回覆訊息輸入 /ganhua 無匹配時只輸出純幹話內容")
+        check("keywords" not in ai_out and "{" not in ai_out, "回覆訊息觸發時同樣不輸出 JSON 或關鍵字")
+
+        with open(tmp_json, "r", encoding="utf-8") as fp:
+            saved_data = json.load(fp)
+        check(len(saved_data["categorized_memes"]) == 2, "回覆訊息觸發 AI 生成後自動寫入 JSON")
+        check(
+            saved_data["categorized_memes"][1]
+            == {
+                "keywords": ["便當", "漲價", "荷包"],
+                "replies": ["便當漲價沒關係，至少你的食量也一起被錢包物理節食了。"],
+            },
+            "自動寫入的關鍵字與幹話格式完全正確",
+        )
+
+        # 4) reference.resolved 為 None 時應透過 fetch_message 抓取對象訊息，且第二次同主題不再呼叫 API
+        mock_post.reset_mock()
+        target_fetched = make_chat_msg("中午買便當發現漲價傷荷包")
+        ch_fetch = make_channel(fetch_map={202: target_fetched})
+        trigger_fetch = make_chat_msg("/幹話", channel=ch_fetch, ref_msg_id=202, resolved=None)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-secret"}, clear=False):
+            run_coro(cog.on_message(trigger_fetch))
+        ch_fetch.fetch_message.assert_awaited_once_with(202)
+        mock_post.assert_not_awaited()
+        check(
+            target_fetched.reply.call_args.args[0] == "便當漲價沒關係，至少你的食量也一起被錢包物理節食了。",
+            "resolved 為 None 時透過 fetch_message 抓取對象並命中已入庫幹話",
+        )
+
+        # 5) 被回覆的對象訊息無文字時回覆提示且不呼叫 API
+        ch_empty = make_channel()
+        target_empty = make_chat_msg(" <@999888> ", channel=ch_empty)
+        trigger_empty = make_chat_msg("/幹話", channel=ch_empty, ref_msg_id=303, resolved=target_empty)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-secret"}, clear=False):
+            run_coro(cog.on_message(trigger_empty))
+        mock_post.assert_not_awaited()
+        target_empty.reply.assert_not_awaited()
+        trigger_empty.reply.assert_awaited_once()
+        check("沒有文字內容" in trigger_empty.reply.call_args.args[0], "被回覆訊息無文字時給予友善提示")
+
+        # 6) ref_msg.reply 權限受限時安全退回 channel.send
+        ch_fb = make_channel()
+        target_fb = make_chat_msg("明天要段考", channel=ch_fb)
+        target_fb.reply = AsyncMock(
+            side_effect=discord.Forbidden(MagicMock(status=403, reason="Forbidden"), "Missing Permissions")
+        )
+        trigger_fb = make_chat_msg("/幹話", channel=ch_fb, ref_msg_id=404, resolved=target_fb)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-secret"}, clear=False):
+            run_coro(cog.on_message(trigger_fb))
+        ch_fb.send.assert_awaited_once()
+        check(ch_fb.send.call_args.args[0] == "本地命中段考幹話！", "對象訊息 reply 受限時安全退回 channel.send")
+
+        run_coro(cog.cog_unload())
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def main() -> int:
     test_zero_deep_learning_deps()
     test_memes_data_json()
@@ -355,6 +884,10 @@ def main() -> int:
     test_slash_commands()
     test_context_menu()
     test_main_integration()
+    test_engine_match_and_atomic_add()
+    test_llm_prompt_parser_and_api()
+    test_context_menu_ai_fallback_and_persist()
+    test_reply_message_ganhua_command()
 
     print(f"\n共 {len(PASS) + len(FAIL)} 項測試：{len(PASS)} 通過，{len(FAIL)} 失敗")
     return 1 if FAIL else 0

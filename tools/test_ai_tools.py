@@ -4063,9 +4063,9 @@ def test_ai_deprecation_guard_memory_epoch_and_router_stability():
 
         # 測試直接注入 Mock Client 不會被 get_client() 覆蓋
         injected_mock = MagicMock()
-        r.providers["mistral"].client = injected_mock
-        r.providers["mistral"]._client_api_key = ""
-        mock_preserved = r.providers["mistral"].get_client() is injected_mock
+        r.providers["nvidia"].client = injected_mock
+        r.providers["nvidia"]._client_api_key = ""
+        mock_preserved = r.providers["nvidia"].get_client() is injected_mock
 
     check(
         reused_ok

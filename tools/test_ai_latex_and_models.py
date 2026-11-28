@@ -78,7 +78,7 @@ def test_ai_command_provider_and_model_resolution():
     assert _resolve_provider_and_model("gemini:gemini-4-hydrogen", "auto") == ("gemini", "gemini-4-hydrogen")
     assert _resolve_provider_and_model("auto", "gemini:gemini-3.8-flash") == ("gemini", "gemini-3.8-flash")
     assert _resolve_provider_and_model("gemini", "gemini:gemini-3.6-flash") == ("gemini", "gemini-3.6-flash")
-    assert _resolve_provider_and_model("gemini", "nvidia:deepseek-ai/deepseek-v4.1-flash") == ("gemini", None)
+    assert _resolve_provider_and_model("gemini", "nvidia:z-ai/glm-5.3-flash") == ("gemini", None)
     assert _resolve_provider_and_model("gemini-4-hydrogen", "auto") == (None, "gemini-4-hydrogen")
     assert _resolve_provider_and_model("auto", "auto") == (None, None)
 
@@ -1170,7 +1170,7 @@ def test_router_http_session_emoji_concurrency_and_hedged_cancel():
         ):
             hedged_task = asyncio.create_task(
                 hr._run_hedged_turn(
-                    [(p1, "gemini-3.5-flash-lite"), (p2, "deepseek-ai/deepseek-v4.1-flash")],
+                    [(p1, "gemini-3.5-flash-lite"), (p2, "z-ai/glm-5.3-flash")],
                     [{"role": "user", "content": "test cancel"}],
                     temperature=0.7,
                     max_tokens=100,
@@ -1198,6 +1198,468 @@ def test_router_http_session_emoji_concurrency_and_hedged_cancel():
     asyncio.run(_test_hedged_cancel())
 
 
+def test_ai_shortcut_commands_invoke_without_type_error():
+    """驗證 /provider、/reset、/persona 等快捷斜線指令不會因直接呼叫 Command 物件而觸發 TypeError。"""
+    import discord
+
+    def _make_interaction(guild_id: int | None, channel_id: int):
+        sent_calls = []
+
+        async def _send_message(*args, **kwargs):
+            sent_calls.append({"args": args, "kwargs": kwargs})
+            return SimpleNamespace(id=1)
+
+        return SimpleNamespace(
+            guild_id=guild_id,
+            channel_id=channel_id,
+            response=SimpleNamespace(send_message=AsyncMock(side_effect=_send_message)),
+            _sent_calls=sent_calls,
+        )
+
+    async def _run():
+        fake_bot = SimpleNamespace(
+            user=SimpleNamespace(id=999, bot=True, name="JihuiBot"),
+            get_cog=MagicMock(return_value=None),
+            fetch_application_emojis=AsyncMock(return_value=[]),
+            notify_owner_error=AsyncMock(),
+        )
+        with patch.object(AI, "reload_settings", return_value=None):
+            cog = AI(fake_bot)
+
+        test_channel_id = 987654321
+        memory_manager.clear_channel(test_channel_id)
+        memory_manager.reset_channel_persona(test_channel_id)
+        try:
+            # 1. /provider (伺服器內：應帶 embed 與 view)
+            guild_inter = _make_interaction(guild_id=1477930950288478262, channel_id=test_channel_id)
+            await cog.provider_shortcut_command.callback(cog, guild_inter)
+            assert len(guild_inter._sent_calls) == 1
+            guild_kwargs = guild_inter._sent_calls[0]["kwargs"]
+            assert isinstance(guild_kwargs.get("embed"), discord.Embed)
+            assert isinstance(guild_kwargs.get("view"), discord.ui.View)
+
+            # 2. /provider (DM：不應傳入 view=None，僅傳入 embed)
+            dm_inter = _make_interaction(guild_id=None, channel_id=test_channel_id)
+            await cog.provider_shortcut_command.callback(cog, dm_inter)
+            assert len(dm_inter._sent_calls) == 1
+            dm_kwargs = dm_inter._sent_calls[0]["kwargs"]
+            assert isinstance(dm_kwargs.get("embed"), discord.Embed)
+            assert "view" not in dm_kwargs
+
+            # 3. /reset (先寫入一則記憶，再確認清除數量正確且回傳 embed)
+            memory_manager.add_user_message(test_channel_id, "tester", "hello")
+            reset_inter = _make_interaction(guild_id=1477930950288478262, channel_id=test_channel_id)
+            await cog.reset_shortcut_command.callback(cog, reset_inter)
+            assert len(reset_inter._sent_calls) == 1
+            reset_embed = reset_inter._sent_calls[0]["kwargs"].get("embed")
+            assert isinstance(reset_embed, discord.Embed)
+            assert "**1**" in (reset_embed.description or "")
+
+            # 4. /persona (設定、查詢、清除三種模式)
+            persona_set_inter = _make_interaction(guild_id=1477930950288478262, channel_id=test_channel_id)
+            await cog.persona_shortcut_command.callback(cog, persona_set_inter, instruction="測試人設", clear=False)
+            set_embed = persona_set_inter._sent_calls[0]["kwargs"].get("embed")
+            assert isinstance(set_embed, discord.Embed)
+            assert "測試人設" in (set_embed.description or "")
+
+            persona_get_inter = _make_interaction(guild_id=1477930950288478262, channel_id=test_channel_id)
+            await cog.persona_shortcut_command.callback(cog, persona_get_inter)
+            assert "測試人設" in str(persona_get_inter._sent_calls[0]["args"][0])
+
+            persona_clear_inter = _make_interaction(guild_id=1477930950288478262, channel_id=test_channel_id)
+            await cog.persona_shortcut_command.callback(cog, persona_clear_inter, clear=True)
+            assert "已清除本頻道的專屬人設" in str(persona_clear_inter._sent_calls[0]["args"][0])
+        finally:
+            memory_manager.clear_channel(test_channel_id)
+            memory_manager.reset_channel_persona(test_channel_id)
+
+    asyncio.run(_run())
+
+
+def test_nvidia_models_update_and_video_routing():
+    """驗證已移除 DeepSeek-V4.1-Flash、新增三款 NVIDIA 模型、路由推斷與含影片輸入預設路由至 MiniMax-M3.1-Flash。"""
+    import copy
+
+    # 1. 驗證模型清單與斜線選單
+    assert len(AI_PROVIDER_MODELS) <= 25
+    ids = [m["id"] for m in AI_PROVIDER_MODELS]
+    assert "nvidia:deepseek-ai/deepseek-v4.1-flash" not in ids
+    assert "nvidia:z-ai/glm-5.3-flash" in ids
+    assert "nvidia:minimaxai/minimax-m3.1-flash" in ids
+    assert "nvidia:mistralai/mistral-large-4-1t-a52b" in ids
+    assert "mistral:ministral-8b-latest" not in ids
+
+    choices = _build_ai_model_choices()
+    assert len(choices) == len(AI_PROVIDER_MODELS)
+    assert all(len(c.name) <= 100 for c in choices)
+    choice_values = [c.value for c in choices]
+    assert "nvidia:deepseek-ai/deepseek-v4.1-flash" not in choice_values
+    assert "nvidia:z-ai/glm-5.3-flash" in choice_values
+    assert "nvidia:minimaxai/minimax-m3.1-flash" in choice_values
+    assert "nvidia:mistralai/mistral-large-4-1t-a52b" in choice_values
+    assert "mistral:ministral-8b-latest" not in choice_values
+
+    # 2. 驗證過期模型與別名轉發及供應商推斷
+    assert DEPRECATED_MODEL_MAPPING["deepseek-ai/deepseek-v4.1-flash"] == "z-ai/glm-5.3-flash"
+    assert DEPRECATED_MODEL_MAPPING["nvidia:deepseek-ai/deepseek-v4.1-flash"] == "nvidia:z-ai/glm-5.3-flash"
+    assert DEPRECATED_MODEL_MAPPING["glm-5-3-flash"] == "z-ai/glm-5.3-flash"
+    assert DEPRECATED_MODEL_MAPPING["z-ai/glm-5-3-flash"] == "z-ai/glm-5.3-flash"
+    assert DEPRECATED_MODEL_MAPPING["minimax-m3.1-flash"] == "minimaxai/minimax-m3.1-flash"
+    assert DEPRECATED_MODEL_MAPPING["mistral-large-4"] == "mistralai/mistral-large-4-1t-a52b"
+    assert DEPRECATED_MODEL_MAPPING["ministral-8b-latest"] == "gemini-3.5-flash-lite"
+    assert DEPRECATED_MODEL_MAPPING["mistral:ministral-8b-latest"] == "gemini:gemini-3.5-flash-lite"
+
+    assert _infer_provider_from_model("z-ai/glm-5.3-flash") == "nvidia"
+    assert _infer_provider_from_model("minimaxai/minimax-m3.1-flash") == "nvidia"
+    assert _infer_provider_from_model("mistralai/mistral-large-4-1t-a52b") == "nvidia"
+    assert _infer_provider_from_model("ministral-8b-latest") is None
+
+    # 3. 驗證 Router 預設模型、含影片輸入路由與超大影片退回 URL
+    async def _run_router_and_cog_checks():
+        with patch.dict(
+            os.environ,
+            {"GEMINI_API_KEY": "fake-gem-key", "NVIDIA_API_KEY": "fake-nv-key"},
+            clear=True,
+        ):
+            r = MultiProviderLLMRouter()
+            r.reload_env_keys = MagicMock()
+            assert "mistral" not in r.providers
+            assert r.text_chain == ["gemini", "nvidia"]
+            assert r.vision_chain == ["gemini", "nvidia"]
+            nv = r.providers["nvidia"]
+            assert nv.default_text_model == "z-ai/glm-5.3-flash"
+            assert nv.default_vision_model == "z-ai/glm-5.3-flash"
+            assert nv.default_video_model == "minimaxai/minimax-m3.1-flash"
+            assert nv.supports_video is True
+            assert "mistralai/mistral-large-4-1t-a52b" in nv.fallback_models
+            assert "deepseek-ai/deepseek-v4.1-flash" not in nv.fallback_models
+
+            fake_resp = SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="影片內容整理完成"))],
+                usage=SimpleNamespace(total_tokens=64, prompt_tokens=40, completion_tokens=24),
+            )
+            mock_nv_create = AsyncMock(return_value=fake_resp)
+            nv.client = MagicMock(chat=MagicMock(completions=MagicMock(create=mock_nv_create)))
+            r.providers["gemini"].client = MagicMock(
+                chat=MagicMock(completions=MagicMock(create=AsyncMock(return_value=fake_resp)))
+            )
+
+            # 模擬短影片轉 Data URI 成功，以及超大影片 (>20 MB) 退回原始 HTTPS URL
+            r.video_url_to_base64_data_uri = AsyncMock(return_value="data:video/mp4;base64,ZmFrZXZpZA==")
+            caller_msgs = [{"role": "user", "content": "這段影片在做什麼？"}]
+            snapshot = copy.deepcopy(caller_msgs)
+
+            text, err, stats = await r.generate_chat_completion(
+                caller_msgs,
+                video_url="https://cdn.example.com/clip.mp4",
+                preferred_provider_id="gemini",
+                preferred_model="gemini-3.5-flash-lite",
+            )
+            assert err is None and text == "影片內容整理完成"
+            assert stats["provider_id"] == "nvidia"
+            assert stats["model"] == "minimaxai/minimax-m3.1-flash"
+            assert stats["is_multimodal"] is True
+            assert caller_msgs == snapshot, "generate_chat_completion 不應原地汙染呼叫端 messages"
+            sent_payload = mock_nv_create.call_args.kwargs
+            assert sent_payload["model"] == "minimaxai/minimax-m3.1-flash"
+            user_content = sent_payload["messages"][-1]["content"]
+            assert isinstance(user_content, list)
+            assert any(
+                b.get("type") == "video_url" and b["video_url"]["url"] == "data:video/mp4;base64,ZmFrZXZpZA=="
+                for b in user_content
+            )
+
+            # 驗證 _infer_video_mime_type 與超限時退回直傳 URL
+            mock_resp_oversized = MagicMock()
+            mock_resp_oversized.status = 200
+            mock_resp_oversized.headers = {"Content-Length": str(25 * 1024 * 1024), "Content-Type": "video/mp4"}
+            mock_resp_oversized.__aenter__ = AsyncMock(return_value=mock_resp_oversized)
+            mock_resp_oversized.__aexit__ = AsyncMock(return_value=False)
+            mock_session = MagicMock()
+            mock_session.get = MagicMock(return_value=mock_resp_oversized)
+
+            r2 = MultiProviderLLMRouter()
+            r2.reload_env_keys = MagicMock()
+            r2.providers["nvidia"].client = MagicMock(chat=MagicMock(completions=MagicMock(create=mock_nv_create)))
+            r2._get_http_session = AsyncMock(return_value=mock_session)
+            mock_nv_create.reset_mock()
+
+            text2, err2, stats2 = await r2.generate_chat_completion(
+                [{"role": "user", "content": "分析這段大影片"}],
+                video_url="https://cdn.example.com/large_clip.mp4",
+            )
+            assert err2 is None and text2 == "影片內容整理完成"
+            assert stats2["model"] == "minimaxai/minimax-m3.1-flash"
+            fallback_blocks = mock_nv_create.call_args.kwargs["messages"][-1]["content"]
+            assert any(
+                b.get("type") == "video_url" and b["video_url"]["url"] == "https://cdn.example.com/large_clip.mp4"
+                for b in fallback_blocks
+            )
+
+            # 驗證舊設定殘留 mistral:ministral-8b-latest 時自動無縫轉導向 gemini:gemini-3.5-flash-lite
+            r2.providers["gemini"].client = MagicMock(
+                chat=MagicMock(completions=MagicMock(create=AsyncMock(return_value=fake_resp)))
+            )
+            _, err_legacy, stats_legacy = await r2.generate_chat_completion(
+                [{"role": "user", "content": "測試舊模型轉發"}],
+                preferred_provider_id="mistral",
+                preferred_model="ministral-8b-latest",
+            )
+            assert err_legacy is None
+            assert stats_legacy["provider_id"] == "gemini"
+            assert stats_legacy["model"] == "gemini-3.5-flash-lite"
+
+        # 4. 驗證 /ai 與 on_message 含影片附件之路由與邊界防護
+        bot_user = SimpleNamespace(id=999, bot=True, name="JihuiBot", display_name="炙彗JI器人")
+        cog = AI.__new__(AI)
+        cog.bot = SimpleNamespace(
+            user=bot_user,
+            get_cog=MagicMock(return_value=None),
+            fetch_application_emojis=AsyncMock(return_value=[]),
+            notify_owner_error=AsyncMock(),
+        )
+        cog._settings_cache = {
+            "10": {
+                "is_enabled": True,
+                "channel_id": None,
+                "model": "gemini:gemini-3.5-flash-lite",
+                "instruction": "你是助理",
+                "temperature": 0.7,
+                "max_tokens": 500,
+            }
+        }
+
+        class _FakeTyping:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        guild = SimpleNamespace(id=10, name="影片測試服")
+        ch_id = 777001
+        channel = SimpleNamespace(
+            id=ch_id,
+            name="ai-video",
+            typing=MagicMock(side_effect=lambda: _FakeTyping()),
+            send=AsyncMock(return_value=SimpleNamespace(id=9001)),
+            fetch_message=AsyncMock(return_value=None),
+        )
+        user = SimpleNamespace(id=101, bot=False, name="Tester", display_name="Tester", mention="<@101>")
+
+        def _make_inter():
+            sent_responses = []
+            sent_followups = []
+            state = {"done": False}
+
+            async def _defer(*, thinking=False, ephemeral=False):
+                state["done"] = True
+
+            async def _send_msg(content=None, *, embed=None, view=None, ephemeral=False):
+                state["done"] = True
+                sent_responses.append({"content": content, "embed": embed, "view": view, "ephemeral": ephemeral})
+                return SimpleNamespace(id=1)
+
+            async def _followup(content=None, *, embed=None, view=None, files=None, wait=False, ephemeral=False):
+                sent_followups.append({"content": content, "embed": embed, "view": view, "files": files, "ephemeral": ephemeral})
+                return SimpleNamespace(id=2)
+
+            return SimpleNamespace(
+                user=user,
+                guild=guild,
+                guild_id=guild.id,
+                channel=channel,
+                channel_id=ch_id,
+                response=SimpleNamespace(
+                    defer=AsyncMock(side_effect=_defer),
+                    send_message=AsyncMock(side_effect=_send_msg),
+                    is_done=lambda: state["done"],
+                ),
+                followup=SimpleNamespace(send=AsyncMock(side_effect=_followup)),
+                _sent_responses=sent_responses,
+                _sent_followups=sent_followups,
+            )
+
+        memory_manager.clear_channel(ch_id)
+        try:
+            # 4a. /ai 超過 50 MB 影片立即以 ephemeral 攔截
+            oversized_att = SimpleNamespace(
+                url="https://cdn.example.com/huge.mp4",
+                filename="huge.mp4",
+                content_type="video/mp4",
+                size=55 * 1024 * 1024,
+            )
+            inter_big = _make_inter()
+            with patch("cogs.ai.is_guild_ai_authorized", return_value=True):
+                await cog.ai_command.callback(cog, inter_big, "看看影片", video=oversized_att)
+            assert len(inter_big._sent_responses) == 1
+            assert inter_big._sent_responses[0]["ephemeral"] is True
+            assert "50 MB" in inter_big._sent_responses[0]["content"]
+
+            # 4b. /ai 正常影片覆蓋伺服器 Gemini 設定並路由至 MiniMax-M3.1-Flash，且回覆卡片不帶入影片 URL 作為縮圖
+            ok_video_att = SimpleNamespace(
+                url="https://cdn.example.com/demo.mp4",
+                filename="demo.mp4",
+                content_type="video/mp4",
+                size=5 * 1024 * 1024,
+            )
+            inter_ok = _make_inter()
+            captured_chunks_kwargs = []
+            orig_send_chunks = cog._send_ai_response_chunks
+
+            async def _spy_send_chunks(**kwargs):
+                captured_chunks_kwargs.append(dict(kwargs))
+                return await orig_send_chunks(**kwargs)
+
+            with (
+                patch("cogs.ai.is_guild_ai_authorized", return_value=True),
+                patch("cogs.ai.router.generate_chat_completion", new_callable=AsyncMock) as mock_gen,
+                patch.object(cog, "_send_ai_response_chunks", side_effect=_spy_send_chunks),
+            ):
+                mock_gen.return_value = (
+                    "這是影片重點摘要",
+                    None,
+                    {"provider_id": "nvidia", "model": "minimaxai/minimax-m3.1-flash", "total_tokens": 50, "thinking_time": 0.2},
+                )
+                await cog.ai_command.callback(cog, inter_ok, "幫我看這支影片", video=ok_video_att)
+
+            mock_gen.assert_awaited_once()
+            gen_kw = mock_gen.call_args.kwargs
+            assert gen_kw["video_url"] == "https://cdn.example.com/demo.mp4"
+            assert gen_kw["image_url"] is None
+            assert gen_kw["preferred_provider_id"] == "nvidia"
+            assert gen_kw["preferred_model"] == "minimaxai/minimax-m3.1-flash"
+            assert captured_chunks_kwargs and captured_chunks_kwargs[0]["image_url"] is None
+
+            # 4c. on_message 附帶 .mp4 影片時亦自動路由至 MiniMax-M3.1-Flash
+            replies = []
+
+            async def _reply(content=None, *, embed=None, view=None, files=None, mention_author=False):
+                replies.append({"content": content, "embed": embed, "view": view})
+                return SimpleNamespace(id=3001)
+
+            msg_video = SimpleNamespace(
+                id=3000,
+                author=user,
+                guild=guild,
+                channel=channel,
+                content=f"<@{bot_user.id}>",
+                mentions=[bot_user],
+                attachments=[ok_video_att],
+                reference=None,
+                flags=SimpleNamespace(forwarded=False),
+                message_snapshots=[],
+                reply=AsyncMock(side_effect=_reply),
+            )
+            with (
+                patch("cogs.ai.is_guild_ai_authorized", return_value=True),
+                patch("cogs.ai.router.generate_chat_completion", new_callable=AsyncMock) as mock_gen_msg,
+            ):
+                mock_gen_msg.return_value = (
+                    "影片回覆完成",
+                    None,
+                    {"provider_id": "nvidia", "model": "minimaxai/minimax-m3.1-flash", "total_tokens": 45, "thinking_time": 0.2},
+                )
+                await cog.on_message(msg_video)
+
+            mock_gen_msg.assert_awaited_once()
+            msg_kw = mock_gen_msg.call_args.kwargs
+            assert msg_kw["video_url"] == "https://cdn.example.com/demo.mp4"
+            assert msg_kw["image_url"] is None
+            assert msg_kw["preferred_provider_id"] == "nvidia"
+            assert msg_kw["preferred_model"] == "minimaxai/minimax-m3.1-flash"
+            assert len(replies) == 1
+        finally:
+            memory_manager.clear_channel(ch_id)
+
+    asyncio.run(_run_router_and_cog_checks())
+
+
+def test_dm_messages_do_not_trigger_ai():
+    """驗證私訊（DM）機器人無論純文字、@機器人或回覆機器人訊息皆不會自動觸發 AI 呼叫。"""
+    import discord
+
+    bot_user = SimpleNamespace(id=999, bot=True, name="JihuiBot", display_name="炙彗JI器人")
+    cog = AI.__new__(AI)
+    cog.bot = SimpleNamespace(
+        user=bot_user,
+        get_cog=MagicMock(return_value=None),
+        fetch_application_emojis=AsyncMock(return_value=[]),
+        notify_owner_error=AsyncMock(),
+    )
+    cog._settings_cache = {}
+    cog._ai_message_ids = collections.deque([88001], maxlen=2000)
+
+    class _FakeTyping:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    class _FakeDMChannel:
+        def __init__(self, channel_id: int):
+            self.id = channel_id
+
+        @property
+        def __class__(self):
+            return discord.DMChannel
+
+        def typing(self):
+            return _FakeTyping()
+
+        async def send(self, *args, **kwargs):
+            return SimpleNamespace(id=99901)
+
+        async def fetch_message(self, _mid):
+            return None
+
+    dm_channel = _FakeDMChannel(666001)
+    user = SimpleNamespace(id=101, bot=False, name="DMUser", display_name="DMUser", mention="<@101>")
+
+    def _make_dm_msg(msg_id: int, content: str, *, mentions=None, reference=None):
+        return SimpleNamespace(
+            id=msg_id,
+            author=user,
+            guild=None,
+            channel=dm_channel,
+            content=content,
+            mentions=mentions or [],
+            attachments=[],
+            reference=reference,
+            flags=SimpleNamespace(forwarded=False),
+            message_snapshots=[],
+            reply=AsyncMock(),
+        )
+
+    bot_ai_ref_msg = SimpleNamespace(
+        id=88001,
+        author=bot_user,
+        content="之前的 AI 回覆",
+        embeds=[],
+        attachments=[],
+        components=[],
+        interaction_metadata=None,
+    )
+    dm_ref = SimpleNamespace(message_id=88001, channel_id=dm_channel.id, resolved=bot_ai_ref_msg)
+
+    msg_plain = _make_dm_msg(1, "嗨機器人，請幫我寫作業")
+    msg_mention = _make_dm_msg(2, f"<@{bot_user.id}> 請幫我查資料", mentions=[bot_user])
+    msg_reply = _make_dm_msg(3, "繼續問下一題", reference=dm_ref)
+
+    async def _run():
+        with (
+            patch("cogs.ai.is_guild_ai_authorized", return_value=True),
+            patch("cogs.ai.router.generate_chat_completion", new_callable=AsyncMock) as mock_gen,
+        ):
+            for msg in (msg_plain, msg_mention, msg_reply):
+                await cog.on_message(msg)
+                msg.reply.assert_not_awaited()
+            mock_gen.assert_not_awaited()
+
+    asyncio.run(_run())
+
+
 if __name__ == "__main__":
     test_gemini_models_split_and_defaults()
     test_ai_command_provider_and_model_resolution()
@@ -1210,4 +1672,7 @@ if __name__ == "__main__":
     test_ai_multi_container_image_chunking_and_no_ai_currency()
     test_ai_same_channel_fifo_cross_channel_parallel_and_error_recovery()
     test_router_http_session_emoji_concurrency_and_hedged_cancel()
+    test_ai_shortcut_commands_invoke_without_type_error()
+    test_nvidia_models_update_and_video_routing()
+    test_dm_messages_do_not_trigger_ai()
     print("✅ 所有 AI 模型與 LaTeX 格式化／圖片渲染測試皆通過！")
