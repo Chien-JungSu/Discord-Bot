@@ -62,8 +62,8 @@
 - `/economy_admin`：後台專屬（`owner_guild_only`）參數控制面板，修改簽到獎勵、小遊戲倍率與管理使用者金幣
 - `/temp_message`：發送限時訊息（可輸入文字或上傳圖片，由機器人代為傳送並於底部附上 `-# 由 {username} 傳送` 與動態剩餘時間，到期後自動刪除；亦支援對自己的訊息按右鍵「限時訊息」透過私密下拉選單設定時效）
 - `/shorten`（或 `/reurl`）：透過 Reurl.cc 快速縮短網址（支援 UTM 追蹤參數與公開／私密回覆），亦支援右鍵訊息選單「縮短訊息中的網址」
-- AI 智慧問答系列：`/ai`、`/ai_reset`（`/reset`）、`/ai_provider`（`/provider`）、`/ai_persona`（`/persona`）、`/ai_config`、`/ai_settings`，支援圖文雙模態與 `@機器人`／回覆／專屬頻道自然對話（自動過濾轉發訊息與非 AI 訊息回覆）、多供應商免費自動容錯鏈（Google AI Studio → NVIDIA NIM → Mistral AI）、預設 `gemini-3.5-flash-lite` 與獨立拆分 Gemini 模型選單（含 `gemini-4-hydrogen` 等），完全免費無 AI 貨幣扣款；支援動態工具調用（依需求讀取機器人資料／代執行指令，執行前嚴格驗證使用者權限與階層並對高風險操作顯示確認按鈕卡片）、Discord 應用程式表情符號使用、行內 LaTeX Unicode 自動排版與區塊公式／Markdown 表格純黑圓角 PNG 卡片渲染，並於超出上限時自動切割為多則 Container
-- `/幹話`（或 `/ganhua`）：無參數直接隨機生成一句道地台灣幹話吐槽；亦支援對任意訊息按右鍵「應用程式」→「用幹話回覆」直接於頻道針對該則訊息講幹話（修改 `memes_data.json` 後可使用 `/reload_cogs` 重載 `cogs.ganhua` 即時套用）
+- AI 智慧問答系列：`/ai`、`/ai_reset`（`/reset`）、`/ai_provider`（`/provider`）、`/ai_persona`（`/persona`）、`/ai_config`、`/ai_settings`，支援圖文與影片多模態（含影片時預設使用 `minimaxai/minimax-m3.1-flash`）與 `@機器人`／回覆／專屬頻道自然對話（自動過濾轉發訊息與非 AI 訊息回覆）、多供應商免費自動容錯鏈（Google AI Studio → NVIDIA NIM）、預設 `gemini-3.5-flash-lite` 與獨立拆分 Gemini／NVIDIA 模型選單（含 `gemini-4-hydrogen`、`z-ai/glm-5.3-flash`、`minimaxai/minimax-m3.1-flash`、`mistralai/mistral-large-4-1t-a52b` 等），完全免費無 AI 貨幣扣款；支援動態工具調用（依需求讀取機器人資料／代執行指令，執行前嚴格驗證使用者權限與階層並對高風險操作顯示確認按鈕卡片）、Discord 應用程式表情符號使用、行內 LaTeX Unicode 自動排版與區塊公式／Markdown 表格純黑圓角 PNG 卡片渲染，並於超出上限時自動切割為多則 Container
+- `/幹話`（或 `/ganhua`）：無參數直接隨機生成一句道地台灣幹話吐槽；亦支援對任意訊息按右鍵「應用程式」→「用幹話回覆」，或直接**回覆該訊息並輸入 `/幹話`／`/ganhua`** 於頻道針對對象訊息講幹話，若 `memes_data.json` 無匹配主題則自動呼叫 `gemini-3.5-flash-lite`（並以 NVIDIA NIM `z-ai/glm-5.3-flash` 快速備援）生成符合對象訊息的幹話並由 AI 填入關鍵字自動寫入 `memes_data.json`（機器人僅輸出幹話內容，修改 `memes_data.json` 後可使用 `/reload_cogs` 重載 `cogs.ganhua` 即時套用）
 - **伺服器管理套件（`/manage_*`）**：包含 `/manage_kick`、`/manage_ban`、`/manage_unban`、`/manage_timeout`、`/manage_untimeout`、`/manage_warn`、`/manage_warnings`、`/manage_purge`、`/manage_slowmode`、`/manage_lock`、`/manage_unlock`、`/manage_channel_create`、`/manage_channel_edit`、`/manage_channel_delete`、`/manage_announce`、`/manage_pin`、`/manage_role`、`/manage_nick`、`/manage_voice`、`/manage_member_info`、`/manage_msg_history`，依指令分層嚴格驗證執行者與機器人權限、頻道覆寫、身分組階層及高風險二次確認按鈕
 - **機器人狀態訊息輪替**：自動定時輪替 Discord 狀態訊息（支援「正在玩／正在聽／正在觀看／競爭中／自訂狀態」、手機上線圖示狀態 `mobile` 與 `{guilds}`、`{users}`、`{commands}`、`{latency}`、`{command_uses}`、`{songs_played}`、`{uptime}`、`{daily_checkins}` 動態變數），擁有者可於 Web 控制面板「管理員設定 → 狀態訊息輪替」即時增刪、拖曳排序與調整秒數（預設 30 秒）
 - `!sync`（擁有者專用）：即時同步全域斜線／右鍵指令；`!sync guild` 或 `!sync .` 可立即同步目前伺服器指令
@@ -149,8 +149,8 @@
 
 ### AI 智慧問答、多模型路由與 LaTeX 卡片排版
 
-- **多供應商免費自動容錯鏈 (`cogs/llm_router.py`)**：整合 Google AI Studio → NVIDIA NIM → Mistral AI 三段式免費閘道與圖文雙模態支援；遇到 429 限速或逾時自動進入短期冷卻並切換下一可用模型與供應商，**已全面移除 AI 專屬貨幣／點數限制與扣款機制**，授權伺服器成員皆可免費使用。
-- **獨立拆分 Gemini 模型選單**：預設採用最新 **`gemini-3.5-flash-lite`**，並新增 **`gemini-4-hydrogen`**（Gemini Hydrogen）以及各世代 Gemini 模型（`3.8 Flash`、`3.7 Flash`、`3.6 Flash`、`3.5 Flash`、`3 Flash Preview`、`3.1 Flash-Lite`、`2.5 Flash`、`Flash Latest`、`Flash-Lite Latest`）各自獨立選項，可於 `/ai` 單次切換或於 `/ai_settings`／網頁控制面板設定預設值。
+- **多供應商免費自動容錯鏈 (`cogs/llm_router.py`)**：整合 Google AI Studio → NVIDIA NIM 雙段式免費閘道與圖文雙模態支援；遇到 429 限速或逾時自動進入短期冷卻並切換下一可用模型與供應商，**已全面移除 AI 專屬貨幣／點數限制與扣款機制**，授權伺服器成員皆可免費使用。
+- **獨立拆分 Gemini／NVIDIA 模型選單與影片多模態**：預設採用最新 **`gemini-3.5-flash-lite`**，並新增 **`gemini-4-hydrogen`**（Gemini Hydrogen）以及各世代 Gemini 模型（`3.8 Flash`、`3.7 Flash`、`3.6 Flash`、`3.5 Flash`、`3 Flash Preview`、`3.1 Flash-Lite`、`2.5 Flash`、`Flash Latest`、`Flash-Lite Latest`）各自獨立選項；NVIDIA NIM 提供 **`z-ai/glm-5.3-flash`**（預設圖文備援）、**`minimaxai/minimax-m3.1-flash`**（輸入含影片時的預設模型）與 **`mistralai/mistral-large-4-1t-a52b`**（Mistral Large 4），可於 `/ai` 單次切換或於 `/ai_settings`／網頁控制面板設定預設值。
 - **LaTeX 自動格式化與純黑圓角公式卡片**：
   - 行內公式（`$...$`，包含純數值常數如 `$24$` 去除字面 `$` 符號，同時保留真實價格如 `$100`）透過 `cogs/latex_formatter.py` 自動排版為高可讀性 Unicode 上下標與數學符號。
   - 獨立區塊公式（`$$...$$`、`\[...\]`、`\begin{aligned}` 等，支援含換行之多行方程組與分數／根式／矩陣／積分）與 Markdown 表格分別透過 `cogs/latex_renderer.py` 與 `cogs/table_renderer.py`（內建 **STIX Two Math** 出版級數學字型）渲染為純黑圓角高解析 PNG 卡片。
@@ -200,7 +200,6 @@ TDX_CLIENT_ID=交通部 TDX Client ID
 TDX_CLIENT_SECRET=交通部 TDX Client Secret
 GEMINI_API_KEY=Google AI Studio API 金鑰（AI 模組主要引擎，亦可用 GOOGLE_API_KEY）
 NVIDIA_API_KEY=NVIDIA NIM API 金鑰（AI 模組備援 #1，亦可用 NVIDIA_NIM_API_KEY，選填）
-MISTRAL_API_KEY=Mistral AI API 金鑰（AI 模組備援 #2，選填）
 REURL_API_KEY=Reurl.cc 短網址 API 金鑰（/shorten、/reurl 用，選填）
 DISCORD_OWNER_ID=你的 Discord 使用者 ID（亦可用 OWNER_ID）
 DISCORD_OWNER_GUILD_ID=機器人擁有者後台伺服器 ID（/economy_admin 與開發認證用，亦可用 OWNER_GUILD_ID，選填）
@@ -224,7 +223,7 @@ NODE_HEALTH_CHECK_INTERVAL=定期健康檢查節點連線狀態的間隔秒數�
 LAVALINK_RECONNECT_COOLDOWN=節點未在連線池時自動重連的冷卻秒數（選填，預設 60）
 ```
 
-`GEMINI_API_KEY`（或 `GOOGLE_API_KEY`）、`NVIDIA_API_KEY`、`MISTRAL_API_KEY` 用於 `/ai` 多供應商免費問答閘道；`REURL_API_KEY` 用於 `/shorten`、`/reurl` 短網址功能；`DISCORD_CLIENT_ID`、`DISCORD_CLIENT_SECRET`、`DISCORD_REDIRECT_URI` 與 `FLASK_SECRET_KEY` 用於網頁控制面板與個人主頁 Discord OAuth2 登入驗證。
+`GEMINI_API_KEY`（或 `GOOGLE_API_KEY`）與 `NVIDIA_API_KEY` 用於 `/ai` 多供應商免費問答閘道；`REURL_API_KEY` 用於 `/shorten`、`/reurl` 短網址功能；`DISCORD_CLIENT_ID`、`DISCORD_CLIENT_SECRET`、`DISCORD_REDIRECT_URI` 與 `FLASK_SECRET_KEY` 用於網頁控制面板與個人主頁 Discord OAuth2 登入驗證。
 `TDX_CLIENT_ID` 與 `TDX_CLIENT_SECRET` 用於 `/bus` 公車查詢。`DISCORD_OWNER_ID` 為選填，用來接收機器人錯誤通知與 AI 後備失敗通報（同時用於 `/node_kill`、`/node_revive` 權限檢查）。若未設定，錯誤通知會略過。
 也可以使用 `OWNER_ID` 作為 `DISCORD_OWNER_ID` 的替代名稱。`LAVALINK_NODE1_*` 與 `LAVALINK_NODE2_*` 用於設定雙公開 Lavalink v4 節點（若未設定 `LAVALINK_NODE1_URI` 會自動向下相容讀取 `LAVALINK_URI` / `LAVALINK_PASSWORD`）；只設定單一節點時會於後台 log 警告並降級為單節點模式，完全未設定時僅警告並略過節點連線，不影響其他功能啟動。
 `EMPTY_VOICE_CHANNEL_TIMEOUT` 為選填，設定語音頻道裡沒有真人成員（只剩機器人自己）超過幾秒後自動離開並清空佇列；未設定時預設為 60 秒。
@@ -303,13 +302,13 @@ python main.py
 - **右鍵訊息選單「限時訊息」**：對自己傳送的訊息按右鍵 →「應用程式」→「限時訊息」，機器人會傳送私密訊息（Ephemeral）讓使用者透過下拉選單選擇有效時間（`1min`、`30min`、`1hr`、`6hr`、`12hr`、`24hr`，有效時間自點擊指令當下起算）；選取後機器人會刪除原訊息並代為重發（保留原文字與圖片附件，底部附上 `-# 由 {username} 傳送` 與動態剩餘時間），到期後自動刪除。
 
 - `/shorten url:<網址> [utm_source] [utm_medium] [utm_campaign] [ephemeral]`（或 `/reurl`）：透過 Reurl.cc 縮短網址，未輸入協定時自動補上 `https://`，可選填 UTM 追蹤參數與公開／私密回覆，底部顯示今日配額；亦支援對訊息按右鍵「應用程式」→「縮短訊息中的網址」。
-- `/ai prompt:<提問內容> [image:<圖片>] [provider:<模型或供應商>] [system_prompt:<人設指令>]`：向免費多供應商 AI 閘道發問，支援文字與 PNG/JPG/WebP/GIF 圖片雙模態；預設使用最新 `gemini-3.5-flash-lite`，選單獨立列出 `gemini-4-hydrogen`（Gemini Hydrogen）等各級 Gemini／NVIDIA NIM／Mistral AI 模型，發生 429 或逾時自動容錯切換且無任何 AI 貨幣扣款限制；支援 `@機器人` 提及、直接回覆 AI 訊息與專屬頻道自然對話（自動過濾轉發訊息與回覆非 AI 訊息），並內建行內 LaTeX Unicode 排版（含純數值 `$24$`）、區塊公式與 Markdown 表格純黑圓角 PNG 卡片渲染及多 Container 自動切割。
+- `/ai prompt:<提問內容> [image:<圖片>] [video:<影片>] [provider:<模型或供應商>] [system_prompt:<人設指令>]`：向免費多供應商 AI 閘道發問，支援文字、PNG/JPG/WebP/GIF 圖片與 MP4/MOV/WebM/MKV/AVI 影片多模態（含影片時預設路由至 NVIDIA NIM `minimaxai/minimax-m3.1-flash`）；預設使用最新 `gemini-3.5-flash-lite`，選單列出 `gemini-4-hydrogen`（Gemini Hydrogen）、`z-ai/glm-5.3-flash`、`minimaxai/minimax-m3.1-flash`、`mistralai/mistral-large-4-1t-a52b` 等各級模型，發生 429 或逾時自動容錯切換且無任何 AI 貨幣扣款限制；支援 `@機器人` 提及、直接回覆 AI 訊息與專屬頻道自然對話（自動過濾轉發訊息與回覆非 AI 訊息），並內建行內 LaTeX Unicode 排版（含純數值 `$24$`）、區塊公式與 Markdown 表格純黑圓角 PNG 卡片渲染及多 Container 自動切割。
 - `/ai_reset`（或 `/reset`）：清除當前頻道的 AI 對話記憶。
 - `/ai_provider`（或 `/provider`）：檢視目前各 AI 供應商連線狀態、預設模型與冷卻資訊。
 - `/ai_persona [instruction:<人設指令>] [clear:<True/False>]`（或 `/persona`）：查看或自訂當前頻道的 AI 人設指令。
 - `/ai_config`：檢視本伺服器目前的 AI 設定（預設引擎、限定頻道、創意度、最大長度與啟用狀態）。
 - `/ai_settings [model] [instruction] [channel] [clear_channel] [temperature] [max_tokens] [enabled]`：由管理員調整本伺服器 AI 預設模型、人設指令、專屬頻道與開關（亦可透過 `/panel` 網頁控制面板調整，需「管理伺服器」權限）。
-- `/幹話`（或 `/ganhua`）：無須參數直接隨機生成一句道地台灣幹話發佈到頻道；亦支援對任意訊息按右鍵「應用程式」→「用幹話回覆」。
+- `/幹話`（或 `/ganhua`）：無須參數直接隨機生成一句道地台灣幹話發佈到頻道；亦支援對任意訊息按右鍵「應用程式」→「用幹話回覆」，或**回覆該訊息輸入 `/幹話`／`/ganhua`**（本地無匹配時自動透過 `gemini-3.5-flash-lite`／`z-ai/glm-5.3-flash` 生成幹話與關鍵字並寫入 `memes_data.json`，機器人僅輸出幹話內容）。
 - **伺服器管理指令（`/manage_*` 系列，嚴格檢查權限、頻道覆寫與身分組階層，高風險操作附二次確認）**：
   - `/manage_kick member:<成員> [reason]`：踢出成員。需「踢出成員」權限。
   - `/manage_ban user:<使用者> [reason] [delete_message_days:0~7]`：封鎖成員或指定 ID 使用者並可刪除近期訊息。需「封鎖成員」權限。

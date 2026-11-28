@@ -21,142 +21,10 @@
 </head>
 
 <body>
-  <!-- Apple Liquid Glass: 背景鮮活光暈漫射背板（供玻璃層折射呈現晶瑩效果） -->
-  <div class="glass-ambient-backdrop" aria-hidden="true">
-    <div class="ambient-orb ambient-orb-1"></div>
-    <div class="ambient-orb ambient-orb-2"></div>
-    <div class="ambient-orb ambient-orb-3"></div>
-  </div>
-
-  <!-- 全站統一頂部導覽列 (Site Top Bar) -->
-  <header class="site-topbar" id="site-topbar">
-    <div class="topbar-inner">
-      <div class="topbar-left">
-        <button class="site-menu-btn" id="site-menu-btn" type="button" aria-label="切換選單" aria-expanded="false">
-          <span class="hamburger-box">
-            <span class="hamburger-bar bar-1"></span>
-            <span class="hamburger-bar bar-2"></span>
-            <span class="hamburger-bar bar-3"></span>
-          </span>
-        </button>
-        <a class="topbar-brand" href="/">
-          <img class="topbar-logo"
-            src="{{ url_for('static', filename='logo.png') }}"
-            width="32" height="32" decoding="async"
-            alt="炙彗JI器人 Logo" />
-          <span class="topbar-name">炙彗JI器人</span>
-        </a>
-      </div>
-
-      <div class="topbar-right">
-        {% if session.get('user') %}
-        <div class="topbar-user-menu-wrapper">
-          {% if session.get('user').get('is_owner') %}
-          <span class="topbar-owner-crown" title="BOT OWNER" aria-label="BOT OWNER">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" class="crown-icon" aria-hidden="true">
-              <path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/>
-            </svg>
-          </span>
-          {% endif %}
-          <button class="topbar-avatar-btn" id="topbar-user-btn" type="button" aria-expanded="false" aria-label="使用者選單" title="{{ session.get('user').get('global_name') or session.get('user').get('username') }}">
-            <img class="topbar-user-avatar" src="{{ session.get('user').get('avatar_url') }}" width="32" height="32" decoding="async" alt="頭像" />
-          </button>
-
-          <div class="topbar-user-dropdown" id="topbar-user-dropdown">
-            <div class="dropdown-user-header">
-              <img class="dropdown-user-avatar" src="{{ session.get('user').get('avatar_url') }}" width="36" height="36" decoding="async" alt="頭像" />
-              <div class="dropdown-user-info">
-                <span class="dropdown-user-name">{{ session.get('user').get('global_name') or session.get('user').get('username') }}</span>
-                {% if session.get('user').get('is_owner') %}
-                <span class="dropdown-user-role">
-                  <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" class="crown-icon-sm" aria-hidden="true">
-                    <path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/>
-                  </svg>
-                  BOT OWNER
-                </span>
-                {% endif %}
-              </div>
-            </div>
-            <div class="dropdown-divider"></div>
-            <a class="dropdown-item dropdown-panel-link" href="/panel">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
-              </svg>
-              <span>控制面板</span>
-            </a>
-            {% if session.get('user').get('is_owner') %}
-            <a class="dropdown-item dropdown-owner-btn" href="/panel/owner">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                <path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/>
-              </svg>
-              <span>管理員設定</span>
-            </a>
-            {% endif %}
-            <a class="dropdown-item dropdown-logout-btn" href="/logout">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                <path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/>
-              </svg>
-              <span>登出</span>
-            </a>
-          </div>
-        </div>
-        {% else %}
-        <button type="button" class="topbar-login-btn top-nav-link" onclick="window.location.href='/login?next=' + encodeURIComponent(window.location.pathname + window.location.search + window.location.hash)">
-          <span>登入</span>
-        </button>
-        {% endif %}
-      </div>
-    </div>
-  </header>
-
-  <!-- 全站導覽抽屜遮罩與面板 (Site Nav Drawer) -->
-  <div class="site-nav-backdrop" id="site-nav-backdrop" aria-hidden="true"></div>
-  <aside class="site-nav-drawer" id="site-nav-drawer" aria-label="全站導航選單">
-    <div class="drawer-header">
-      <span class="drawer-header-title">網站導覽</span>
-    </div>
-    <nav class="drawer-nav">
-      <a class="drawer-link" href="/">
-        <svg viewBox="0 0 24 24" fill="currentColor">
-          <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/>
-        </svg>
-        <span>官網首頁</span>
-      </a>
-      <a class="drawer-link" href="/docs">
-        <svg viewBox="0 0 24 24" fill="currentColor">
-          <path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/>
-        </svg>
-        <span>指令文檔</span>
-      </a>
-      <a class="drawer-link" href="/panel">
-        <svg viewBox="0 0 24 24" fill="currentColor">
-          <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
-        </svg>
-        <span>控制面板</span>
-      </a>
-      <a class="drawer-link" href="/commit">
-        <svg viewBox="0 0 24 24" fill="currentColor">
-          <path d="M17 12c0-2.42-1.72-4.44-4.005-4.901V3h-1.99v4.099A5.002 5.002 0 0 0 7 12c0 2.42 1.72 4.44 4.005 4.901V21h1.99v-4.099A5.002 5.002 0 0 0 17 12zm-5 3c-1.654 0-3-1.346-3-3s1.346-3 3-3 3 1.346 3 3-1.346 3-3 3z"/>
-        </svg>
-        <span>更新紀錄</span>
-      </a>
-      <a class="drawer-link" href="/terms">
-        <svg viewBox="0 0 24 24" fill="currentColor">
-          <path d="M19 3h-4.18C14.4 1.84 13.3 1 12 1c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm2 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/>
-        </svg>
-        <span>服務條款</span>
-      </a>
-      <a class="drawer-link" href="/privacy">
-        <svg viewBox="0 0 24 24" fill="currentColor">
-          <path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/>
-        </svg>
-        <span>隱私權政策</span>
-      </a>
-    </nav>
-  </aside>
+  {% include '_site_shell.html' %}
 
   <!-- 螢幕最左邊滑鼠感應熱區 (Edge Hotspot)：抵達螢幕最左側邊緣自動展開側邊欄 -->
-  <div class="docs-edge-hotspot" id="docs-edge-hotspot" aria-hidden="true" title="移至此處展開目錄"></div>
+  <div class="docs-edge-hotspot" id="docs-edge-hotspot" aria-hidden="true"></div>
 
   <!-- 側邊欄展開 UI 標籤：點擊展開/收合側邊欄 -->
   <button class="docs-sidebar-trigger" id="docs-sidebar-trigger" type="button" aria-label="展開指令目錄" title="展開指令目錄">
@@ -204,6 +72,8 @@
           <li><strong>/choice</strong> <em>options:&lt;文字&gt;</em>：以空格分隔選項，隨機選一個。</li>
           <li><strong>/quotes</strong>：隨機名言或笑話。</li>
           <li><strong>/steal</strong> <em>emoji:&lt;emoji&gt;</em>：複製其他伺服器的表情符號，可一次多個。</li>
+          <li><strong>/bot_steal</strong> <em>emoji:&lt;emoji&gt;</em>：（擁有者專用）複製表情符號並直接新增至機器人的應用程式表情符號庫。</li>
+          <li><strong>/reload_cogs</strong> <em>[module_name]</em>：（擁有者專用）重載指定 Cog 模組；留空則開啟選單，重載後自動同步指令樹。</li>
         </ul>
       </article>
 
@@ -235,16 +105,16 @@
         <div class="tag">Welcome</div>
         <h2>歡迎訊息</h2>
         <ul>
-          <li><strong>/welcome_active</strong>：開啟設定面板：歡迎頻道（必填）、規則頻道、身份組頻道、新成員自動身份組。需「管理伺服器」權限。</li>
+          <li><strong>/welcome_active</strong>：開啟設定面板：歡迎頻道（必填）、規則頻道、身分組頻道、新成員自動身分組。需「管理伺服器」權限。</li>
           <li><strong>/welcome_inactive</strong>：停用歡迎訊息。需「管理伺服器」權限。</li>
         </ul>
       </article>
 
       <article class="card" id="cog-reaction-roles">
         <div class="tag">Reaction Roles</div>
-        <h2>表符身份組</h2>
+        <h2>表符身分組</h2>
         <ul>
-          <li><strong>/reaction_roles_create</strong> <em>message:&lt;文字&gt; pairs:&lt;表符 身份組 …&gt; [channel:&lt;頻道&gt;] [strict:&lt;開/關&gt;]</em>：發送領取訊息，表符與身份組一對一，最多 20 組（例如 <code>🎉 @帥 🎮 @打電動</code>）。按表符領取、取消表符收回。<em>channel</em> 預設為 <strong>/welcome_active</strong> 設定的頻道；<em>strict</em> 預設開啟，會移除無對應身份組的表符（需「管理訊息」權限）。每伺服器最多 10 則。需「管理伺服器」權限。</li>
+          <li><strong>/reaction_roles_create</strong> <em>message:&lt;文字&gt; pairs:&lt;表符 身分組 …&gt; [channel:&lt;頻道&gt;] [strict:&lt;開/關&gt;]</em>：發送領取訊息，表符與身分組一對一，最多 20 組（例如 <code>🎉 @帥 🎮 @打電動</code>）。按表符領取、取消表符收回。<em>channel</em> 預設為 <strong>/welcome_active</strong> 設定的頻道；<em>strict</em> 預設開啟，會移除無對應身分組的表符（需「管理訊息」權限）。每伺服器最多 10 則。需「管理伺服器」權限。</li>
           <li><strong>/reaction_roles_edit</strong>：從選單選擇訊息後，可編輯表符配對、訊息文字、依配對同步文字，或切換「僅限有效表符」。需「管理伺服器」權限。</li>
         </ul>
       </article>
@@ -280,7 +150,7 @@
           <li><strong>/node_kill</strong> <em>node:&lt;identifier&gt;</em>：（擁有者專用）模擬指定節點斷線，實測雙節點故障轉移。</li>
           <li><strong>/node_revive</strong> <em>node:&lt;identifier&gt;</em>：（擁有者專用）重新連線指定節點。</li>
           <li><strong>/music_set_channel</strong> <em>[channel]</em>：限定點歌頻道，留空則取消限制。需「管理伺服器」權限。</li>
-          <li><strong>/music_playlist</strong> <em>[member:&lt;成員&gt;]</em>：查看個人歌單，每頁 10 首。</li>
+          <li><strong>/music_playlist</strong>：查看個人歌單，每頁 10 首。</li>
           <li><strong>/music_playlist_create</strong> <em>name:&lt;歌單名稱&gt; [is_public:&lt;公開/私人&gt;]</em>：建立歌單（每人 1 個、最多 500 首），並配發 6 碼跨服分享碼。</li>
           <li><strong>/music_playlist_add</strong> <em>query:&lt;關鍵字或網址&gt;</em>：新增單曲或 YouTube 播放清單至歌單（最多 500 首，自動攔截直播串流，重複自動忽略）。</li>
           <li><strong>/music_playlist_edit</strong> <em>[name] [is_public] [move_from] [move_to] [delete_index] [regenerate_share_code]</em>：改名、切換公開／私人、調整順序、刪除曲目，或重產分享碼（舊碼立即失效）。</li>
@@ -328,6 +198,7 @@
           <li><strong>/economy_gamble</strong>：🎲 擲硬幣與骰子。</li>
           <li><strong>/economy_blackjack</strong>：🃏 21 點。</li>
           <li><strong>/economy_scratch</strong>：🎫 3×3 刮刮樂，湊滿 3 個相同圖案中獎。</li>
+          <li><strong>/economy_admin</strong>：（擁有者專用）開啟經濟系統參數控制面板，調整簽到獎勵、遊戲倍率與成員金幣。</li>
         </ul>
       </article>
 
@@ -344,8 +215,8 @@
         <div class="tag">Ganhua</div>
         <h2>台灣幹話產生器</h2>
         <ul>
-          <li><strong>/幹話</strong>（或 <strong>/ganhua</strong>）：無須輸入任何參數，直接隨機生成一句道地台灣幹話發佈到頻道。</li>
-          <li><strong>右鍵訊息</strong>：對任意含文字的訊息選「應用程式」→「用幹話回覆」，自動過濾標註並直接於頻道回覆該則訊息。</li>
+          <li><strong>/幹話</strong>（或 <strong>/ganhua</strong>）：無須輸入任何參數，直接隨機生成一句道地台灣幹話發佈到頻道；若在<strong>回覆其他訊息時輸入</strong> <code>/幹話</code> 或 <code>/ganhua</code>，則會針對被回覆訊息觸發相同的智慧幹話回覆流程。</li>
+          <li><strong>右鍵訊息</strong>：對任意含文字的訊息選「應用程式」→「用幹話回覆」（或直接回覆該訊息輸入 <code>/幹話</code>／<code>/ganhua</code>），自動過濾標註並於頻道回覆幹話內容；本地無匹配時自動呼叫 <code>gemini-3.5-flash-lite</code>（並以 <code>z-ai/glm-5.3-flash</code> 快速備援）生成符合訊息的幹話與關鍵字並寫入 <code>memes_data.json</code>（僅輸出幹話本身）。</li>
         </ul>
       </article>
 
@@ -353,16 +224,16 @@
         <div class="tag">AI</div>
         <h2>AI 智慧助手</h2>
         <ul>
-          <li><strong>/ai</strong> <em>prompt:&lt;提問內容&gt; [image:&lt;圖片&gt;] [provider:&lt;模型或供應商&gt;] [system_prompt:&lt;人設指令&gt;]</em>：向免費 AI 多供應商閘道發問，支援文字與圖片雙模態；預設採用最新 <code>gemini-3.5-flash-lite</code>，並於選單獨立列出 <code>gemini-4-hydrogen</code>（Gemini Hydrogen）等各級 Gemini／NVIDIA NIM／Mistral AI 模型，發生 429 或逾時時自動容錯切換（無 AI 貨幣扣款限制）。</li>
+          <li><strong>/ai</strong> <em>prompt:&lt;提問內容&gt; [image:&lt;圖片&gt;] [video:&lt;影片&gt;] [provider:&lt;模型或供應商&gt;] [system_prompt:&lt;人設指令&gt;]</em>：向免費 AI 多供應商閘道發問，支援文字、圖片與影片多模態；預設採用最新 <code>gemini-3.5-flash-lite</code>，含影片時預設路由至 NVIDIA NIM <code>minimaxai/minimax-m3.1-flash</code>，並於選單列出 <code>gemini-4-hydrogen</code>（Gemini Hydrogen）、<code>z-ai/glm-5.3-flash</code>、<code>mistralai/mistral-large-4-1t-a52b</code>（Mistral Large 4）等各級模型，發生 429 或逾時時自動容錯切換（無 AI 貨幣扣款限制）。</li>
           <li><strong>@機器人 / 直接回覆 / 專屬頻道</strong>：標記機器人、回覆機器人既有 AI 訊息或於指定專屬頻道發言即可連續對話；自動忽略 Discord 轉發（Forward）訊息，且回覆非 AI 訊息（如自動回覆或限時訊息）時不誤觸發。</li>
           <li><strong>/ai_reset</strong>（或 <strong>/reset</strong>）：清除當前頻道的 AI 對話記憶。</li>
           <li><strong>/ai_provider</strong>（或 <strong>/provider</strong>）：查看目前各免費 AI 供應商連線、預設模型與冷卻狀態。</li>
           <li><strong>/ai_persona</strong> <em>[instruction:&lt;人設指令&gt;] [clear:&lt;True/False&gt;]</em>（或 <strong>/persona</strong>）：查看或自訂當前頻道的 AI 人設。</li>
           <li><strong>/ai_config</strong>：檢視本伺服器目前的 AI 設定。</li>
           <li><strong>/ai_settings</strong> <em>[model] [instruction] [channel] [clear_channel] [temperature] [max_tokens] [enabled]</em>：設定伺服器預設模型、人設指令、專屬頻道、創意度與開關（亦可於網頁控制面板管理）。需「管理伺服器」權限。</li>
-          <li><strong>LaTeX 自動排版與多 Container 卡片</strong>：行內公式（含純數值常數如 <code>$24$</code>）自動轉為高可讀性 Unicode 數學符號；獨立區塊公式（<code>$$...$$</code>、<code>\[...\]</code>、<code>\begin{...}</code>，支援多行公式）與 Markdown 表格自動渲染為純黑圓角高解析 PNG 卡片（內建 <code>STIX Two Math</code> 字型），超出圖數、元件數或字元上限時自動切割為多則 Container 卡片，避免回退純文字。</li>
-          <li><strong>智慧工具調用與權限確認防護</strong>：AI 可依需求即時讀取機器人狀態、伺服器資訊、經濟、音樂／歌單與天氣／公車等資料、呼叫免費多後端即時網路搜尋（<code>web_search</code>，預設免金鑰支援網頁／新聞／百科搜尋），或代為執行功能與管理指令；採用依意圖與權限動態篩選工具、單步工具第二輪自動省略工具定義及受限對話上下文（輕量操作精簡歷史），有效降低 Token 消耗與延遲。執行前嚴格驗證發起者 Discord 權限、頻道可見性與身分組階層，高風險／不可逆操作（如踢出、封鎖、清訊、刪頻道、轉帳、刪歌單、重載模組等）一律跳出限發起者點擊的確認按鈕卡片並於確認時重驗權限。</li>
-          <li><strong>應用程式表情符號支援</strong>：自動載入機器人擁有的 Discord 應用程式表情符號，以精簡 <code>:name:</code> 短碼注入提示詞節省 Token，輸出時自動轉為完整表情符號格式，並於 <code>/bot_steal</code> 新增後即時更新快取。</li>
+          <li><strong>LaTeX 排版與多 Container 卡片</strong>：行內公式（含 <code>$24$</code> 等純數值）自動轉為 Unicode 數學符號；區塊公式（<code>$$...$$</code>、<code>\[...\]</code>、<code>\begin{...}</code>）與 Markdown 表格自動轉繪為純黑圓角 PNG 卡片（內建 <code>STIX Two Math</code> 字型），超過上限時自動拆分為多則 Container 卡片。</li>
+          <li><strong>智慧工具呼叫與權限確認防護</strong>：依意圖與權限動態篩選工具並精簡多輪上下文，可查詢機器人／伺服器狀態、經濟、歌單、天氣／公車或呼叫多後端網路搜尋（<code>web_search</code>）並代為執行指令；執行前嚴格驗證權限與身分組階層，高風險操作跳出限發起者點擊的二次確認卡片。</li>
+          <li><strong>應用程式表情符號支援</strong>：以精簡 <code>:name:</code> 短碼注入提示詞節省 Token，輸出時自動轉為完整表情符號格式，並於 <code>/bot_steal</code> 新增後即時更新快取。</li>
         </ul>
       </article>
 
@@ -396,15 +267,15 @@
       </article>
     </div>
 
-    <!-- 下部居中放置文本“© 2026 炙彗JI器人”（16sp） -->
+    <!-- 底部置中放置文字「© 2026 炙彗JI器人」（16sp） -->
     <footer class="footer" id="home-footer">
       <span class="footer-line">© 2026 炙彗JI器人</span>
     </footer>
   </main>
 
-  <!-- 下部靠右放置 arrow_upward 液態玻璃圖標按鈕（回到最頂端，56dp） -->
+  <!-- 底部靠右放置 arrow_upward 液態玻璃圖示按鈕（回到最頂端，56dp） -->
   <button class="fab-back-to-top" id="back-to-top" type="button" aria-label="回到最頂端" title="回到最頂端">
-    <!-- Material Symbols Rounded: arrow_upward 圖標 -->
+    <!-- Material Symbols Rounded: arrow_upward 圖示 -->
     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M11.29 4.71a.9959.9959 0 0 1 1.41 0l6.59 6.59c.39.39.39 1.02 0 1.41-.39.39-1.02.39-1.41 0L13 7.83V19c0 .55-.45 1-1 1s-1-.45-1-1V7.83l-4.88 4.88c-.39.39-1.02.39-1.41 0-.39-.39-.39-1.02 0-1.41l6.58-6.59z"/>
     </svg>
@@ -449,7 +320,7 @@
       setupSpecularHighlight(backToTopBtn);
       document.querySelectorAll('.docs-stack > .card').forEach((card) => setupSpecularHighlight(card));
 
-      // arrow_upward 圖標按鈕：回到最頂端
+      // arrow_upward 圖示按鈕：回到最頂端
       if (backToTopBtn) {
         let isFabVisible = false;
         backToTopBtn.addEventListener('click', () => {
