@@ -5,6 +5,8 @@ import math
 import os
 import random
 import re
+import tempfile
+import threading
 from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -149,6 +151,7 @@ class LightweightGanhuaEngine:
     """極致輕量、零 AI 模型依賴的台灣幹話檢索引擎（TF-IDF + 萬用幹話保底池）。"""
 
     def __init__(self, data_path: str = "memes_data.json") -> None:
+        self._lock = threading.RLock()
         self.data_path: str = data_path
         self.resolved_data_path: str = _resolve_data_path(data_path)
         self.categorized_memes: List[Tuple[List[str], List[str]]] = []
@@ -162,40 +165,41 @@ class LightweightGanhuaEngine:
 
     def reload(self) -> int:
         """重新讀取 JSON 語料庫並重建字元級 TF-IDF 矩陣，回傳載入的主題組數。"""
-        self.resolved_data_path = _resolve_data_path(self.data_path)
-        with open(self.resolved_data_path, "r", encoding="utf-8") as fp:
-            payload: Dict[str, Any] = json.load(fp)
+        with self._lock:
+            self.resolved_data_path = _resolve_data_path(self.data_path)
+            with open(self.resolved_data_path, "r", encoding="utf-8") as fp:
+                payload: Dict[str, Any] = json.load(fp)
 
-        raw_categories = payload.get("categorized_memes", [])
-        parsed_categories: List[Tuple[List[str], List[str]]] = []
-        for item in raw_categories:
-            if not isinstance(item, dict):
-                continue
-            keywords = [str(kw).strip() for kw in item.get("keywords", []) if str(kw).strip()]
-            replies = [str(rep).strip() for rep in item.get("replies", []) if str(rep).strip()]
-            if keywords and replies:
-                parsed_categories.append((keywords, replies))
+            raw_categories = payload.get("categorized_memes", [])
+            parsed_categories: List[Tuple[List[str], List[str]]] = []
+            for item in raw_categories:
+                if not isinstance(item, dict):
+                    continue
+                keywords = [str(kw).strip() for kw in item.get("keywords", []) if str(kw).strip()]
+                replies = [str(rep).strip() for rep in item.get("replies", []) if str(rep).strip()]
+                if keywords and replies:
+                    parsed_categories.append((keywords, replies))
 
-        raw_fallbacks = payload.get("fallback_memes", [])
-        parsed_fallbacks = [str(rep).strip() for rep in raw_fallbacks if str(rep).strip()]
+            raw_fallbacks = payload.get("fallback_memes", [])
+            parsed_fallbacks = [str(rep).strip() for rep in raw_fallbacks if str(rep).strip()]
 
-        self.categorized_memes = parsed_categories
-        self.fallback_memes = parsed_fallbacks or list(FALLBACK_MEMES)
-        self.corpus_keys = [" ".join(keywords) for keywords, _ in self.categorized_memes]
+            self.categorized_memes = parsed_categories
+            self.fallback_memes = parsed_fallbacks or list(FALLBACK_MEMES)
+            self.corpus_keys = [" ".join(keywords) for keywords, _ in self.categorized_memes]
 
-        if not self.corpus_keys:
+            if not self.corpus_keys:
+                self.vectorizer = None
+                self.tfidf_matrix = None
+                self._fallback_tfidf = None
+                return 0
+
+            tfidf_engine = _PurePythonCharTfidf(ngram_range=(1, 2))
+            tfidf_engine.fit(self.corpus_keys)
+            self._fallback_tfidf = tfidf_engine
             self.vectorizer = None
             self.tfidf_matrix = None
-            self._fallback_tfidf = None
-            return 0
 
-        tfidf_engine = _PurePythonCharTfidf(ngram_range=(1, 2))
-        tfidf_engine.fit(self.corpus_keys)
-        self._fallback_tfidf = tfidf_engine
-        self.vectorizer = None
-        self.tfidf_matrix = None
-
-        return len(self.categorized_memes)
+            return len(self.categorized_memes)
 
     def _compute_similarities(self, cleaned_input: str) -> List[float]:
         """計算輸入字串與所有主題關鍵字的字元級餘弦相似度。"""
@@ -203,38 +207,152 @@ class LightweightGanhuaEngine:
             return []
         return self._fallback_tfidf.similarities(cleaned_input)
 
+    def match_reply(self, user_input: str, threshold: float = 0.30) -> Optional[str]:
+        """清理輸入並檢索分類幹話；命中門檻回傳對應幹話，否則回傳 None。"""
+        cleaned = clean_input_text(user_input)
+        if not cleaned:
+            return None
+
+        with self._lock:
+            similarities = self._compute_similarities(cleaned)
+            if similarities:
+                best_idx = max(range(len(similarities)), key=lambda idx: similarities[idx])
+                if similarities[best_idx] >= threshold:
+                    candidates = self.categorized_memes[best_idx][1]
+                    return random.choice(candidates)
+        return None
+
+    def fallback_reply(self) -> str:
+        """從萬用幹話保底池隨機抽取一句幹話。"""
+        with self._lock:
+            pool = self.fallback_memes or FALLBACK_MEMES
+            return random.choice(pool)
+
     def reply(self, user_input: str, threshold: float = 0.30) -> str:
         """清理輸入後進行語意檢索；達門檻回傳對應主題幹話，否則由保底池隨機抽句。"""
         cleaned = clean_input_text(user_input)
         if not cleaned:
             return EMPTY_INPUT_REPLY
 
-        similarities = self._compute_similarities(cleaned)
-        if similarities:
-            best_idx = max(range(len(similarities)), key=lambda idx: similarities[idx])
-            if similarities[best_idx] >= threshold:
-                candidates = self.categorized_memes[best_idx][1]
-                return random.choice(candidates)
+        with self._lock:
+            matched = self.match_reply(cleaned, threshold=threshold)
+            if matched is not None:
+                return matched
+            return self.fallback_reply()
 
-        return random.choice(self.fallback_memes)
+    def add_categorized_meme(self, keywords: Sequence[str], reply_text: str) -> bool:
+        """將新關鍵字組與幹話回覆原子寫入語料 JSON 並即時重載索引。"""
+        raw_keywords = [keywords] if isinstance(keywords, str) else list(keywords)
+        cleaned_keywords: List[str] = []
+        seen_lower: set[str] = set()
+        for kw in raw_keywords:
+            kw_clean = str(kw).strip()
+            if not kw_clean or len(kw_clean) > 40:
+                continue
+            kw_lower = kw_clean.lower()
+            if kw_lower in seen_lower:
+                continue
+            seen_lower.add(kw_lower)
+            cleaned_keywords.append(kw_clean)
+            if len(cleaned_keywords) >= 12:
+                break
+
+        cleaned_reply = str(reply_text or "").strip()
+        if not cleaned_keywords or not cleaned_reply:
+            return False
+
+        with self._lock:
+            self.resolved_data_path = _resolve_data_path(self.data_path)
+            target_path = self.resolved_data_path
+
+            if os.path.exists(target_path):
+                with open(target_path, "r", encoding="utf-8") as fp:
+                    loaded = json.load(fp)
+                payload: Dict[str, Any] = loaded if isinstance(loaded, dict) else {}
+            else:
+                payload = {}
+
+            raw_categories = payload.get("categorized_memes")
+            if not isinstance(raw_categories, list):
+                raw_categories = []
+            raw_fallbacks = payload.get("fallback_memes")
+            if not isinstance(raw_fallbacks, list):
+                raw_fallbacks = list(self.fallback_memes)
+
+            payload["categorized_memes"] = raw_categories
+            payload["fallback_memes"] = raw_fallbacks
+
+            target_kw_set = {kw.lower() for kw in cleaned_keywords}
+            merged = False
+            for item in raw_categories:
+                if not isinstance(item, dict):
+                    continue
+                item_keywords = item.get("keywords")
+                if not isinstance(item_keywords, list):
+                    continue
+                existing_kw_set = {str(k).strip().lower() for k in item_keywords if str(k).strip()}
+                if existing_kw_set == target_kw_set:
+                    existing_replies = item.get("replies")
+                    if not isinstance(existing_replies, list):
+                        existing_replies = []
+                        item["replies"] = existing_replies
+                    if cleaned_reply not in [str(r).strip() for r in existing_replies]:
+                        existing_replies.append(cleaned_reply)
+                    merged = True
+                    break
+
+            if not merged:
+                raw_categories.append({
+                    "keywords": cleaned_keywords,
+                    "replies": [cleaned_reply],
+                })
+
+            parent_dir = os.path.dirname(os.path.abspath(target_path)) or "."
+            os.makedirs(parent_dir, exist_ok=True)
+            tmp_path: Optional[str] = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=parent_dir,
+                    prefix=".memes_tmp_",
+                    suffix=".json",
+                    delete=False,
+                ) as tmp_fp:
+                    tmp_path = tmp_fp.name
+                    json.dump(payload, tmp_fp, ensure_ascii=False, indent=2)
+                    tmp_fp.write("\n")
+                    tmp_fp.flush()
+                os.replace(tmp_path, target_path)
+            except Exception:
+                if tmp_path and os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                raise
+
+            self.reload()
+            return True
 
     def random_reply(self) -> str:
         """從所有分類幹話與萬用保底池中隨機抽取一句幹話。"""
-        pool: List[str] = []
-        seen: set[str] = set()
-        for _, replies in self.categorized_memes:
-            for item in replies:
+        with self._lock:
+            pool: List[str] = []
+            seen: set[str] = set()
+            for _, replies in self.categorized_memes:
+                for item in replies:
+                    if item not in seen:
+                        seen.add(item)
+                        pool.append(item)
+            for item in self.fallback_memes:
                 if item not in seen:
                     seen.add(item)
                     pool.append(item)
-        for item in self.fallback_memes:
-            if item not in seen:
-                seen.add(item)
-                pool.append(item)
 
-        if not pool:
-            return random.choice(FALLBACK_MEMES)
-        return random.choice(pool)
+            if not pool:
+                return random.choice(FALLBACK_MEMES)
+            return random.choice(pool)
 
 
 # 保留相容別名，避免舊有匯入中斷
