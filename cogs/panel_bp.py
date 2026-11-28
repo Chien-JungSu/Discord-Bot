@@ -65,6 +65,8 @@ from cogs.database import (
     grant_profile_permission,
     revoke_profile_permission,
     has_profile_permission,
+    get_user_profile_by_user_id,
+    get_user_profile_by_username,
     get_support_tickets,
     update_support_ticket_status,
     is_user_blocked,
@@ -527,9 +529,8 @@ def dev_login():
 # 控制面板主要頁面 (Control Panel HTML)
 # ==============================================================================
 
-@panel_bp.route('/panel')
-def control_panel():
-    """官網控制面板核心頁面。"""
+def _render_control_panel(panel_section: str = 'home'):
+    """官網控制面板共用渲染函式（支援 /panel、/panel/guild、/panel/personal、/panel/owner）。"""
     user = session.get('user')
     is_owner = is_current_user_owner()
 
@@ -546,19 +547,78 @@ def control_panel():
         "&permissions=8&integration_type=0&scope=bot+applications.commands"
     )
 
-    can_edit_profile = has_profile_permission(user.get('id')) if user else False
+    can_edit_profile = False
+    personal_profile = {
+        'authorized': False,
+        'has_existing': False,
+        'profile_url': '/profile',
+        'latest_ticket': None,
+    }
+    if user:
+        uid = str(user.get('id', '')).strip()
+        uname = str(user.get('username', '')).strip().lstrip('@').lower()
+        existing_prof = get_user_profile_by_user_id(uid) if uid else None
+        if not existing_prof and uname:
+            existing_prof = get_user_profile_by_username(uname)
+        can_edit_profile = bool(has_profile_permission(uid) or existing_prof)
+        target_uname = str(
+            existing_prof.get('username') if existing_prof and existing_prof.get('username') else uname
+        ).strip().lower()
+        profile_url = f"/profile/@{target_uname}" if target_uname else "/profile"
+        latest_ticket = None
+        if not can_edit_profile and uid:
+            user_tickets = [
+                t for t in get_support_tickets(category='profile_request')
+                if str(t.get('user_id', '')).strip() == uid
+            ]
+            if user_tickets:
+                latest_ticket = max(user_tickets, key=lambda x: int(x.get('id') or 0))
+        personal_profile = {
+            'authorized': can_edit_profile,
+            'has_existing': bool(existing_prof),
+            'profile_url': profile_url,
+            'latest_ticket': latest_ticket,
+        }
 
     return render_template(
         'panel.html',
         user=user,
         is_owner=is_owner,
         can_edit_profile=can_edit_profile,
+        personal_profile=personal_profile,
+        panel_section=panel_section,
         guilds=guilds,
         client_id=DISCORD_CLIENT_ID,
         invite_url=invite_url,
         owner_guild_id=str(get_owner_guild_id()) if get_owner_guild_id() else None,
         ai_models=AI_PROVIDER_MODELS,
     )
+
+
+@panel_bp.route('/panel')
+def control_panel():
+    """控制面板首頁（雙入口導覽：伺服器設定 / 個人設定）。"""
+    return _render_control_panel('home')
+
+
+@panel_bp.route('/panel/guild')
+def control_panel_guild():
+    """控制面板：伺服器設定子頁。"""
+    return _render_control_panel('guild')
+
+
+@panel_bp.route('/panel/personal')
+def control_panel_personal():
+    """控制面板：個人設定子頁（包含個人檔案與個人歌單）。"""
+    return _render_control_panel('personal')
+
+
+@panel_bp.route('/panel/owner')
+def control_panel_owner():
+    """控制面板：管理員設定子頁（僅限機器人擁有者）。"""
+    if session.get('user') and not is_current_user_owner():
+        return redirect(url_for('panel.control_panel'))
+    return _render_control_panel('owner')
 
 
 # ==============================================================================

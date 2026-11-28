@@ -26,12 +26,18 @@
   const activeServerDisplay = document.getElementById('active-server-display');
   const activeServerIdDisplay = document.getElementById('active-server-id-display');
   const btnSwitchOwner = document.getElementById('btn-switch-owner');
+  const viewPanelHome = document.getElementById('view-panel-home');
+  const hubCardGuild = document.getElementById('hub-card-guild');
+  const hubCardPersonal = document.getElementById('hub-card-personal');
+  const btnBackFromGuildList = document.getElementById('btn-back-from-guild-list');
   const viewServerSelection = document.getElementById('view-server-selection');
   const viewServerSettings = document.getElementById('view-server-settings');
   const btnBackToServers = document.getElementById('btn-back-to-servers');
+  const btnDropdownPanel = document.getElementById('btn-dropdown-panel');
   const btnDropdownOwner = document.getElementById('btn-dropdown-owner');
   const btnDropdownPersonal = document.getElementById('btn-dropdown-personal');
   const btnEmptyOpenPersonal = document.getElementById('btn-empty-open-personal');
+  const personalSubtabBtns = document.querySelectorAll('.personal-subtab-btn');
 
   const modalConfirm = document.getElementById('modal-confirm-clear');
   const modalConfirmTitle = document.getElementById('modal-confirm-title');
@@ -321,21 +327,117 @@
     setUnsavedBarVisible(dirty);
   }
 
-  // ---------- 視圖切換與返回伺服器清單 ----------
-  function returnToServerSelection() {
+  // ---------- 深層錨點與視圖切換輔助 ----------
+  const GUILD_TAB_TO_SLUG = {
+    'tab-welcome': 'welcome',
+    'tab-music': 'music',
+    'tab-auto-reply': 'auto-reply',
+    'tab-reaction-roles': 'reaction-roles',
+    'tab-ai': 'ai',
+    'tab-manage': 'manage',
+    'tab-commands': 'commands',
+  };
+  const SLUG_TO_GUILD_TAB = Object.fromEntries(
+    Object.entries(GUILD_TAB_TO_SLUG).map(([tabId, slug]) => [slug, tabId])
+  );
+
+  const OWNER_SUBTAB_TO_SLUG = {
+    'owner-sub-economy-base': 'economy-base',
+    'owner-sub-economy-games': 'economy-games',
+    'owner-sub-users': 'users',
+    'owner-sub-profile-auth': 'profile-auth',
+    'owner-sub-blocked-users': 'blocked-users',
+    'owner-sub-ai-guilds': 'ai-guilds',
+    'owner-sub-bot-defaults': 'bot-defaults',
+    'owner-sub-status-rotation': 'status-rotation',
+    'owner-sub-reload': 'reload',
+    'owner-sub-sync': 'sync',
+    'owner-sub-quota': 'quota',
+  };
+  const SLUG_TO_OWNER_SUBTAB = Object.fromEntries(
+    Object.entries(OWNER_SUBTAB_TO_SLUG).map(([subId, slug]) => [slug, subId])
+  );
+
+  function updatePanelUrl(targetUrl, { push = false } = {}) {
+    if (!targetUrl || typeof history === 'undefined') return;
+    const currentFull = `${window.location?.pathname || ''}${window.location?.hash || ''}`;
+    if (currentFull === targetUrl) return;
+    if (push && typeof history.pushState === 'function') {
+      history.pushState(null, '', targetUrl);
+    } else if (typeof history.replaceState === 'function') {
+      history.replaceState(null, '', targetUrl);
+    }
+  }
+
+  function setBackButtonLabel(labelText) {
+    if (!btnBackToServers) return;
+    const labelSpan = btnBackToServers.querySelector ? btnBackToServers.querySelector('span') : null;
+    if (labelSpan) {
+      labelSpan.textContent = labelText;
+    }
+  }
+
+  function openPanelHome({ updateUrl = true, push = false } = {}) {
+    if (!viewPanelHome) {
+      returnToServerSelection();
+      return;
+    }
+    viewPanelHome.style.display = 'block';
+    if (viewServerSelection) viewServerSelection.style.display = 'none';
+    if (viewServerSettings) {
+      viewServerSettings.style.display = 'none';
+      viewServerSettings.classList.remove('owner-mode');
+      viewServerSettings.classList.remove('personal-mode');
+    }
+    if (botInviteBanner) botInviteBanner.style.display = 'none';
+    currentGuildId = null;
+    currentGuildName = '';
+    serverChips.forEach((c) => c.classList.remove('active'));
+    setUnsavedBarVisible(false);
+    if (updateUrl) {
+      updatePanelUrl('/panel', { push });
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function openGuildSelectionView({ updateUrl = true, push = false } = {}) {
+    if (viewPanelHome) viewPanelHome.style.display = 'none';
     if (viewServerSettings) {
       viewServerSettings.style.display = 'none';
       viewServerSettings.classList.remove('owner-mode');
       viewServerSettings.classList.remove('personal-mode');
     }
     if (viewServerSelection) viewServerSelection.style.display = 'block';
+    if (botInviteBanner) botInviteBanner.style.display = 'none';
     currentGuildId = null;
     currentGuildName = '';
     serverChips.forEach((c) => c.classList.remove('active'));
     setUnsavedBarVisible(false);
-    if (window.location.hash) {
-      history.replaceState(null, '', window.location.pathname);
+    if (updateUrl) {
+      updatePanelUrl('/panel/guild', { push });
     }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function returnToServerSelection() {
+    if (viewServerSettings && (viewServerSettings.classList.contains('personal-mode') || viewServerSettings.classList.contains('owner-mode')) && viewPanelHome) {
+      openPanelHome({ updateUrl: true, push: true });
+      return;
+    }
+    if (viewServerSelection) {
+      openGuildSelectionView({ updateUrl: true, push: Boolean(viewPanelHome) });
+      return;
+    }
+    if (viewServerSettings) {
+      viewServerSettings.style.display = 'none';
+      viewServerSettings.classList.remove('owner-mode');
+      viewServerSettings.classList.remove('personal-mode');
+    }
+    currentGuildId = null;
+    currentGuildName = '';
+    serverChips.forEach((c) => c.classList.remove('active'));
+    setUnsavedBarVisible(false);
+    updatePanelUrl('/panel', { push: false });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -353,7 +455,71 @@
     }
   }
 
-  function openSettingsViewForOwner() {
+  function syncOwnerActivePaneHeader(activeBtn) {
+    const btn = activeBtn || document.querySelector('#sidebar-owner-nav .owner-subtab-btn.active');
+    if (!btn) return;
+    const tagEl = document.getElementById('owner-active-tag');
+    const titleEl = document.getElementById('owner-active-title');
+    const tag = btn.getAttribute('data-tag');
+    const title = btn.getAttribute('data-title');
+    if (tagEl && tag) tagEl.textContent = tag;
+    if (titleEl && title) titleEl.textContent = title;
+  }
+
+  function activateOwnerSubtab(subtabId, { updateUrl = true, push = false, scrollSectionId = null } = {}) {
+    const ownerBtns = document.querySelectorAll('.owner-subtab-btn');
+    const ownerPanes = document.querySelectorAll('.owner-subpane');
+    let targetBtn = subtabId
+      ? Array.from(ownerBtns).find((b) => b.getAttribute('data-subtab') === subtabId)
+      : Array.from(ownerBtns).find((b) => b.classList.contains('active'));
+    if (!targetBtn && ownerBtns.length > 0) {
+      targetBtn = ownerBtns[0];
+    }
+    const resolvedSubtab = targetBtn ? targetBtn.getAttribute('data-subtab') : (subtabId || 'owner-sub-economy-base');
+
+    if (ownerBtns.length > 0) {
+      ownerBtns.forEach((b) => b.classList.toggle('active', b === targetBtn));
+    }
+    if (ownerPanes.length > 0) {
+      ownerPanes.forEach((p) => p.classList.toggle('active', p.id === resolvedSubtab));
+    }
+
+    syncOwnerActivePaneHeader(targetBtn);
+
+    if (resolvedSubtab === 'owner-sub-ai-guilds' && typeof loadOwnerAiGuilds === 'function') {
+      loadOwnerAiGuilds();
+    } else if (resolvedSubtab === 'owner-sub-bot-defaults' && typeof loadOwnerBotDefaults === 'function') {
+      loadOwnerBotDefaults();
+    } else if (resolvedSubtab === 'owner-sub-status-rotation' && typeof loadOwnerStatusRotation === 'function') {
+      loadOwnerStatusRotation();
+    } else if (resolvedSubtab === 'owner-sub-profile-auth' && typeof loadOwnerProfileAuthData === 'function') {
+      loadOwnerProfileAuthData();
+    } else if (resolvedSubtab === 'owner-sub-blocked-users' && typeof loadOwnerBlockedUsers === 'function') {
+      loadOwnerBlockedUsers();
+    }
+
+    if (updateUrl) {
+      const slug = scrollSectionId === 'owner-profile-applications-section'
+        ? 'profile-applications'
+        : (OWNER_SUBTAB_TO_SLUG[resolvedSubtab] || 'economy-base');
+      updatePanelUrl(`/panel/owner#${slug}`, { push });
+    }
+
+    if (scrollSectionId) {
+      const secEl = document.getElementById(scrollSectionId);
+      if (secEl && typeof secEl.scrollIntoView === 'function') {
+        setTimeout(() => secEl.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      }
+    }
+    checkUnsavedChanges();
+  }
+
+  function openSettingsViewForOwner(subtabId = null, { updateUrl = true, push = false, scrollSectionId = null } = {}) {
+    if (!document.getElementById('tab-owner') && viewPanelHome) {
+      openPanelHome({ updateUrl: true, push: false });
+      return;
+    }
+    if (viewPanelHome) viewPanelHome.style.display = 'none';
     if (viewServerSelection) viewServerSelection.style.display = 'none';
     if (viewServerSettings) {
       viewServerSettings.style.display = 'block';
@@ -362,14 +528,22 @@
     }
     if (botInviteBanner) botInviteBanner.style.display = 'none';
 
+    setBackButtonLabel('返回控制面板');
     if (activeServerDisplay) activeServerDisplay.textContent = '👑 炙彗JI器人 (管理員設定)';
     if (activeServerIdDisplay) activeServerIdDisplay.textContent = '系統管理專區';
 
-    switchTab('tab-owner');
+    switchTab('tab-owner', { updateUrl: false });
+    activateOwnerSubtab(subtabId, { updateUrl, push, scrollSectionId });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  function openSettingsViewForPersonal() {
+  function openSettingsViewForPersonal(subTab = 'tab-personal-profile', { updateUrl = true, push = false, scrollTarget = null } = {}) {
+    let resolvedTab = subTab || 'tab-personal-profile';
+    if (resolvedTab === 'tab-personal-profile' && !document.getElementById('tab-personal-profile')) {
+      resolvedTab = 'tab-personal';
+    }
+
+    if (viewPanelHome) viewPanelHome.style.display = 'none';
     if (viewServerSelection) viewServerSelection.style.display = 'none';
     if (viewServerSettings) {
       viewServerSettings.style.display = 'block';
@@ -378,36 +552,84 @@
     }
     if (botInviteBanner) botInviteBanner.style.display = 'none';
 
-    if (activeServerDisplay) activeServerDisplay.textContent = '🎵 個人設定 (歌單管理)';
-    if (activeServerIdDisplay) activeServerIdDisplay.textContent = '個人專屬設定中心';
+    setBackButtonLabel('返回控制面板');
+    if (activeServerDisplay) activeServerDisplay.textContent = '👤 個人設定';
+    if (activeServerIdDisplay) activeServerIdDisplay.textContent = '個人檔案與音樂歌單';
 
-    history.replaceState(null, '', `${window.location.pathname}#personal`);
-    switchTab('tab-personal');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    personalSubtabBtns.forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-personal-tab') === resolvedTab);
+    });
+
+    if (updateUrl) {
+      const anchor = scrollTarget === 'personal-saved-card'
+        ? 'saved-playlists'
+        : (resolvedTab === 'tab-personal' ? 'playlist' : 'profile');
+      updatePanelUrl(`/panel/personal#${anchor}`, { push });
+    }
+
+    switchTab(resolvedTab, { updateUrl: false });
+    if (scrollTarget) {
+      const el = document.getElementById(scrollTarget);
+      if (el && typeof el.scrollIntoView === 'function') {
+        setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      }
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   }
 
+  function bindSpaLink(linkEl, handler) {
+    if (!linkEl) return;
+    linkEl.addEventListener('click', (e) => {
+      if (e && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (typeof e.button === 'number' && e.button !== 0))) {
+        return;
+      }
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      handler();
+    });
+  }
+
+  bindSpaLink(hubCardGuild, () => openGuildSelectionView({ updateUrl: true, push: true }));
+  bindSpaLink(hubCardPersonal, () => openSettingsViewForPersonal('tab-personal-profile', { updateUrl: true, push: true }));
+  bindSpaLink(btnBackFromGuildList, () => openPanelHome({ updateUrl: true, push: true }));
+  bindSpaLink(btnDropdownPanel, () => {
+    closeTopbarUserDropdown();
+    openPanelHome({ updateUrl: true, push: true });
+  });
+
   if (btnDropdownOwner) {
-    btnDropdownOwner.addEventListener('click', () => {
+    btnDropdownOwner.addEventListener('click', (e) => {
+      if (e && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (typeof e.button === 'number' && e.button !== 0))) {
+        return;
+      }
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
       closeTopbarUserDropdown();
-      openSettingsViewForOwner();
+      openSettingsViewForOwner(null, { updateUrl: true, push: true });
     });
   }
 
   if (btnDropdownPersonal) {
     btnDropdownPersonal.addEventListener('click', () => {
       closeTopbarUserDropdown();
-      openSettingsViewForPersonal();
+      openSettingsViewForPersonal('tab-personal', { updateUrl: true, push: true });
     });
   }
 
   if (btnEmptyOpenPersonal) {
     btnEmptyOpenPersonal.addEventListener('click', () => {
-      openSettingsViewForPersonal();
+      openSettingsViewForPersonal('tab-personal', { updateUrl: true, push: true });
     });
   }
 
+  personalSubtabBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetTab = btn.getAttribute('data-personal-tab') || 'tab-personal-profile';
+      openSettingsViewForPersonal(targetTab, { updateUrl: true, push: false });
+    });
+  });
+
   // ---------- Tab 切換邏輯 ----------
-  function switchTab(tabId) {
+  function switchTab(tabId, { updateUrl = true } = {}) {
     navTabs.forEach((tab) => {
       if (tab.getAttribute('data-tab') === tabId) {
         tab.classList.add('active');
@@ -423,6 +645,12 @@
         pane.classList.remove('active');
       }
     });
+
+    // 若切換到伺服器設定子分頁，同步更新 URL 深層錨點
+    if (updateUrl && currentGuildId && GUILD_TAB_TO_SLUG[tabId]) {
+      const slug = GUILD_TAB_TO_SLUG[tabId];
+      updatePanelUrl(`/panel/guild#guild-${currentGuildId}/${slug}`, { push: false });
+    }
 
     // 若切換到擁有者專區，自動載入擁有者設定資料
     if (tabId === 'tab-owner') {
@@ -447,16 +675,18 @@
 
   if (btnSwitchOwner) {
     btnSwitchOwner.addEventListener('click', () => {
-      openSettingsViewForOwner();
+      openSettingsViewForOwner(null, { updateUrl: true, push: true });
     });
   }
 
   // ---------- 伺服器切換邏輯 ----------
-  function selectGuild(chip) {
+  function selectGuild(chip, { initialTab = 'tab-welcome', updateUrl = true, push = false } = {}) {
     serverChips.forEach((c) => c.classList.remove('active'));
     chip.classList.add('active');
 
-    currentGuildId = chip.getAttribute('data-guild-id');
+    const nextGuildId = chip.getAttribute('data-guild-id');
+    const isSameGuild = Boolean(currentGuildId && String(currentGuildId) === String(nextGuildId));
+    currentGuildId = nextGuildId;
     currentGuildName = chip.getAttribute('data-guild-name');
     const botInGuild = chip.getAttribute('data-bot-in') === 'true';
 
@@ -468,6 +698,7 @@
     }
 
     // 切換視圖至伺服器設定畫面
+    if (viewPanelHome) viewPanelHome.style.display = 'none';
     if (viewServerSelection) viewServerSelection.style.display = 'none';
     if (viewServerSettings) {
       viewServerSettings.style.display = 'block';
@@ -475,14 +706,22 @@
       viewServerSettings.classList.remove('personal-mode');
     }
 
-    // 載入該伺服器的即時設定與頻道清單
-    switchTab('tab-welcome');
-    loadGuildData(currentGuildId);
+    setBackButtonLabel('返回伺服器選擇');
+
+    const resolvedTab = (initialTab && GUILD_TAB_TO_SLUG[initialTab]) ? initialTab : 'tab-welcome';
+    switchTab(resolvedTab, { updateUrl: false });
+    if (updateUrl && currentGuildId) {
+      const slug = GUILD_TAB_TO_SLUG[resolvedTab] || 'welcome';
+      updatePanelUrl(`/panel/guild#guild-${currentGuildId}/${slug}`, { push });
+    }
+    if (!isSameGuild) {
+      loadGuildData(currentGuildId);
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   serverChips.forEach((chip) => {
-    chip.addEventListener('click', () => selectGuild(chip));
+    chip.addEventListener('click', () => selectGuild(chip, { push: true }));
   });
 
   // ---------- 載入伺服器資料與各模組設定 ----------
@@ -2520,33 +2759,11 @@
 
   // 擁有者子分頁切換
   const ownerSubtabBtns = document.querySelectorAll('.owner-subtab-btn');
-  const ownerSubpanes = document.querySelectorAll('.owner-subpane');
 
   ownerSubtabBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
-      ownerSubtabBtns.forEach((b) => b.classList.remove('active'));
-      ownerSubpanes.forEach((p) => p.classList.remove('active'));
-
-      btn.classList.add('active');
       const targetSub = btn.getAttribute('data-subtab');
-      const targetPane = document.getElementById(targetSub);
-      if (targetPane) targetPane.classList.add('active');
-      if (targetSub === 'owner-sub-ai-guilds') {
-        loadOwnerAiGuilds();
-      }
-      if (targetSub === 'owner-sub-bot-defaults') {
-        loadOwnerBotDefaults();
-      }
-      if (targetSub === 'owner-sub-status-rotation') {
-        loadOwnerStatusRotation();
-      }
-      if (targetSub === 'owner-sub-profile-auth') {
-        loadOwnerProfileAuthData();
-      }
-      if (targetSub === 'owner-sub-blocked-users') {
-        loadOwnerBlockedUsers();
-      }
-      checkUnsavedChanges();
+      activateOwnerSubtab(targetSub, { updateUrl: true, push: false });
     });
   });
 
@@ -3745,13 +3962,187 @@
   }
 
   // ============================================================================
-  // 6. 個人主頁授權與申請審核 (讀取、發放、撤銷、快捷授權)
+  // 6. 個人主頁授權與申請審核 (讀取、發放、撤銷、快捷授權、搜尋與 UTC+8 時間)
   // ============================================================================
 
+  let cachedProfilePermissions = [];
+  let cachedProfileApplications = [];
+  let cachedBlockedUsers = [];
+  let activeAppStatusFilter = 'all';
+  const AUTH_LIST_PAGE_SIZE = 10;
+  let permissionsCurrentPage = 1;
+  let applicationsCurrentPage = 1;
+  let activeAuthDetailContext = null;
+  let lastAuthDetailTrigger = null;
+
+  /**
+   * 計算受控數量的分頁頁碼序列（最多 7 個槽位，超出以 ellipsis 省略）。
+   * 確保頁面數量多時不溢位、不產生滾動條。
+   */
+  function buildPaginationItems(currentPage, totalPages) {
+    if (totalPages <= 7) {
+      return Array.from({ length: totalPages }, (_, i) => i + 1);
+    }
+    if (currentPage <= 4) {
+      return [1, 2, 3, 4, 5, 'ellipsis', totalPages];
+    }
+    if (currentPage >= totalPages - 3) {
+      return [1, 'ellipsis', totalPages - 4, totalPages - 3, totalPages - 2, totalPages - 1, totalPages];
+    }
+    return [1, 'ellipsis', currentPage - 1, currentPage, currentPage + 1, 'ellipsis', totalPages];
+  }
+
+  function createSharedPaginationButton({ label, className, disabled = false, active = false, targetPage = null, action = null, title = '', onSelectPage }) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `${className}${active ? ' active' : ''}`;
+    btn.textContent = label;
+    btn.disabled = Boolean(disabled);
+    if (title) btn.title = title;
+    if (action) btn.setAttribute('data-page-action', action);
+    if (targetPage !== null) btn.setAttribute('data-page', String(targetPage));
+    if (active) btn.setAttribute('aria-current', 'page');
+
+    if (!disabled && targetPage !== null && typeof onSelectPage === 'function') {
+      btn.addEventListener('click', () => {
+        onSelectPage(targetPage);
+      });
+    }
+    return btn;
+  }
+
+  function renderPaginationBar(paginationEl, { currentPage, totalItems, totalPages, onPageChange }) {
+    if (!paginationEl) return;
+
+    paginationEl.innerHTML = '';
+    if (totalItems <= 0) {
+      paginationEl.hidden = true;
+      return;
+    }
+
+    paginationEl.hidden = false;
+    const isFirst = currentPage <= 1;
+    const isLast = currentPage >= totalPages;
+
+    paginationEl.appendChild(
+      createSharedPaginationButton({
+        label: '上一頁',
+        className: 'btn-page-nav',
+        disabled: isFirst,
+        targetPage: Math.max(1, currentPage - 1),
+        action: 'prev',
+        title: '前往上一頁',
+        onSelectPage: (p) => {
+          if (p !== currentPage) onPageChange(p);
+        },
+      })
+    );
+
+    const items = buildPaginationItems(currentPage, totalPages);
+    items.forEach((item) => {
+      if (item === 'ellipsis') {
+        const span = document.createElement('span');
+        span.className = 'pagination-ellipsis';
+        span.textContent = '…';
+        span.setAttribute('aria-hidden', 'true');
+        paginationEl.appendChild(span);
+      } else {
+        paginationEl.appendChild(
+          createSharedPaginationButton({
+            label: String(item),
+            className: 'btn-page-num',
+            active: item === currentPage,
+            targetPage: item,
+            title: `第 ${item} 頁`,
+            onSelectPage: (p) => {
+              if (p !== currentPage) onPageChange(p);
+            },
+          })
+        );
+      }
+    });
+
+    paginationEl.appendChild(
+      createSharedPaginationButton({
+        label: '下一頁',
+        className: 'btn-page-nav',
+        disabled: isLast,
+        targetPage: Math.min(totalPages, currentPage + 1),
+        action: 'next',
+        title: '前往下一頁',
+        onSelectPage: (p) => {
+          if (p !== currentPage) onPageChange(p);
+        },
+      })
+    );
+  }
+
+  function formatUtc8Timestamp(rawTs) {
+    if (!rawTs) return '—';
+    const str = String(rawTs).trim();
+    if (!str || str === '剛剛') return str || '—';
+    // 後端未帶 Z/+ 偏移時已是轉換過之 "YYYY-MM-DD HH:MM:SS" UTC+8 字串
+    if (!/[zZ]|[+-]\d{2}:?\d{2}$/.test(str)) {
+      return str;
+    }
+    try {
+      const parsed = new Date(str);
+      if (Number.isNaN(parsed.getTime())) return str;
+      return new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'Asia/Taipei',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }).format(parsed);
+    } catch (e) {
+      return str;
+    }
+  }
+
+  function updateAuthOverviewStats() {
+    const authCountEl = document.getElementById('stat-auth-count');
+    const pendingCountEl = document.getElementById('stat-pending-app-count');
+    const blockedCountEl = document.getElementById('stat-blocked-count');
+    if (authCountEl) authCountEl.textContent = String(cachedProfilePermissions.length);
+    if (pendingCountEl) {
+      const pendingNum = cachedProfileApplications.filter((a) => a.status === 'pending').length;
+      pendingCountEl.textContent = String(pendingNum);
+    }
+    if (blockedCountEl) blockedCountEl.textContent = String(cachedBlockedUsers.length);
+  }
+
+  async function copyDiscordIdText(uid) {
+    if (!uid) return;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(uid);
+        showToast(`已複製 Discord ID：${uid}`, 'info');
+      }
+    } catch (e) {}
+  }
+
+  function refreshFilteredPermissions(resetPage = false) {
+    if (resetPage) permissionsCurrentPage = 1;
+    renderProfilePermissionsTable(cachedProfilePermissions);
+  }
+
+  function refreshFilteredApplications(resetPage = false) {
+    if (resetPage) applicationsCurrentPage = 1;
+    renderProfileApplicationsTable(cachedProfileApplications);
+  }
+
+  function refreshFilteredBlockedUsers() {
+    renderBlockedUsersTable(cachedBlockedUsers);
+  }
+
   async function loadOwnerProfileAuthData() {
-    const tbodyPerms = document.getElementById('tbody-profile-permissions');
-    const tbodyApps = document.getElementById('tbody-profile-applications');
-    if (!tbodyPerms && !tbodyApps) return;
+    const listPerms = document.getElementById('list-profile-permissions');
+    const listApps = document.getElementById('list-profile-applications');
+    if (!listPerms && !listApps) return;
 
     try {
       const res = await fetch('/api/panel/owner/profile-permissions');
@@ -3762,267 +4153,494 @@
         return;
       }
 
-      renderProfilePermissionsTable(data.permissions || []);
-      renderProfileApplicationsTable(data.applications || []);
+      cachedProfilePermissions = Array.isArray(data.permissions) ? data.permissions : [];
+      cachedProfileApplications = Array.isArray(data.applications) ? data.applications : [];
+      updateAuthOverviewStats();
+      renderProfilePermissionsTable(cachedProfilePermissions);
+      renderProfileApplicationsTable(cachedProfileApplications);
+
+      // 若詳情彈窗開啟中，重新同步最新資料
+      if (activeAuthDetailContext && document.getElementById('modal-auth-detail')?.style.display === 'flex') {
+        if (activeAuthDetailContext.kind === 'permission') {
+          const fresh = cachedProfilePermissions.find((item) => String(item.user_id) === String(activeAuthDetailContext.data.user_id));
+          if (fresh) openPermissionDetailModal(fresh, lastAuthDetailTrigger);
+        } else if (activeAuthDetailContext.kind === 'application') {
+          const fresh = cachedProfileApplications.find((item) => String(item.id) === String(activeAuthDetailContext.data.id));
+          if (fresh) openApplicationDetailModal(fresh, lastAuthDetailTrigger);
+        }
+      }
     } catch (err) {
       console.error(err);
-      if (tbodyPerms) tbodyPerms.innerHTML = '<tr><td colspan="5" style="text-align:center; color:#f87171;">連線錯誤，無法載入名單</td></tr>';
-      if (tbodyApps) tbodyApps.innerHTML = '<tr><td colspan="5" style="text-align:center; color:#f87171;">連線錯誤，無法載入申請</td></tr>';
+      if (listPerms) listPerms.innerHTML = '<div class="empty-state" style="color:#f87171;">連線錯誤，無法載入名單</div>';
+      if (listApps) listApps.innerHTML = '<div class="empty-state" style="color:#f87171;">連線錯誤，無法載入申請</div>';
     }
   }
 
-  function renderProfilePermissionsTable(permissions) {
-    const tbody = document.getElementById('tbody-profile-permissions');
-    if (!tbody) return;
+  function syncAuthSectionStructure() {
+    const permList = document.getElementById('list-profile-permissions');
+    const permSection = permList && permList.parentNode;
+    if (permSection && typeof permSection.querySelector === 'function') {
+      const permHeader = permSection.querySelector('.auth-records-header-bar');
+      if (permHeader) {
+        permHeader.innerHTML = '<span>使用者</span><span>Discord ID</span><span>備註</span><span class="col-action">詳情</span>';
+      }
+    }
 
-    if (!permissions || permissions.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color: var(--muted); padding: 18px;">目前尚未手動授權任何使用者（管理員預設具備權限）。</td></tr>';
+    const appList = document.getElementById('list-profile-applications');
+    const appSection = appList && appList.parentNode;
+    if (appSection) {
+      if (appSection.classList && typeof appSection.classList.add === 'function') {
+        appSection.classList.add('is-applications');
+      }
+      if (typeof appSection.querySelector === 'function') {
+        const appHeader = appSection.querySelector('.auth-records-header-bar');
+        if (appHeader) {
+          appHeader.innerHTML = '<span>單據編號</span><span>使用者</span><span>Discord ID</span><span class="col-action">詳情</span>';
+        }
+      }
+    }
+
+    const searchAppEl = document.getElementById('input-search-applications');
+    if (searchAppEl) {
+      searchAppEl.placeholder = '搜尋單據編號、申請者、ID 或理由...';
+    }
+  }
+
+  syncAuthSectionStructure();
+
+  function renderProfilePermissionsTable(permissions) {
+    syncAuthSectionStructure();
+    const listEl = document.getElementById('list-profile-permissions');
+    const paginationEl = document.getElementById('profile-permissions-pagination');
+    if (!listEl) return;
+
+    const searchInput = document.getElementById('input-search-permissions');
+    const q = searchInput && searchInput.value ? searchInput.value.trim().toLowerCase() : '';
+    const filtered = (permissions || []).filter((p) => {
+      if (!q) return true;
+      const hay = `${p.user_id || ''} ${p.username || ''} ${p.display_name || ''} ${p.note || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    if (!filtered.length) {
+      permissionsCurrentPage = 1;
+      const emptyMsg = q ? '找不到符合搜尋條件的授權使用者。' : '目前尚未手動授權任何使用者（管理員預設具備權限）。';
+      listEl.innerHTML = `<div class="empty-state">${emptyMsg}</div>`;
+      renderPaginationBar(paginationEl, { currentPage: 1, totalItems: 0, totalPages: 1 });
       return;
     }
 
-    tbody.innerHTML = permissions.map((p) => {
-      const visitBtnHtml = p.username ? `
-        <a href="/profile/@${escapeHtml(p.username)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-visit-profile" style="display: inline-flex; align-items: center; gap: 4px; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.35); color: #38bdf8; border-radius: 6px; padding: 4px 10px; font-size: 12px; text-decoration: none; font-weight: 600; margin-right: 6px;">
-          <span>造訪主頁</span>
-        </a>
-      ` : `
-        <span style="font-size: 11.5px; color: var(--muted); margin-right: 6px;">(尚未建立)</span>
-      `;
+    const totalPages = Math.max(1, Math.ceil(filtered.length / AUTH_LIST_PAGE_SIZE));
+    permissionsCurrentPage = Math.min(Math.max(1, permissionsCurrentPage), totalPages);
+    const startOffset = (permissionsCurrentPage - 1) * AUTH_LIST_PAGE_SIZE;
+    const pageItems = filtered.slice(startOffset, startOffset + AUTH_LIST_PAGE_SIZE);
 
+    listEl.innerHTML = pageItems.map((p) => {
+      const noteText = String(p.note || '').trim();
       return `
-        <tr>
-          <td style="font-family: monospace; font-weight: 700; color: #7dd3fc;">${escapeHtml(p.user_id)}</td>
-          <td>
-            <div style="font-weight: 600; color: #ffffff;">${escapeHtml(p.display_name || p.username || '—')}</div>
-            ${p.username ? `<div style="font-size: 11.5px; color: var(--muted);">@${escapeHtml(p.username)}</div>` : ''}
-          </td>
-          <td><span class="badge" style="background: rgba(255,255,255,0.08);">${escapeHtml(p.granted_by || 'owner')}</span></td>
-          <td style="color: var(--muted);">${escapeHtml(p.note || '—')}</td>
-          <td style="font-size: 12px; color: var(--muted);">${escapeHtml(p.created_at || '剛剛')}</td>
-          <td style="text-align: right; white-space: nowrap;">
-            ${visitBtnHtml}
-            <button type="button" class="btn btn-sm btn-revoke-profile" data-uid="${escapeHtml(p.user_id)}" style="background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); color: #f87171; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer;">
-              撤銷權限
+        <div class="auth-record-row" data-uid="${escapeHtml(p.user_id)}">
+          <div class="auth-record-user">
+            <div class="auth-user-display">${escapeHtml(p.display_name || p.username || '—')}</div>
+            ${p.username ? `<div class="auth-user-handle">@${escapeHtml(p.username)}</div>` : ''}
+          </div>
+          <div class="auth-record-id">
+            <button type="button" class="uid-copy-pill" data-copy-uid="${escapeHtml(p.user_id)}" title="點擊複製 Discord ID">${escapeHtml(p.user_id)}</button>
+          </div>
+          <div class="auth-record-note" title="${escapeHtml(noteText)}">${escapeHtml(noteText || '—')}</div>
+          <div class="auth-record-action">
+            <button type="button" class="auth-btn-sm auth-btn-neutral btn-view-perm-detail" data-uid="${escapeHtml(p.user_id)}">
+              查看更多
             </button>
-            <button type="button" class="btn btn-sm btn-block-user" data-uid="${escapeHtml(p.user_id)}" data-name="${escapeHtml(p.username || p.user_id)}" style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.25); color: #f87171; border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer; margin-left: 6px;">
-              封鎖
-            </button>
-          </td>
-        </tr>
+          </div>
+        </div>
       `;
     }).join('');
 
-    tbody.querySelectorAll('.btn-revoke-profile').forEach((btn) => {
+    renderPaginationBar(paginationEl, {
+      currentPage: permissionsCurrentPage,
+      totalItems: filtered.length,
+      totalPages,
+      onPageChange: (nextPage) => {
+        permissionsCurrentPage = nextPage;
+        renderProfilePermissionsTable(cachedProfilePermissions);
+      },
+    });
+
+    listEl.querySelectorAll('.uid-copy-pill').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const uid = btn.getAttribute('data-uid');
-        showConfirmModal({
-          title: '⚠️ 確認撤銷個人檔案權限',
-          message: `確定要撤銷使用者 (Discord ID: ${uid}) 的個人檔案編輯權限嗎？撤銷後該使用者將無法再編輯其個人主頁。`,
-          confirmText: '確認撤銷',
-          cancelText: '取消',
-          variant: 'danger',
-          onConfirm: async () => {
-            try {
-              const res = await fetch('/api/panel/owner/profile-permissions/revoke', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ user_id: uid }),
-              });
-              const ret = await res.json();
-              if (ret.status === 'success') {
-                showToast(ret.message, 'success');
-                loadOwnerProfileAuthData();
-              } else {
-                showToast(ret.message || '撤銷失敗', 'error');
-              }
-            } catch (e) {
-              showToast('連線失敗', 'error');
-            }
-          },
-        });
+        copyDiscordIdText(btn.getAttribute('data-copy-uid'));
       });
     });
 
-    tbody.querySelectorAll('.btn-block-user').forEach((btn) => {
+    listEl.querySelectorAll('.btn-view-perm-detail').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const uid = btn.getAttribute('data-uid');
-        const uname = btn.getAttribute('data-name');
-        promptAndBlockUser(uid, uname);
+        const uid = btn.getAttribute('data-uid') || '';
+        const target = filtered.find((item) => String(item.user_id) === String(uid));
+        if (target) openPermissionDetailModal(target, btn);
       });
     });
   }
 
-  function openAppReasonModal(user, reason) {
-    const modal = document.getElementById('modal-view-app-reason');
-    const userEl = document.getElementById('modal-view-app-user');
-    const textEl = document.getElementById('modal-view-app-reason-text');
-    if (!modal) return;
-    if (userEl) userEl.textContent = user || '未知使用者';
-    if (textEl) textEl.textContent = reason || '(無理由說明)';
+  function triggerRevokePermissionConfirm(uid) {
+    showConfirmModal({
+      title: '⚠️ 確認撤銷個人檔案權限',
+      message: `確定要撤銷使用者 (Discord ID: ${uid}) 的個人檔案編輯權限嗎？撤銷後該使用者將無法再編輯其個人主頁。`,
+      confirmText: '確認撤銷',
+      cancelText: '取消',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          const res = await fetch('/api/panel/owner/profile-permissions/revoke', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ user_id: uid }),
+          });
+          const ret = await res.json();
+          if (ret.status === 'success') {
+            showToast(ret.message, 'success');
+            loadOwnerProfileAuthData();
+          } else {
+            showToast(ret.message || '撤銷失敗', 'error');
+          }
+        } catch (e) {
+          showToast('連線失敗', 'error');
+        }
+      },
+    });
+  }
+
+  function triggerQuickAuthorizeConfirm(tid, uid) {
+    showConfirmModal({
+      title: '✅ 確認發放個人檔案權限',
+      message: `確定要快捷發放個人檔案編輯權限予 Discord ID: ${uid} 嗎？`,
+      confirmText: '確認發放',
+      cancelText: '取消',
+      variant: 'primary',
+      onConfirm: async () => {
+        try {
+          const res = await fetch('/api/panel/owner/profile-applications/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ticket_id: tid, action: 'authorize', user_id: uid }),
+          });
+          const ret = await res.json();
+          if (ret.status === 'success') {
+            showToast(ret.message, 'success');
+            loadOwnerProfileAuthData();
+          } else {
+            showToast(ret.message || '授權失敗', 'error');
+          }
+        } catch (e) {
+          showToast('連線失敗', 'error');
+        }
+      },
+    });
+  }
+
+  function triggerRejectApplicationConfirm(tid) {
+    showConfirmModal({
+      title: '⚠️ 確認拒絕申請單據',
+      message: `確定要拒絕個人檔案申請單據 #${tid} 嗎？`,
+      confirmText: '確認拒絕',
+      cancelText: '取消',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          const res = await fetch('/api/panel/owner/profile-applications/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ticket_id: tid, action: 'reject' }),
+          });
+          const ret = await res.json();
+          if (ret.status === 'success') {
+            showToast(ret.message, 'info');
+            loadOwnerProfileAuthData();
+          } else {
+            showToast(ret.message || '操作失敗', 'error');
+          }
+        } catch (e) {
+          showToast('連線失敗', 'error');
+        }
+      },
+    });
+  }
+
+  function getApplicationStatusBadgeHtml(status) {
+    if (status === 'authorized') {
+      return '<span class="auth-status-pill is-authorized">已授權</span>';
+    }
+    if (status === 'rejected') {
+      return '<span class="auth-status-pill is-rejected">已拒絕</span>';
+    }
+    return '<span class="auth-status-pill is-pending">待審核</span>';
+  }
+
+  function renderAuthDetailMetaRows(rows) {
+    return rows.map((row) => {
+      const valueHtml = row.isUid
+        ? `<button type="button" class="uid-copy-pill" data-copy-uid="${escapeHtml(row.value)}" title="點擊複製 Discord ID">${escapeHtml(row.value)}</button>`
+        : row.isBadge
+          ? `<span class="badge" style="background: rgba(255,255,255,0.08);">${escapeHtml(row.value)}</span>`
+          : escapeHtml(row.value || '—');
+      return `
+        <div class="auth-detail-row">
+          <span class="auth-detail-label">${escapeHtml(row.label)}</span>
+          <span class="auth-detail-value">${valueHtml}</span>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function openPermissionDetailModal(perm, triggerEl = null) {
+    const modal = document.getElementById('modal-auth-detail');
+    const titleEl = document.getElementById('modal-auth-detail-title');
+    const badgeEl = document.getElementById('modal-auth-detail-badge');
+    const metaEl = document.getElementById('modal-auth-detail-meta');
+    const noteSection = document.getElementById('modal-auth-detail-note-section');
+    const noteInput = document.getElementById('modal-auth-detail-note-input');
+    const reasonSection = document.getElementById('modal-auth-detail-reason-section');
+    const actionsEl = document.getElementById('modal-auth-detail-actions');
+    if (!modal || !perm) return;
+
+    activeAuthDetailContext = { kind: 'permission', data: perm };
+    if (triggerEl) lastAuthDetailTrigger = triggerEl;
+
+    const displayLabel = perm.display_name || perm.username || perm.user_id || '使用者';
+    const userLabel = perm.username ? `${displayLabel} (@${perm.username})` : displayLabel;
+    const canVisit = perm.has_profile !== undefined ? Boolean(perm.has_profile && perm.username) : Boolean(perm.username);
+    const timeLabel = formatUtc8Timestamp(perm.created_at || perm.updated_at);
+
+    if (titleEl) titleEl.textContent = '已授權使用者詳情';
+    if (badgeEl) badgeEl.innerHTML = '<span class="auth-status-pill is-authorized">已授權</span>';
+    if (metaEl) {
+      metaEl.innerHTML = renderAuthDetailMetaRows([
+        { label: '使用者', value: userLabel },
+        { label: 'Discord ID', value: perm.user_id, isUid: true },
+        { label: '授權來源', value: perm.granted_by || perm.method || 'owner', isBadge: true },
+        { label: '授權時間 (UTC+8)', value: timeLabel },
+        { label: '個人主頁', value: canVisit ? '已建立' : '尚未建立主頁' },
+      ]);
+      metaEl.querySelectorAll('.uid-copy-pill').forEach((btn) => {
+        btn.addEventListener('click', () => copyDiscordIdText(btn.getAttribute('data-copy-uid')));
+      });
+    }
+
+    if (noteSection) noteSection.style.display = 'block';
+    if (noteInput) noteInput.value = perm.note || '';
+    if (reasonSection) reasonSection.style.display = 'none';
+
+    if (actionsEl) {
+      const visitHtml = canVisit
+        ? `<a href="/profile/@${escapeHtml(perm.username)}" target="_blank" rel="noopener noreferrer" class="btn secondary btn-visit-profile">造訪主頁</a>`
+        : '';
+      actionsEl.innerHTML = `
+        ${visitHtml}
+        <button type="button" class="btn danger btn-revoke-profile" data-uid="${escapeHtml(perm.user_id)}">撤銷權限</button>
+        <button type="button" class="btn danger btn-block-user" data-uid="${escapeHtml(perm.user_id)}" data-name="${escapeHtml(perm.username || perm.user_id)}">封鎖</button>
+      `;
+
+      const revokeBtn = actionsEl.querySelector('.btn-revoke-profile');
+      if (revokeBtn) {
+        revokeBtn.addEventListener('click', () => {
+          const uid = revokeBtn.getAttribute('data-uid');
+          closeAuthDetailModal(false);
+          triggerRevokePermissionConfirm(uid);
+        });
+      }
+      const blockBtn = actionsEl.querySelector('.btn-block-user');
+      if (blockBtn) {
+        blockBtn.addEventListener('click', () => {
+          const uid = blockBtn.getAttribute('data-uid');
+          const uname = blockBtn.getAttribute('data-name');
+          closeAuthDetailModal(false);
+          promptAndBlockUser(uid, uname);
+        });
+      }
+    }
+
     modal.style.display = 'flex';
     modal.setAttribute('aria-hidden', 'false');
+    const closeBtn = document.getElementById('modal-auth-detail-close');
+    if (closeBtn && typeof closeBtn.focus === 'function') closeBtn.focus();
   }
 
-  function closeAppReasonModal() {
-    const modal = document.getElementById('modal-view-app-reason');
+  function openApplicationDetailModal(app, triggerEl = null) {
+    const modal = document.getElementById('modal-auth-detail');
+    const titleEl = document.getElementById('modal-auth-detail-title');
+    const badgeEl = document.getElementById('modal-auth-detail-badge');
+    const metaEl = document.getElementById('modal-auth-detail-meta');
+    const noteSection = document.getElementById('modal-auth-detail-note-section');
+    const reasonSection = document.getElementById('modal-auth-detail-reason-section');
+    const reasonTextEl = document.getElementById('modal-auth-detail-reason-text');
+    const actionsEl = document.getElementById('modal-auth-detail-actions');
+    if (!modal || !app) return;
+
+    activeAuthDetailContext = { kind: 'application', data: app };
+    if (triggerEl) lastAuthDetailTrigger = triggerEl;
+
+    const userLabel = app.username ? `${app.display_name || app.username} (@${app.username})` : (app.display_name || '—');
+    const timeLabel = formatUtc8Timestamp(app.created_at);
+
+    if (titleEl) titleEl.textContent = '個人檔案申請詳情';
+    if (badgeEl) badgeEl.innerHTML = getApplicationStatusBadgeHtml(app.status);
+    if (metaEl) {
+      metaEl.innerHTML = renderAuthDetailMetaRows([
+        { label: '單據編號', value: app.id !== undefined && app.id !== null ? `#${app.id}` : '—' },
+        { label: '提交者', value: userLabel },
+        { label: 'Discord ID', value: app.user_id, isUid: true },
+        { label: '提交時間 (UTC+8)', value: timeLabel },
+      ]);
+      metaEl.querySelectorAll('.uid-copy-pill').forEach((btn) => {
+        btn.addEventListener('click', () => copyDiscordIdText(btn.getAttribute('data-copy-uid')));
+      });
+    }
+
+    if (noteSection) noteSection.style.display = 'none';
+    if (reasonSection) reasonSection.style.display = 'block';
+    if (reasonTextEl) reasonTextEl.textContent = String(app.reason || '').trim() || '(無理由說明)';
+
+    if (actionsEl) {
+      let primaryActionsHtml = '';
+      if (app.status === 'authorized') {
+        primaryActionsHtml = `
+          ${app.username ? `<a href="/profile/@${escapeHtml(app.username)}" target="_blank" rel="noopener noreferrer" class="btn secondary btn-visit-profile">造訪主頁</a>` : ''}
+          <button type="button" class="btn danger btn-block-user" data-uid="${escapeHtml(app.user_id)}" data-name="${escapeHtml(app.username || app.user_id)}">封鎖</button>
+        `;
+      } else if (app.status === 'rejected') {
+        primaryActionsHtml = `
+          <button type="button" class="btn danger btn-block-user" data-uid="${escapeHtml(app.user_id)}" data-name="${escapeHtml(app.username || app.user_id)}">封鎖</button>
+        `;
+      } else {
+        primaryActionsHtml = `
+          <button type="button" class="btn btn-save-setting btn-quick-authorize" data-tid="${escapeHtml(app.id)}" data-uid="${escapeHtml(app.user_id)}">快捷授權</button>
+          <button type="button" class="btn danger btn-reject-app" data-tid="${escapeHtml(app.id)}">拒絕單據</button>
+          <button type="button" class="btn danger btn-block-user" data-uid="${escapeHtml(app.user_id)}" data-name="${escapeHtml(app.username || app.user_id)}">封鎖</button>
+        `;
+      }
+
+      actionsEl.innerHTML = primaryActionsHtml;
+
+      const authBtn = actionsEl.querySelector('.btn-quick-authorize');
+      if (authBtn) {
+        authBtn.addEventListener('click', () => {
+          const tid = authBtn.getAttribute('data-tid');
+          const uid = authBtn.getAttribute('data-uid');
+          closeAuthDetailModal(false);
+          triggerQuickAuthorizeConfirm(tid, uid);
+        });
+      }
+      const rejectBtn = actionsEl.querySelector('.btn-reject-app');
+      if (rejectBtn) {
+        rejectBtn.addEventListener('click', () => {
+          const tid = rejectBtn.getAttribute('data-tid');
+          closeAuthDetailModal(false);
+          triggerRejectApplicationConfirm(tid);
+        });
+      }
+      const blockBtn = actionsEl.querySelector('.btn-block-user');
+      if (blockBtn) {
+        blockBtn.addEventListener('click', () => {
+          const uid = blockBtn.getAttribute('data-uid');
+          const uname = blockBtn.getAttribute('data-name');
+          closeAuthDetailModal(false);
+          promptAndBlockUser(uid, uname);
+        });
+      }
+    }
+
+    modal.style.display = 'flex';
+    modal.setAttribute('aria-hidden', 'false');
+    const closeBtn = document.getElementById('modal-auth-detail-close');
+    if (closeBtn && typeof closeBtn.focus === 'function') closeBtn.focus();
+  }
+
+  function closeAuthDetailModal(restoreFocus = true) {
+    const modal = document.getElementById('modal-auth-detail');
     if (!modal) return;
+    activeAuthDetailContext = null;
     modal.style.display = 'none';
     modal.setAttribute('aria-hidden', 'true');
+    if (restoreFocus && lastAuthDetailTrigger && typeof lastAuthDetailTrigger.focus === 'function') {
+      lastAuthDetailTrigger.focus();
+    }
+    if (restoreFocus) {
+      lastAuthDetailTrigger = null;
+    }
   }
 
   function renderProfileApplicationsTable(applications) {
-    const tbody = document.getElementById('tbody-profile-applications');
-    if (!tbody) return;
+    syncAuthSectionStructure();
+    const listEl = document.getElementById('list-profile-applications');
+    const paginationEl = document.getElementById('profile-applications-pagination');
+    if (!listEl) return;
 
-    if (!applications || applications.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color: var(--muted); padding: 18px;">目前沒有任何個人檔案申請單據。</td></tr>';
+    const searchInput = document.getElementById('input-search-applications');
+    const q = searchInput && searchInput.value ? searchInput.value.trim().toLowerCase() : '';
+    const filtered = (applications || []).filter((app) => {
+      if (activeAppStatusFilter !== 'all' && app.status !== activeAppStatusFilter) return false;
+      if (!q) return true;
+      const hay = `#${app.id || ''} ${app.id || ''} ${app.user_id || ''} ${app.username || ''} ${app.display_name || ''} ${app.reason || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    if (!filtered.length) {
+      applicationsCurrentPage = 1;
+      const emptyMsg = (q || activeAppStatusFilter !== 'all') ? '沒有符合目前篩選條件的申請單據。' : '目前沒有任何個人檔案申請單據。';
+      listEl.innerHTML = `<div class="empty-state">${emptyMsg}</div>`;
+      renderPaginationBar(paginationEl, { currentPage: 1, totalItems: 0, totalPages: 1 });
       return;
     }
 
-    tbody.innerHTML = applications.map((app) => {
-      let statusBadge = '';
-      if (app.status === 'authorized') {
-        statusBadge = '<span style="color: #34d399; background: rgba(52, 211, 153, 0.15); border: 1px solid rgba(52, 211, 153, 0.3); padding: 3px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap;">已授權</span>';
-      } else if (app.status === 'rejected') {
-        statusBadge = '<span style="color: #f87171; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); padding: 3px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap;">已拒絕</span>';
-      } else {
-        statusBadge = '<span style="color: #fbbf24; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.3); padding: 3px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap;">待審核</span>';
-      }
+    const totalPages = Math.max(1, Math.ceil(filtered.length / AUTH_LIST_PAGE_SIZE));
+    applicationsCurrentPage = Math.min(Math.max(1, applicationsCurrentPage), totalPages);
+    const startOffset = (applicationsCurrentPage - 1) * AUTH_LIST_PAGE_SIZE;
+    const pageItems = filtered.slice(startOffset, startOffset + AUTH_LIST_PAGE_SIZE);
 
-      let actionsHtml = '';
-      if (app.status === 'authorized') {
-        actionsHtml = `
-          <div style="display: flex; gap: 6px; justify-content: flex-end; align-items: center; white-space: nowrap;">
-            <a href="/profile/@${escapeHtml(app.username)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-visit-profile" style="display: inline-flex; align-items: center; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.35); color: #38bdf8; border-radius: 6px; padding: 4px 10px; font-size: 12px; text-decoration: none; font-weight: 600;">
-              造訪主頁
-            </a>
-            <button type="button" class="btn btn-sm btn-block-user" data-uid="${escapeHtml(app.user_id)}" data-name="${escapeHtml(app.username)}" style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.25); color: #f87171; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer;">
-              封鎖
-            </button>
-          </div>
-        `;
-      } else if (app.status === 'rejected') {
-        actionsHtml = `
-          <div style="display: flex; gap: 6px; justify-content: flex-end; align-items: center; white-space: nowrap;">
-            <span style="font-size: 12px; color: #f87171; margin-right: 4px;">已拒絕</span>
-            <button type="button" class="btn btn-sm btn-block-user" data-uid="${escapeHtml(app.user_id)}" data-name="${escapeHtml(app.username)}" style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.25); color: #f87171; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer;">
-              封鎖
-            </button>
-          </div>
-        `;
-      } else {
-        actionsHtml = `
-          <div style="display: flex; gap: 6px; justify-content: flex-end; align-items: center; white-space: nowrap;">
-            <button type="button" class="btn-quick-authorize" data-tid="${app.id}" data-uid="${escapeHtml(app.user_id)}" style="background: rgba(52, 211, 153, 0.18); border: 1px solid #34d399; color: #34d399; padding: 4px 12px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; transition: all 0.2s ease;">
-              快捷授權
-            </button>
-            <button type="button" class="btn-reject-app" data-tid="${app.id}" style="background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.15); color: var(--muted); padding: 4px 10px; border-radius: 6px; font-size: 12px; cursor: pointer;">
-              拒絕
-            </button>
-            <button type="button" class="btn btn-sm btn-block-user" data-uid="${escapeHtml(app.user_id)}" data-name="${escapeHtml(app.username)}" style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.25); color: #f87171; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer;">
-              封鎖
-            </button>
-          </div>
-        `;
-      }
-
+    listEl.innerHTML = pageItems.map((app) => {
+      const statusBadge = getApplicationStatusBadgeHtml(app.status);
       return `
-        <tr>
-          <td>
-            <div style="font-weight: 700; color: #ffffff; line-height: 1.3;">${escapeHtml(app.display_name)}</div>
-            <div style="font-size: 11.5px; color: var(--muted); margin-top: 1px;">@${escapeHtml(app.username)}</div>
-            <div style="margin-top: 4px;">
-              <code style="font-size: 11px; color: #7dd3fc; background: rgba(125, 211, 252, 0.08); padding: 1px 6px; border-radius: 4px; font-family: monospace;">${escapeHtml(app.user_id)}</code>
+        <div class="auth-record-row is-application-row" data-tid="${escapeHtml(app.id)}">
+          <div class="auth-record-ticket">#${escapeHtml(app.id)}</div>
+          <div class="auth-record-user">
+            <div class="auth-record-user-top">
+              <span class="auth-user-display">${escapeHtml(app.display_name || app.username || '—')}</span>
+              ${statusBadge}
             </div>
-          </td>
-          <td style="text-align: center; white-space: nowrap;">
-            <button type="button" class="btn-view-app-reason" data-user="${escapeHtml(app.display_name)} (@${escapeHtml(app.username)})" data-reason="${escapeHtml(app.reason)}" style="background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); color: var(--text); padding: 4px 12px; border-radius: 6px; font-size: 12px; cursor: pointer; transition: all 0.2s ease;">
-              查看
+            ${app.username ? `<div class="auth-user-handle">@${escapeHtml(app.username)}</div>` : ''}
+          </div>
+          <div class="auth-record-id">
+            <button type="button" class="uid-copy-pill" data-copy-uid="${escapeHtml(app.user_id)}" title="點擊複製 Discord ID">${escapeHtml(app.user_id)}</button>
+          </div>
+          <div class="auth-record-action">
+            <button type="button" class="auth-btn-sm auth-btn-neutral btn-view-app-detail" data-tid="${escapeHtml(app.id)}">
+              查看更多
             </button>
-          </td>
-          <td style="font-size: 11.5px; color: var(--muted); white-space: nowrap;">${escapeHtml(app.created_at)}</td>
-          <td style="text-align: center; white-space: nowrap;">${statusBadge}</td>
-          <td style="text-align: right; white-space: nowrap;">${actionsHtml}</td>
-        </tr>
+          </div>
+        </div>
       `;
     }).join('');
 
-    tbody.querySelectorAll('.btn-view-app-reason').forEach((btn) => {
+    renderPaginationBar(paginationEl, {
+      currentPage: applicationsCurrentPage,
+      totalItems: filtered.length,
+      totalPages,
+      onPageChange: (nextPage) => {
+        applicationsCurrentPage = nextPage;
+        renderProfileApplicationsTable(cachedProfileApplications);
+      },
+    });
+
+    listEl.querySelectorAll('.uid-copy-pill').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const user = btn.getAttribute('data-user') || '';
-        const reason = btn.getAttribute('data-reason') || '';
-        openAppReasonModal(user, reason);
+        copyDiscordIdText(btn.getAttribute('data-copy-uid'));
       });
     });
 
-    tbody.querySelectorAll('.btn-quick-authorize').forEach((btn) => {
+    listEl.querySelectorAll('.btn-view-app-detail').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const tid = btn.getAttribute('data-tid');
-        const uid = btn.getAttribute('data-uid');
-        showConfirmModal({
-          title: '✅ 確認發放個人檔案權限',
-          message: `確定要快捷發放個人檔案編輯權限予 Discord ID: ${uid} 嗎？`,
-          confirmText: '確認發放',
-          cancelText: '取消',
-          variant: 'primary',
-          onConfirm: async () => {
-            try {
-              const res = await fetch('/api/panel/owner/profile-applications/action', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ticket_id: tid, action: 'authorize', user_id: uid }),
-              });
-              const ret = await res.json();
-              if (ret.status === 'success') {
-                showToast(ret.message, 'success');
-                loadOwnerProfileAuthData();
-              } else {
-                showToast(ret.message || '授權失敗', 'error');
-              }
-            } catch (e) {
-              showToast('連線失敗', 'error');
-            }
-          },
-        });
-      });
-    });
-
-    tbody.querySelectorAll('.btn-reject-app').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const tid = btn.getAttribute('data-tid');
-        showConfirmModal({
-          title: '⚠️ 確認拒絕申請單據',
-          message: `確定要拒絕個人檔案申請單據 #${tid} 嗎？`,
-          confirmText: '確認拒絕',
-          cancelText: '取消',
-          variant: 'danger',
-          onConfirm: async () => {
-            try {
-              const res = await fetch('/api/panel/owner/profile-applications/action', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ticket_id: tid, action: 'reject' }),
-              });
-              const ret = await res.json();
-              if (ret.status === 'success') {
-                showToast(ret.message, 'info');
-                loadOwnerProfileAuthData();
-              } else {
-                showToast(ret.message || '操作失敗', 'error');
-              }
-            } catch (e) {
-              showToast('連線失敗', 'error');
-            }
-          },
-        });
-      });
-    });
-
-    tbody.querySelectorAll('.btn-block-user').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const uid = btn.getAttribute('data-uid');
-        const uname = btn.getAttribute('data-name');
-        promptAndBlockUser(uid, uname);
+        const tid = btn.getAttribute('data-tid') || '';
+        const target = filtered.find((item) => String(item.id) === String(tid));
+        if (target) openApplicationDetailModal(target, btn);
       });
     });
   }
@@ -4044,7 +4662,9 @@
         showToast('載入封鎖名單失敗', 'error');
         return;
       }
-      renderBlockedUsersTable(data.blocked_users || []);
+      cachedBlockedUsers = Array.isArray(data.blocked_users) ? data.blocked_users : [];
+      updateAuthOverviewStats();
+      renderBlockedUsersTable(cachedBlockedUsers);
     } catch (err) {
       console.error(err);
       tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#f87171;">連線錯誤，無法載入黑名單</td></tr>';
@@ -4055,30 +4675,54 @@
     const tbody = document.getElementById('tbody-blocked-users');
     if (!tbody) return;
 
-    if (!users || users.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color: var(--muted); padding: 18px;">目前沒有任何被封鎖的使用者。</td></tr>';
+    const searchInput = document.getElementById('input-search-blocked-users');
+    const q = searchInput && searchInput.value ? searchInput.value.trim().toLowerCase() : '';
+    const filtered = (users || []).filter((u) => {
+      if (!q) return true;
+      const hay = `${u.user_id || ''} ${u.username || ''} ${u.display_name || ''} ${u.reason || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    if (!filtered.length) {
+      const emptyMsg = q ? '找不到符合搜尋條件的封鎖紀錄。' : '目前沒有任何被封鎖的使用者。';
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color: var(--muted); padding: 20px;">${emptyMsg}</td></tr>`;
       return;
     }
 
-    tbody.innerHTML = users.map((u) => `
-      <tr>
-        <td style="font-family: monospace; font-weight: 700; color: #f87171;">${escapeHtml(u.user_id)}</td>
-        <td>
-          <div style="font-weight: 600; color: #ffffff;">${escapeHtml(u.display_name || u.username || '—')}</div>
-          ${u.username ? `<div style="font-size: 11.5px; color: var(--muted);">@${escapeHtml(u.username)}</div>` : ''}
-        </td>
-        <td style="max-width: 220px; font-size: 12.5px; color: #e2e8f0; word-break: break-all;">
-          ${escapeHtml(u.reason || '未說明原因')}
-        </td>
-        <td><span class="badge" style="background: rgba(255,255,255,0.08);">${escapeHtml(u.blocked_by || 'owner')}</span></td>
-        <td style="font-size: 12px; color: var(--muted);">${escapeHtml(u.created_at || '剛剛')}</td>
-        <td style="text-align: right;">
-          <button type="button" class="btn btn-sm btn-unblock-user" data-uid="${escapeHtml(u.user_id)}" style="background: rgba(52, 211, 153, 0.15); border: 1px solid rgba(52, 211, 153, 0.35); color: #34d399; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer;">
-            解除封鎖
-          </button>
-        </td>
-      </tr>
-    `).join('');
+    tbody.innerHTML = filtered.map((u) => {
+      const timeLabel = formatUtc8Timestamp(u.created_at);
+      return `
+        <tr>
+          <td data-label="使用者">
+            <div class="auth-user-cell">
+              <div class="auth-user-display">${escapeHtml(u.display_name || u.username || '—')}</div>
+              ${u.username ? `<div class="auth-user-handle">@${escapeHtml(u.username)}</div>` : ''}
+            </div>
+          </td>
+          <td data-label="Discord ID">
+            <button type="button" class="uid-copy-pill is-danger" data-copy-uid="${escapeHtml(u.user_id)}" title="點擊複製 Discord ID">${escapeHtml(u.user_id)}</button>
+          </td>
+          <td data-label="封鎖原因" style="max-width: 240px; font-size: 0.82rem; color: #e2e8f0; word-break: break-word;">
+            ${escapeHtml(u.reason || '未說明原因')}
+          </td>
+          <td data-label="處置者"><span class="badge" style="background: rgba(255,255,255,0.08);">${escapeHtml(u.blocked_by || 'owner')}</span></td>
+          <td data-label="處置時間 (UTC+8)" class="auth-time-cell">${escapeHtml(timeLabel)}</td>
+          <td data-label="操作" style="text-align: right;">
+            <div class="auth-actions-group">
+              <button type="button" class="auth-btn-sm auth-btn-unblock btn-unblock-user" data-uid="${escapeHtml(u.user_id)}">
+                解除封鎖
+              </button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('.uid-copy-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        copyDiscordIdText(btn.getAttribute('data-copy-uid'));
+      });
+    });
 
     tbody.querySelectorAll('.btn-unblock-user').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -4113,18 +4757,12 @@
     });
   }
 
-  // 快捷封鎖共用處理
-  async function promptAndBlockUser(userId, defaultName = '') {
-    if (!userId) return;
-    const reason = prompt(`確定要封鎖此使用者 (${defaultName || userId}) 嗎？\n請輸入封鎖原因（例如：惡意濫用單據、違規個人檔案內容等）：`, '違反使用條款');
-    if (reason === null) return;
-    const cleanReason = reason.trim() || '違反使用條款與社群守則';
-
+  async function executeBlockUserRequest(userId, cleanReason) {
     try {
       const res = await fetch('/api/panel/owner/blocked-users/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: userId, reason: cleanReason }),
+        body: JSON.stringify({ user_id: userId, reason: cleanReason || '違反使用條款與社群守則' }),
       });
       const ret = await res.json();
       if (ret.status === 'success') {
@@ -4138,6 +4776,145 @@
       showToast('連線失敗', 'error');
     }
   }
+
+  function closeBlockUserConfirmModal() {
+    const modal = document.getElementById('modal-block-user-confirm');
+    if (!modal) return;
+    pendingBlockContext = null;
+    modal.style.display = 'none';
+    modal.setAttribute('aria-hidden', 'true');
+  }
+
+  // 快捷封鎖共用處理（全面使用自訂確認彈窗，取代瀏覽器原生 prompt）
+  function promptAndBlockUser(userId, defaultName = '') {
+    if (!userId) return;
+    const modal = document.getElementById('modal-block-user-confirm');
+    const targetEl = document.getElementById('modal-block-user-target');
+    const reasonInput = document.getElementById('modal-block-reason-input');
+    if (modal && reasonInput) {
+      pendingBlockContext = { userId, defaultName };
+      if (targetEl) targetEl.textContent = defaultName ? `${defaultName} (${userId})` : userId;
+      reasonInput.value = '違反使用條款與社群守則';
+      modal.style.display = 'flex';
+      modal.setAttribute('aria-hidden', 'false');
+      reasonInput.focus();
+      if (typeof reasonInput.select === 'function') reasonInput.select();
+      return;
+    }
+    showConfirmModal({
+      title: '⛔ 確認封鎖使用者',
+      message: `確定要封鎖此使用者 (${defaultName || userId}) 並同步撤銷其個人檔案編輯權限嗎？`,
+      confirmText: '確認封鎖',
+      cancelText: '取消',
+      variant: 'danger',
+      onConfirm: () => executeBlockUserRequest(userId, '違反使用條款與社群守則'),
+    });
+  }
+
+  // 授權與申請分頁搜尋及狀態篩選事件
+  const searchPermsInput = document.getElementById('input-search-permissions');
+  if (searchPermsInput) {
+    searchPermsInput.addEventListener('input', () => refreshFilteredPermissions(true));
+  }
+  const btnRefreshPerms = document.getElementById('btn-refresh-profile-permissions');
+  if (btnRefreshPerms) {
+    btnRefreshPerms.addEventListener('click', () => {
+      loadOwnerProfileAuthData();
+      showToast('已更新授權使用者名單', 'info');
+    });
+  }
+  const searchAppsInput = document.getElementById('input-search-applications');
+  if (searchAppsInput) {
+    searchAppsInput.addEventListener('input', () => refreshFilteredApplications(true));
+  }
+  const filterAppStatusGroup = document.getElementById('filter-app-status-group');
+  if (filterAppStatusGroup) {
+    filterAppStatusGroup.querySelectorAll('.auth-filter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeAppStatusFilter = btn.getAttribute('data-status') || 'all';
+        filterAppStatusGroup.querySelectorAll('.auth-filter-btn').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+        refreshFilteredApplications(true);
+      });
+    });
+  }
+  const searchBlockedInput = document.getElementById('input-search-blocked-users');
+  if (searchBlockedInput) {
+    searchBlockedInput.addEventListener('input', refreshFilteredBlockedUsers);
+  }
+
+  // 自訂封鎖確認彈窗事件綁定（含快速原因標籤與 IME 安全 Enter）
+  const modalBlockConfirm = document.getElementById('modal-block-user-confirm');
+  const formModalBlock = document.getElementById('form-modal-block-user');
+  const modalBlockReasonInput = document.getElementById('modal-block-reason-input');
+  const btnModalBlockClose = document.getElementById('modal-block-user-close');
+  const btnModalBlockCancel = document.getElementById('modal-block-user-cancel');
+  if (btnModalBlockClose) btnModalBlockClose.addEventListener('click', closeBlockUserConfirmModal);
+  if (btnModalBlockCancel) btnModalBlockCancel.addEventListener('click', closeBlockUserConfirmModal);
+  if (modalBlockConfirm) {
+    modalBlockConfirm.addEventListener('click', (e) => {
+      if (e.target === modalBlockConfirm) closeBlockUserConfirmModal();
+    });
+  }
+  const modalBlockPresets = document.getElementById('modal-block-reason-presets');
+  if (modalBlockPresets && modalBlockReasonInput) {
+    modalBlockPresets.querySelectorAll('.auth-filter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        modalBlockReasonInput.value = btn.getAttribute('data-reason') || '';
+        modalBlockReasonInput.focus();
+      });
+    });
+  }
+  if (modalBlockReasonInput && formModalBlock) {
+    modalBlockReasonInput.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      if (typeof formModalBlock.requestSubmit === 'function') formModalBlock.requestSubmit();
+      else formModalBlock.dispatchEvent(new Event('submit', { cancelable: true }));
+    });
+  }
+  if (formModalBlock) {
+    formModalBlock.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!pendingBlockContext) {
+        closeBlockUserConfirmModal();
+        return;
+      }
+      const { userId } = pendingBlockContext;
+      const reasonVal = modalBlockReasonInput ? modalBlockReasonInput.value.trim() : '';
+      closeBlockUserConfirmModal();
+      executeBlockUserRequest(userId, reasonVal || '違反使用條款與社群守則');
+    });
+  }
+
+  // 單行手動發放／封鎖表單補充 IME 安全 Enter 保護
+  ['input-grant-user-id', 'input-grant-note'].forEach((id) => {
+    const el = document.getElementById(id);
+    const form = document.getElementById('form-grant-profile-permission');
+    if (!el || !form) return;
+    el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.dispatchEvent(new Event('submit', { cancelable: true }));
+    });
+  });
+
+  ['input-block-user-id', 'input-block-reason'].forEach((id) => {
+    const el = document.getElementById(id);
+    const form = document.getElementById('form-block-user');
+    if (!el || !form) return;
+    el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.dispatchEvent(new Event('submit', { cancelable: true }));
+    });
+  });
 
   // 表單手動封鎖監聽
   const formBlockUser = document.getElementById('form-block-user');
@@ -4210,6 +4987,9 @@
           showToast(ret.message, 'success');
           if (inputId) inputId.value = '';
           if (inputNote) inputNote.value = '';
+          const submitBtn = document.getElementById('btn-submit-grant-profile');
+          const btnSpan = submitBtn && submitBtn.querySelector('span');
+          if (btnSpan) btnSpan.textContent = '發放編輯權限';
           loadOwnerProfileAuthData();
         } else {
           showToast(ret.message || '發放失敗', 'error');
@@ -4229,15 +5009,58 @@
     });
   }
 
-  // 查看申請理由 Modal 關閉按鈕監聽
-  const btnCloseAppReason = document.getElementById('modal-view-app-reason-close');
-  const btnOkAppReason = document.getElementById('modal-view-app-reason-ok');
-  const modalAppReason = document.getElementById('modal-view-app-reason');
-  if (btnCloseAppReason) btnCloseAppReason.addEventListener('click', closeAppReasonModal);
-  if (btnOkAppReason) btnOkAppReason.addEventListener('click', closeAppReasonModal);
-  if (modalAppReason) {
-    modalAppReason.addEventListener('click', (e) => {
-      if (e.target === modalAppReason) closeAppReasonModal();
+  // 個人檔案授權與申請詳細資訊 Modal 關閉、Escape 與備註即時儲存事件
+  const modalAuthDetail = document.getElementById('modal-auth-detail');
+  const btnCloseAuthDetail = document.getElementById('modal-auth-detail-close');
+  const formModalAuthNote = document.getElementById('form-modal-auth-note');
+  const inputModalAuthNote = document.getElementById('modal-auth-detail-note-input');
+  const btnSaveAuthNote = document.getElementById('btn-modal-auth-note-save');
+  if (btnCloseAuthDetail) btnCloseAuthDetail.addEventListener('click', () => closeAuthDetailModal(true));
+  if (modalAuthDetail) {
+    modalAuthDetail.addEventListener('click', (e) => {
+      if (e.target === modalAuthDetail) closeAuthDetailModal(true);
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modalAuthDetail && modalAuthDetail.style.display === 'flex') {
+      closeAuthDetailModal(true);
+    }
+  });
+  if (inputModalAuthNote && formModalAuthNote) {
+    inputModalAuthNote.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      if (typeof formModalAuthNote.requestSubmit === 'function') formModalAuthNote.requestSubmit();
+      else formModalAuthNote.dispatchEvent(new Event('submit', { cancelable: true }));
+    });
+  }
+  if (formModalAuthNote) {
+    formModalAuthNote.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!activeAuthDetailContext || activeAuthDetailContext.kind !== 'permission') return;
+      const uid = activeAuthDetailContext.data && activeAuthDetailContext.data.user_id;
+      if (!uid) return;
+      const newNote = inputModalAuthNote ? inputModalAuthNote.value.trim() : '';
+      if (btnSaveAuthNote) btnSaveAuthNote.disabled = true;
+      try {
+        const res = await fetch('/api/panel/owner/profile-permissions/grant', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: uid, note: newNote }),
+        });
+        const ret = await res.json();
+        if (ret.status === 'success') {
+          showToast('授權備註已更新', 'success');
+          await loadOwnerProfileAuthData();
+        } else {
+          showToast(ret.message || '更新備註失敗', 'error');
+        }
+      } catch (err) {
+        showToast('連線錯誤', 'error');
+      } finally {
+        if (btnSaveAuthNote) btnSaveAuthNote.disabled = false;
+      }
     });
   }
 
@@ -4341,100 +5164,21 @@
     checkUnsavedChanges();
   }
 
-  /**
-   * 計算受控數量的分頁頁碼序列（最多 7 個槽位，超出以 ellipsis 省略）。
-   * 確保頁面數量多時不溢位、不產生滾動條。
-   */
   function buildPersonalPaginationItems(currentPage, totalPages) {
-    if (totalPages <= 7) {
-      return Array.from({ length: totalPages }, (_, i) => i + 1);
-    }
-    if (currentPage <= 4) {
-      return [1, 2, 3, 4, 5, 'ellipsis', totalPages];
-    }
-    if (currentPage >= totalPages - 3) {
-      return [1, 'ellipsis', totalPages - 4, totalPages - 3, totalPages - 2, totalPages - 1, totalPages];
-    }
-    return [1, 'ellipsis', currentPage - 1, currentPage, currentPage + 1, 'ellipsis', totalPages];
-  }
-
-  function createPaginationButton({ label, className, disabled = false, active = false, targetPage = null, action = null, title = '' }) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `${className}${active ? ' active' : ''}`;
-    btn.textContent = label;
-    btn.disabled = Boolean(disabled);
-    if (title) btn.title = title;
-    if (action) btn.setAttribute('data-page-action', action);
-    if (targetPage !== null) btn.setAttribute('data-page', String(targetPage));
-    if (active) btn.setAttribute('aria-current', 'page');
-
-    if (!disabled && targetPage !== null) {
-      btn.addEventListener('click', () => {
-        if (personalTracksCurrentPage === targetPage) return;
-        personalTracksCurrentPage = targetPage;
-        renderPersonalTracksList();
-      });
-    }
-    return btn;
+    return buildPaginationItems(currentPage, totalPages);
   }
 
   function renderPersonalTracksPagination(totalItems, totalPages) {
     const paginationEl = document.getElementById('personal-tracks-pagination');
-    if (!paginationEl) return;
-
-    paginationEl.innerHTML = '';
-    if (totalItems <= 0) {
-      paginationEl.hidden = true;
-      return;
-    }
-
-    paginationEl.hidden = false;
-    const isFirst = personalTracksCurrentPage <= 1;
-    const isLast = personalTracksCurrentPage >= totalPages;
-
-    paginationEl.appendChild(
-      createPaginationButton({
-        label: '上一頁',
-        className: 'btn-page-nav',
-        disabled: isFirst,
-        targetPage: Math.max(1, personalTracksCurrentPage - 1),
-        action: 'prev',
-        title: '前往上一頁',
-      })
-    );
-
-    const items = buildPersonalPaginationItems(personalTracksCurrentPage, totalPages);
-    items.forEach((item) => {
-      if (item === 'ellipsis') {
-        const span = document.createElement('span');
-        span.className = 'pagination-ellipsis';
-        span.textContent = '…';
-        span.setAttribute('aria-hidden', 'true');
-        paginationEl.appendChild(span);
-      } else {
-        paginationEl.appendChild(
-          createPaginationButton({
-            label: String(item),
-            className: 'btn-page-num',
-            active: item === personalTracksCurrentPage,
-            targetPage: item,
-            title: `第 ${item} 頁`,
-          })
-        );
-      }
+    renderPaginationBar(paginationEl, {
+      currentPage: personalTracksCurrentPage,
+      totalItems,
+      totalPages,
+      onPageChange: (nextPage) => {
+        personalTracksCurrentPage = nextPage;
+        renderPersonalTracksList();
+      },
     });
-
-    paginationEl.appendChild(
-      createPaginationButton({
-        label: '下一頁',
-        className: 'btn-page-nav',
-        disabled: isLast,
-        targetPage: Math.min(totalPages, personalTracksCurrentPage + 1),
-        action: 'next',
-        title: '前往下一頁',
-      })
-    );
   }
 
   function renderPersonalTracksList() {
@@ -4995,22 +5739,93 @@
     });
   }
 
-  // ---------- 初始化動作 ----------
-  document.addEventListener('DOMContentLoaded', () => {
-    // 檢查網址 hash
-    const hash = window.location.hash;
-    if (hash === '#owner') {
-      openSettingsViewForOwner();
-    } else if (hash === '#personal') {
-      openSettingsViewForPersonal();
-    } else if (hash && hash.startsWith('#guild-')) {
-      const targetGid = hash.replace('#guild-', '');
+  // 複製個人檔案專屬網址按鈕
+  const btnCopyPersonalProfileUrl = document.getElementById('btn-copy-personal-profile-url');
+  if (btnCopyPersonalProfileUrl) {
+    btnCopyPersonalProfileUrl.addEventListener('click', async () => {
+      const relUrl = btnCopyPersonalProfileUrl.getAttribute('data-profile-url') || '/profile';
+      const origin = (window.location && window.location.origin) ? window.location.origin : '';
+      const fullUrl = relUrl.startsWith('http') ? relUrl : `${origin}${relUrl}`;
+      try {
+        await navigator.clipboard.writeText(fullUrl);
+        showToast(`已複製個人檔案網址：${fullUrl}`, 'success');
+      } catch (_) {
+        showToast(`您的個人檔案網址：${fullUrl}`, 'info');
+      }
+    });
+  }
+
+  // ---------- 深層錨點路由解析與重新整理還原 ----------
+  function applyLocationRoute() {
+    const rawPath = String((window.location && window.location.pathname) || '/panel').toLowerCase();
+    const hash = String((window.location && window.location.hash) || '');
+
+    const guildMatch = hash.match(/^#guild-(\d+)(?:[\/-]([a-z0-9-]+))?$/i);
+    if (guildMatch) {
+      const targetGid = guildMatch[1];
+      const tabSlug = (guildMatch[2] || '').toLowerCase();
+      const initialTab = SLUG_TO_GUILD_TAB[tabSlug] || 'tab-welcome';
       const targetChip = document.querySelector(`.server-chip[data-guild-id="${targetGid}"]`);
       if (targetChip) {
-        selectGuild(targetChip);
+        selectGuild(targetChip, { initialTab, updateUrl: true, push: false });
+        return;
       }
     }
-    // 預設留在伺服器選擇畫面，不自動跳轉
+
+    if (hash === '#saved-playlists') {
+      openSettingsViewForPersonal('tab-personal', { updateUrl: true, push: false, scrollTarget: 'personal-saved-card' });
+      return;
+    }
+    if (hash === '#personal' || hash === '#playlist') {
+      openSettingsViewForPersonal('tab-personal', { updateUrl: true, push: false });
+      return;
+    }
+    if (hash === '#profile') {
+      openSettingsViewForPersonal('tab-personal-profile', { updateUrl: true, push: false });
+      return;
+    }
+
+    const isOwnerHash = hash === '#owner' || hash.startsWith('#owner-') || (rawPath.startsWith('/panel/owner') && hash.length > 1);
+    if (isOwnerHash) {
+      if (hash === '#profile-applications' || hash === '#owner-profile-applications') {
+        openSettingsViewForOwner('owner-sub-profile-auth', {
+          updateUrl: true,
+          push: false,
+          scrollSectionId: 'owner-profile-applications-section',
+        });
+        return;
+      }
+      const slug = hash === '#owner' ? '' : hash.replace(/^#(?:owner-)?/i, '').toLowerCase();
+      const targetSubtab = SLUG_TO_OWNER_SUBTAB[slug] || null;
+      openSettingsViewForOwner(targetSubtab, { updateUrl: true, push: false });
+      return;
+    }
+
+    if (rawPath.startsWith('/panel/personal')) {
+      openSettingsViewForPersonal('tab-personal-profile', { updateUrl: true, push: false });
+      return;
+    }
+    if (rawPath.startsWith('/panel/owner')) {
+      openSettingsViewForOwner(null, { updateUrl: true, push: false });
+      return;
+    }
+    if (rawPath.startsWith('/panel/guild')) {
+      openGuildSelectionView({ updateUrl: false, push: false });
+      return;
+    }
+    if (viewPanelHome) {
+      openPanelHome({ updateUrl: false, push: false });
+    }
+  }
+
+  // ---------- 初始化動作 ----------
+  document.addEventListener('DOMContentLoaded', () => {
+    applyLocationRoute();
   });
+
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('popstate', applyLocationRoute);
+    window.addEventListener('hashchange', applyLocationRoute);
+  }
 })();
 

@@ -50,7 +50,11 @@
         {% if user %}
         <div class="topbar-user-menu-wrapper">
           {% if is_owner %}
-          <span class="topbar-owner-crown" title="BOT OWNER">👑</span>
+          <span class="topbar-owner-crown" title="BOT OWNER" aria-label="BOT OWNER">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" class="crown-icon" aria-hidden="true">
+              <path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/>
+            </svg>
+          </span>
           {% endif %}
           <button class="topbar-avatar-btn" id="topbar-user-btn" type="button" aria-expanded="false" aria-label="使用者選單" title="{{ user.global_name or user.username }}">
             <img class="topbar-user-avatar" src="{{ user.avatar_url }}" width="32" height="32" decoding="async" alt="使用者頭像" />
@@ -62,32 +66,29 @@
               <div class="dropdown-user-info">
                 <span class="dropdown-user-name">{{ user.global_name or user.username }}</span>
                 {% if is_owner %}
-                <span class="dropdown-user-role">👑 BOT OWNER</span>
+                <span class="dropdown-user-role">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" class="crown-icon-sm" aria-hidden="true">
+                    <path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/>
+                  </svg>
+                  BOT OWNER
+                </span>
                 {% endif %}
               </div>
             </div>
             <div class="dropdown-divider"></div>
-            {% if can_edit_profile %}
-            <a class="dropdown-item dropdown-profile-link" href="/profile">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                <path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/>
-              </svg>
-              <span>個人主頁</span>
-            </a>
-            {% endif %}
-            <button class="dropdown-item dropdown-personal-btn" id="btn-dropdown-personal" type="button">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                <path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/>
-              </svg>
-              <span>個人設定</span>
-            </button>
-            {% if is_owner %}
-            <button class="dropdown-item dropdown-owner-btn" id="btn-dropdown-owner" type="button">
+            <a class="dropdown-item dropdown-panel-link" id="btn-dropdown-panel" href="/panel">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                 <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
               </svg>
+              <span>控制面板</span>
+            </a>
+            {% if is_owner %}
+            <a class="dropdown-item dropdown-owner-btn" id="btn-dropdown-owner" href="/panel/owner">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                <path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/>
+              </svg>
               <span>管理員設定</span>
-            </button>
+            </a>
             {% endif %}
             <div class="dropdown-divider"></div>
             <a class="dropdown-item dropdown-logout-btn" href="/logout">
@@ -163,7 +164,7 @@
         </svg>
       </div>
       <h2 class="unauth-title">登入控制面板</h2>
-      <p class="unauth-desc">請使用具備「管理伺服器」權限的 Discord 帳號登入。</p>
+      <p class="unauth-desc">使用 Discord 帳號登入，管理伺服器功能與個人專屬設定。</p>
       <a class="btn-discord-login" href="/login" onclick="this.href='/login?next=' + encodeURIComponent(window.location.pathname + window.location.search + window.location.hash)">
         <svg viewBox="0 0 127.14 96.36" aria-hidden="true">
           <path d="M107.7,8.07A105.15,105.15,0,0,0,81.47,0a72.06,72.06,0,0,0-3.36,6.83A97.68,97.68,0,0,0,49,6.83,72.37,72.37,0,0,0,45.64,0,105.89,105.89,0,0,0,19.39,8.09C2.79,32.65-1.71,56.6.54,80.21h0A105.73,105.73,0,0,0,32.71,96.36,77.7,77.7,0,0,0,39.6,85.25a68.42,68.42,0,0,1-10.85-5.18c.91-.66,1.8-1.34,2.66-2a75.57,75.57,0,0,0,64.32,0c.87.71,1.76,1.39,2.66,2a68.68,68.68,0,0,1-10.87,5.19,77,77,0,0,0,6.89,11.1A105.25,105.25,0,0,0,126.6,80.22h0C129.24,52.84,122.09,29.11,107.7,8.07ZM42.45,65.69C36.18,65.69,31,60,31,53s5-12.74,11.43-12.74S54,45.91,53.89,53,48.84,65.69,42.45,65.69Zm42.24,0C78.41,65.69,73.25,60,73.25,53s5-12.74,11.44-12.74S96.23,45.91,96.12,53,91.08,65.69,84.69,65.69Z"/>
@@ -176,23 +177,72 @@
     </section>
 
     {% else %}
-    <!-- 已登入：控制面板核心（含伺服器選擇、伺服器設定、以及所有登入用戶皆可使用的「個人設定」） -->
+    <!-- 已登入：控制面板雙分流首頁 + 伺服器設定 + 個人設定 -->
 
-    <!-- 1. 伺服器選擇畫面 (初始僅顯示此畫面) -->
-    <section id="view-server-selection" class="server-selection-view{% if guilds %} server-selector-section{% endif %}">
+    <!-- 0. 控制面板首頁 (僅顯示「伺服器設定」與「個人設定」兩大入口) -->
+    <section id="view-panel-home" class="panel-hub-view" style="{% if panel_section != 'home' %}display: none;{% endif %}">
+      <header class="panel-hub-header">
+        <h1 class="panel-hub-title">控制面板</h1>
+        <hr class="panel-hub-divider" />
+      </header>
+      <div class="panel-hub-grid">
+        <a id="hub-card-guild" class="panel-hub-card" href="/panel/guild">
+          <div class="panel-hub-icon is-guild" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            </svg>
+          </div>
+          <div class="panel-hub-body">
+            <h3>伺服器設定</h3>
+            <p>管理歡迎訊息、點歌頻道、自動回覆、表符身分組、AI 助手與伺服器維護。</p>
+          </div>
+          <span class="panel-hub-action">
+            <span class="panel-hub-action-label">進入設定</span>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/>
+            </svg>
+          </span>
+        </a>
+
+        <a id="hub-card-personal" class="panel-hub-card" href="/panel/personal">
+          <div class="panel-hub-icon is-personal" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor">
+              <path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/>
+            </svg>
+          </div>
+          <div class="panel-hub-body">
+            <h3>個人設定</h3>
+            <p>前往個人檔案主頁與管理專屬跨服音樂歌單、6 碼分享碼與收藏列表。</p>
+          </div>
+          <span class="panel-hub-action">
+            <span class="panel-hub-action-label">進入設定</span>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/>
+            </svg>
+          </span>
+        </a>
+      </div>
+    </section>
+
+    <!-- 1. 伺服器選擇畫面 (/panel/guild) -->
+    <section id="view-server-selection" class="server-selection-view{% if guilds %} server-selector-section{% endif %}" style="{% if panel_section != 'guild' %}display: none;{% endif %}">
+      <div class="server-selection-topbar">
+        <a href="/panel" id="btn-back-from-guild-list" class="btn-back-inline">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/>
+          </svg>
+          <span>返回控制面板</span>
+        </a>
+      </div>
       {% if not guilds %}
-      <!-- 已登入但無可管理伺服器：顯示提示與前往個人設定按鈕 -->
+      <!-- 已登入但無可管理伺服器：精簡提示與邀請按鈕 -->
       <div class="no-guilds-card">
         <div class="no-guilds-icon">⚠️</div>
         <h3 class="no-guilds-title">您目前沒有可管理的伺服器</h3>
         <p class="no-guilds-desc">
-          伺服器管理設定僅會顯示您擁有「<strong>管理伺服器</strong>」或「<strong>管理者</strong>」權限的伺服器。<br>
-          您仍可點擊下方按鈕或右上角頭像選單進入「<strong>個人設定</strong>」管理您的個人音樂歌單！
+          僅會顯示您擁有「<strong>管理伺服器</strong>」或「<strong>管理者</strong>」權限的伺服器。
         </p>
         <div class="no-guilds-actions">
-          <button type="button" class="btn primary" id="btn-empty-open-personal">
-            <span>🎵 前往個人歌單設定</span>
-          </button>
           <a class="btn secondary" href="{{ invite_url }}" target="_blank" rel="noreferrer">
             <span>🚀 邀請機器人加入新伺服器</span>
           </a>
@@ -246,9 +296,9 @@
       {% endif %}
     </section>
 
-    {% if guilds or is_owner %}
-    <!-- 2. 伺服器詳細設定畫面 (點選伺服器或個人設定後顯示，初始隱藏) -->
-    <div id="view-server-settings" class="server-settings-view" style="display: none;">
+    <!-- 2. 設定工作區 (包含伺服器設定與個人設定) -->
+    <div id="view-server-settings" class="server-settings-view{% if panel_section == 'personal' %} personal-mode{% elif panel_section == 'owner' and is_owner %} owner-mode{% endif %}" style="{% if not (panel_section == 'personal' or (panel_section == 'owner' and is_owner)) %}display: none;{% endif %}">
+      {% if guilds %}
       <!-- 伺服器未加入機器人提示卡 -->
       <div id="bot-invite-banner" class="invite-banner" style="display: none;">
         <div class="invite-banner-content">
@@ -261,27 +311,27 @@
           <span>🚀 立即授權邀請加入</span>
         </a>
       </div>
+      {% endif %}
 
       <!-- 主要設定工作區 -->
       <div class="panel-content-grid">
         <!-- 側邊欄導航 (Tabs) -->
         <aside class="panel-sidebar">
           <div class="sidebar-header">
-            <button id="btn-back-to-servers" class="btn-back-to-servers" type="button" title="返回伺服器選擇">
+            <button id="btn-back-to-servers" class="btn-back-to-servers" type="button" title="返回上層選單">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                 <path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/>
               </svg>
-              <span>返回伺服器選擇</span>
+              <span>{% if panel_section in ('personal', 'owner') %}返回控制面板{% else %}返回伺服器選擇{% endif %}</span>
             </button>
             <div class="sidebar-server-meta">
               <span id="active-server-display" class="active-server-name">載入中...</span>
               <span id="active-server-id-display" class="active-server-id">ID: --</span>
             </div>
-            {% if is_owner %}
-            {% endif %}
           </div>
 
-        <nav class="sidebar-nav">
+        {% if guilds %}
+        <nav class="sidebar-nav sidebar-server-nav" id="sidebar-server-nav">
           <button class="nav-tab active" data-tab="tab-welcome">
             <span class="tab-icon">👋</span>
             <span>歡迎訊息與身分組</span>
@@ -311,11 +361,96 @@
             <span>可用指令狀態</span>
           </button>
         </nav>
+        {% endif %}
+
+        <nav class="sidebar-nav sidebar-personal-nav" id="sidebar-personal-nav" aria-label="個人設定分類">
+          <button class="personal-subtab-btn active" data-personal-tab="tab-personal-profile" data-anchor="profile" type="button">
+            <span class="tab-icon">🪪</span>
+            <span>個人檔案</span>
+          </button>
+          <button class="personal-subtab-btn" data-personal-tab="tab-personal" data-anchor="playlist" type="button">
+            <span class="tab-icon">🎵</span>
+            <span>個人歌單</span>
+          </button>
+        </nav>
+
+        {% if is_owner %}
+        <nav class="sidebar-nav sidebar-owner-nav" id="sidebar-owner-nav" aria-label="管理員設定分類">
+          <div class="sidebar-owner-group">
+            <div class="sidebar-group-label">經濟系統設定</div>
+            <div class="sidebar-owner-items">
+              <button class="owner-subtab-btn active" data-subtab="owner-sub-economy-base" data-tag="Economy Settings" data-title="基礎與簽到設定" type="button">
+                <span class="tab-icon">💰</span>
+                <span>基礎與簽到設定</span>
+              </button>
+              <button class="owner-subtab-btn" data-subtab="owner-sub-economy-games" data-tag="Economy Games" data-title="小遊戲倍率設定" type="button">
+                <span class="tab-icon">🎲</span>
+                <span>小遊戲倍率設定</span>
+              </button>
+              <button class="owner-subtab-btn" data-subtab="owner-sub-users" data-tag="Economy Users" data-title="玩家金幣帳戶" type="button">
+                <span class="tab-icon">🏦</span>
+                <span>玩家金幣帳戶</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sidebar-owner-group">
+            <div class="sidebar-group-label">授權與違規管理</div>
+            <div class="sidebar-owner-items">
+              <button class="owner-subtab-btn" data-subtab="owner-sub-profile-auth" data-tag="Profile Authorization" data-title="編輯權限與申請審核" type="button">
+                <span class="tab-icon">🪪</span>
+                <span>編輯權限與申請審核</span>
+              </button>
+              <button class="owner-subtab-btn" data-subtab="owner-sub-blocked-users" data-tag="Moderation" data-title="封鎖黑名單管理" type="button">
+                <span class="tab-icon">⛔</span>
+                <span>封鎖黑名單管理</span>
+              </button>
+              <button class="owner-subtab-btn" data-subtab="owner-sub-ai-guilds" data-tag="AI Access" data-title="AI 伺服器授權名單" type="button">
+                <span class="tab-icon">🤖</span>
+                <span>AI 伺服器授權名單</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sidebar-owner-group">
+            <div class="sidebar-group-label">機器人全域設定</div>
+            <div class="sidebar-owner-items">
+              <button class="owner-subtab-btn" data-subtab="owner-sub-bot-defaults" data-tag="Bot Defaults" data-title="所有伺服器預設值" type="button">
+                <span class="tab-icon">⚙️</span>
+                <span>所有伺服器預設值</span>
+              </button>
+              <button class="owner-subtab-btn" data-subtab="owner-sub-status-rotation" data-tag="Status Rotation" data-title="狀態訊息輪替" type="button">
+                <span class="tab-icon">✨</span>
+                <span>狀態訊息輪替</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sidebar-owner-group">
+            <div class="sidebar-group-label">系統維護設定</div>
+            <div class="sidebar-owner-items">
+              <button class="owner-subtab-btn" data-subtab="owner-sub-reload" data-tag="Module Reload" data-title="模組熱重載" type="button">
+                <span class="tab-icon">🔄</span>
+                <span>模組熱重載</span>
+              </button>
+              <button class="owner-subtab-btn" data-subtab="owner-sub-sync" data-tag="Command Sync" data-title="指令同步與日誌" type="button">
+                <span class="tab-icon">📡</span>
+                <span>指令同步與日誌</span>
+              </button>
+              <button class="owner-subtab-btn" data-subtab="owner-sub-quota" data-tag="API Quotas" data-title="外部 API 配額" type="button">
+                <span class="tab-icon">📊</span>
+                <span>外部 API 配額</span>
+              </button>
+            </div>
+          </div>
+        </nav>
+        {% endif %}
       </aside>
 
       <!-- 主要內容分頁 (Tab Contents) -->
       <section class="panel-main">
 
+        {% if guilds %}
         <!-- Tab 1: 歡迎訊息設定 -->
         <div id="tab-welcome" class="tab-pane active">
           <div class="pane-header">
@@ -610,99 +745,14 @@
             <!-- 動態渲染指令表格 -->
           </div>
         </div>
+        {% endif %}
 
         {% if is_owner %}
         <!-- 管理員設定 (@owner_guild_only 指令控制區) -->
         <div id="tab-owner" class="tab-pane">
           <div class="pane-header">
-            <div class="tag">Admin Settings</div>
-            <h2>管理員設定</h2>
-          </div>
-
-          <!-- 按照類別劃分的子類別選單容器 -->
-          <div class="admin-categories-wrapper">
-            <!-- 類別一：經濟系統 -->
-            <div class="admin-category-card">
-              <div class="admin-category-header">
-                <span class="admin-cat-icon">💰</span>
-                <span class="admin-cat-title">經濟系統設定</span>
-              </div>
-              <div class="admin-subtabs-row">
-                <button class="owner-subtab-btn active" data-subtab="owner-sub-economy-base" type="button">
-                  <span>基礎與簽到設定</span>
-                </button>
-                <button class="owner-subtab-btn" data-subtab="owner-sub-economy-games" type="button">
-                  <span>小遊戲倍率設定</span>
-                </button>
-                <button class="owner-subtab-btn" data-subtab="owner-sub-users" type="button">
-                  <span>玩家金幣帳戶</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- 類別二：系統維護 -->
-            <div class="admin-category-card">
-              <div class="admin-category-header">
-                <span class="admin-cat-icon">🛠️</span>
-                <span class="admin-cat-title">系統維護設定</span>
-              </div>
-              <div class="admin-subtabs-row">
-                <button class="owner-subtab-btn" data-subtab="owner-sub-reload" type="button">
-                  <span>模組熱重載</span>
-                </button>
-                <button class="owner-subtab-btn" data-subtab="owner-sub-sync" type="button">
-                  <span>指令同步與日誌</span>
-                </button>
-                <button class="owner-subtab-btn" data-subtab="owner-sub-quota" type="button">
-                  <span>外部 API 配額</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- 類別三：AI 模組授權管理 -->
-            <div class="admin-category-card">
-              <div class="admin-category-header">
-                <span class="admin-cat-icon">🤖</span>
-                <span class="admin-cat-title">AI 模組授權</span>
-              </div>
-              <div class="admin-subtabs-row">
-                <button class="owner-subtab-btn" data-subtab="owner-sub-ai-guilds" type="button">
-                  <span>伺服器授權名單</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- 類別四：機器人全域預設設定 -->
-            <div class="admin-category-card">
-              <div class="admin-category-header">
-                <span class="admin-cat-icon">⚙️</span>
-                <span class="admin-cat-title">機器人預設設定</span>
-              </div>
-              <div class="admin-subtabs-row">
-                <button class="owner-subtab-btn" data-subtab="owner-sub-bot-defaults" type="button">
-                  <span>所有伺服器預設值</span>
-                </button>
-                <button class="owner-subtab-btn" data-subtab="owner-sub-status-rotation" type="button">
-                  <span>狀態訊息輪替</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- 類別五：個人主頁與社群管理 -->
-            <div class="admin-category-card">
-              <div class="admin-category-header">
-                <span class="admin-cat-icon">🪪</span>
-                <span class="admin-cat-title">個人檔案與違規處置</span>
-              </div>
-              <div class="admin-subtabs-row">
-                <button class="owner-subtab-btn" data-subtab="owner-sub-profile-auth" type="button">
-                  <span>編輯權限與申請審核</span>
-                </button>
-                <button class="owner-subtab-btn" data-subtab="owner-sub-blocked-users" type="button">
-                  <span>封鎖黑名單管理</span>
-                </button>
-              </div>
-            </div>
+            <div class="tag" id="owner-active-tag">Admin Settings</div>
+            <h2 id="owner-active-title">管理員設定</h2>
           </div>
 
           <form id="form-owner-economy" class="panel-form">
@@ -1104,64 +1154,124 @@
 
           <!-- 子分頁 5-1: 個人主頁編輯權限與申請審核 -->
           <div id="owner-sub-profile-auth" class="owner-subpane">
+            <div class="auth-overview-strip" aria-label="個人檔案權限概況">
+              <div class="auth-overview-card">
+                <span class="auth-overview-label">已授權使用者</span>
+                <strong class="auth-overview-value" id="stat-auth-count">—</strong>
+              </div>
+              <div class="auth-overview-card is-pending">
+                <span class="auth-overview-label">待審核申請</span>
+                <strong class="auth-overview-value" id="stat-pending-app-count">—</strong>
+              </div>
+              <div class="auth-overview-card is-danger">
+                <span class="auth-overview-label">封鎖黑名單</span>
+                <strong class="auth-overview-value" id="stat-blocked-count">—</strong>
+              </div>
+            </div>
+
             <div class="user-manage-box">
-              <h4 class="subpane-group-title">手動發放個人檔案編輯權限</h4>
-              <form id="form-grant-profile-permission" class="panel-form" style="margin-bottom: 28px;">
-                <div class="form-row-2">
-                  <div class="form-group">
-                    <label for="input-grant-user-id">Discord 使用者 ID</label>
-                    <input type="text" id="input-grant-user-id" class="form-control" placeholder="例如：1477930950288478262" required />
-                  </div>
-                  <div class="form-group">
-                    <label for="input-grant-note">授權備註 (選填)</label>
-                    <input type="text" id="input-grant-note" class="form-control" placeholder="例如：VIP用戶、特邀創作者" />
-                  </div>
+              <h4 class="subpane-group-title">手動發放 / 更新個人檔案權限</h4>
+              <form id="form-grant-profile-permission" class="panel-form auth-inline-form" autocomplete="off">
+                <div class="form-group">
+                  <label for="input-grant-user-id">Discord 使用者 ID</label>
+                  <input
+                    type="text"
+                    id="input-grant-user-id"
+                    class="form-control"
+                    placeholder="例如：1477930950288478262"
+                    autocomplete="off"
+                    required
+                  />
                 </div>
-                <button type="submit" class="btn btn-save-setting" id="btn-submit-grant-profile" style="max-width: 200px;">
-                  <span>發放編輯權限</span>
-                </button>
+                <div class="form-group">
+                  <label for="input-grant-note">授權備註 (選填，重複 ID 將更新備註)</label>
+                  <input
+                    type="text"
+                    id="input-grant-note"
+                    class="form-control"
+                    placeholder="例如：VIP 用戶、特邀創作者"
+                    autocomplete="off"
+                  />
+                </div>
+                <div class="auth-inline-submit">
+                  <button type="submit" class="btn btn-save-setting" id="btn-submit-grant-profile">
+                    <span>發放編輯權限</span>
+                  </button>
+                </div>
               </form>
 
-              <h4 class="subpane-group-title" style="margin-top: 32px;">已授權使用者名單</h4>
-              <div class="table-responsive" style="margin-bottom: 36px; max-height: 260px; overflow-y: auto;">
-                <table class="data-table" id="table-profile-permissions">
-                  <thead>
-                    <tr>
-                      <th>Discord ID</th>
-                      <th>使用者名稱</th>
-                      <th>授權者</th>
-                      <th>備註</th>
-                      <th>授權時間</th>
-                      <th style="text-align: right;">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody id="tbody-profile-permissions">
-                    <tr><td colspan="6" style="text-align:center; color: var(--muted); padding: 18px;">載入中...</td></tr>
-                  </tbody>
-                </table>
+              <div class="auth-section-toolbar">
+                <h4 class="subpane-group-title" style="margin: 0;">已授權使用者名單</h4>
+                <div class="auth-toolbar-controls">
+                  <input
+                    type="search"
+                    id="input-search-permissions"
+                    class="form-control auth-search-input"
+                    placeholder="搜尋名稱、Discord ID 或備註..."
+                    aria-label="搜尋已授權使用者"
+                    autocomplete="off"
+                  />
+                  <button type="button" class="btn-refresh-list" id="btn-refresh-profile-permissions">
+                    重新整理
+                  </button>
+                </div>
+              </div>
+              <div class="auth-records-section" style="margin-bottom: 28px;">
+                <div class="auth-records-header-bar" aria-hidden="true">
+                  <span>使用者</span>
+                  <span>Discord ID</span>
+                  <span>備註</span>
+                  <span class="col-action">詳情</span>
+                </div>
+                <div id="list-profile-permissions" class="auth-records-list" role="region" aria-label="已授權使用者名單" tabindex="0">
+                  <div class="empty-state">載入中...</div>
+                </div>
+                <nav
+                  id="profile-permissions-pagination"
+                  class="personal-tracks-pagination"
+                  aria-label="已授權使用者分頁"
+                  hidden
+                ></nav>
               </div>
 
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 32px; margin-bottom: 8px;">
+              <div class="auth-section-toolbar" id="owner-profile-applications-section">
                 <h4 class="subpane-group-title" style="margin: 0;">個人檔案申請審核 (來自 /support 提交)</h4>
-                <button type="button" class="btn-refresh-list" id="btn-refresh-profile-applications" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); color: var(--text); padding: 5px 12px; border-radius: 8px; font-size: 12px; cursor: pointer;">
-                  重新整理單據
-                </button>
+                <div class="auth-toolbar-controls">
+                  <div class="auth-filter-pills" id="filter-app-status-group" role="group" aria-label="篩選申請狀態">
+                    <button type="button" class="auth-filter-btn active" data-status="all">全部</button>
+                    <button type="button" class="auth-filter-btn" data-status="pending">待審核</button>
+                    <button type="button" class="auth-filter-btn" data-status="authorized">已授權</button>
+                    <button type="button" class="auth-filter-btn" data-status="rejected">已拒絕</button>
+                  </div>
+                  <input
+                    type="search"
+                    id="input-search-applications"
+                    class="form-control auth-search-input"
+                    placeholder="搜尋單據編號、申請者、ID 或理由..."
+                    aria-label="搜尋個人檔案申請單據"
+                    autocomplete="off"
+                  />
+                  <button type="button" class="btn-refresh-list" id="btn-refresh-profile-applications">
+                    重新整理
+                  </button>
+                </div>
               </div>
-              <div class="table-responsive" style="max-height: 380px; overflow-y: auto;">
-                <table class="data-table" id="table-profile-applications">
-                  <thead>
-                    <tr>
-                      <th style="width: 220px;">提交者</th>
-                      <th style="width: 100px; text-align: center;">申請理由</th>
-                      <th style="width: 140px;">提交時間</th>
-                      <th style="width: 90px; text-align: center;">狀態</th>
-                      <th style="text-align: right;">審核操作</th>
-                    </tr>
-                  </thead>
-                  <tbody id="tbody-profile-applications">
-                    <tr><td colspan="5" style="text-align:center; color: var(--muted); padding: 18px;">載入中...</td></tr>
-                  </tbody>
-                </table>
+              <div class="auth-records-section is-applications">
+                <div class="auth-records-header-bar" aria-hidden="true">
+                  <span>單據編號</span>
+                  <span>使用者</span>
+                  <span>Discord ID</span>
+                  <span class="col-action">詳情</span>
+                </div>
+                <div id="list-profile-applications" class="auth-records-list" role="region" aria-label="個人檔案申請審核列表" tabindex="0">
+                  <div class="empty-state">載入中...</div>
+                </div>
+                <nav
+                  id="profile-applications-pagination"
+                  class="personal-tracks-pagination"
+                  aria-label="個人檔案申請分頁"
+                  hidden
+                ></nav>
               </div>
             </div>
           </div>
@@ -1170,42 +1280,66 @@
           <div id="owner-sub-blocked-users" class="owner-subpane">
             <div class="user-manage-box">
               <h4 class="subpane-group-title">手動封鎖違規使用者</h4>
-              <form id="form-block-user" class="panel-form" style="margin-bottom: 28px;">
-                <div class="form-row-2">
-                  <div class="form-group">
-                    <label for="input-block-user-id">Discord 使用者 ID</label>
-                    <input type="text" id="input-block-user-id" class="form-control" placeholder="例如：1477930950288478262" required />
-                  </div>
-                  <div class="form-group">
-                    <label for="input-block-reason">封鎖原因與違規說明</label>
-                    <input type="text" id="input-block-reason" class="form-control" placeholder="例如：惡意洗頻、濫用單據系統、個人檔案散布違規內容" required />
-                  </div>
+              <form id="form-block-user" class="panel-form auth-inline-form" autocomplete="off">
+                <div class="form-group">
+                  <label for="input-block-user-id">Discord 使用者 ID</label>
+                  <input
+                    type="text"
+                    id="input-block-user-id"
+                    class="form-control"
+                    placeholder="例如：1477930950288478262"
+                    autocomplete="off"
+                    required
+                  />
                 </div>
-                <button type="submit" class="btn warning" id="btn-submit-block-user" style="max-width: 220px; background: rgba(239, 68, 68, 0.2); border: 1px solid #ef4444; color: #f87171;">
-                  <span>加入封鎖黑名單</span>
-                </button>
+                <div class="form-group">
+                  <label for="input-block-reason">封鎖原因與違規說明</label>
+                  <input
+                    type="text"
+                    id="input-block-reason"
+                    class="form-control"
+                    placeholder="例如：惡意洗頻、濫用單據系統、個人檔案散布違規內容"
+                    autocomplete="off"
+                    required
+                  />
+                </div>
+                <div class="auth-inline-submit">
+                  <button type="submit" class="btn danger" id="btn-submit-block-user">
+                    <span>加入封鎖黑名單</span>
+                  </button>
+                </div>
               </form>
 
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 32px; margin-bottom: 8px;">
+              <div class="auth-section-toolbar">
                 <h4 class="subpane-group-title" style="margin: 0;">目前被封鎖的使用者名單</h4>
-                <button type="button" class="btn-refresh-list" id="btn-refresh-blocked-users" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); color: var(--text); padding: 5px 12px; border-radius: 8px; font-size: 12px; cursor: pointer;">
-                  重新整理黑名單
-                </button>
+                <div class="auth-toolbar-controls">
+                  <input
+                    type="search"
+                    id="input-search-blocked-users"
+                    class="form-control auth-search-input"
+                    placeholder="搜尋使用者、ID 或封鎖原因..."
+                    aria-label="搜尋被封鎖使用者"
+                    autocomplete="off"
+                  />
+                  <button type="button" class="btn-refresh-list" id="btn-refresh-blocked-users">
+                    重新整理
+                  </button>
+                </div>
               </div>
-              <div class="table-responsive" style="max-height: 380px; overflow-y: auto;">
+              <div class="table-responsive auth-table-wrap" tabindex="0" role="region" aria-label="目前被封鎖的使用者名單" style="max-height: 440px;">
                 <table class="data-table" id="table-blocked-users">
                   <thead>
                     <tr>
+                      <th>使用者</th>
                       <th>Discord ID</th>
-                      <th>使用者名稱</th>
                       <th>封鎖原因</th>
                       <th>處置者</th>
-                      <th>處置時間</th>
+                      <th>處置時間 (UTC+8)</th>
                       <th style="text-align: right;">操作</th>
                     </tr>
                   </thead>
                   <tbody id="tbody-blocked-users">
-                    <tr><td colspan="6" style="text-align:center; color: var(--muted); padding: 18px;">載入中...</td></tr>
+                    <tr><td colspan="6" style="text-align:center; color: var(--muted); padding: 20px;">載入中...</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -1214,11 +1348,93 @@
         </div>
         {% endif %}
 
-        <!-- Tab Personal: 個人設定（所有登入用戶皆可管理個人音樂歌單與分享碼） -->
+        <!-- Tab Personal 1: 個人檔案 -->
+        <div id="tab-personal-profile" class="tab-pane">
+          <div class="pane-header">
+            <div class="tag">Personal Profile</div>
+            <h2>🪪 個人檔案</h2>
+          </div>
+
+          <div class="personal-playlist-card personal-profile-card">
+            <div class="personal-profile-hero">
+              <img
+                class="personal-profile-avatar"
+                src="{{ user.avatar_url or '/static/logo.png' }}"
+                alt="{{ user.global_name or user.username }}"
+                onerror="this.src='/static/logo.png'"
+              />
+              <div class="personal-profile-identity">
+                <h3>{{ user.global_name or user.username }}</h3>
+                <span class="personal-profile-username">@{{ user.username }} · ID {{ user.id }}</span>
+              </div>
+              {% if personal_profile and personal_profile.authorized %}
+              <span class="personal-profile-status-badge is-authorized">✅ 已獲得編輯權限</span>
+              {% elif personal_profile and personal_profile.latest_ticket and personal_profile.latest_ticket.status == 'pending' %}
+              <span class="personal-profile-status-badge is-pending">⏳ 申請審核中</span>
+              {% else %}
+              <span class="personal-profile-status-badge is-locked">🔒 尚未開通個人主頁</span>
+              {% endif %}
+            </div>
+
+            {% if personal_profile and personal_profile.authorized %}
+            <p class="personal-profile-desc">
+              您的個人檔案編輯權限已開通，可直接前往專屬個人主頁自訂 Bento Grid 名片、社群連結與背景樣式。
+            </p>
+            <div class="personal-share-code-box">
+              <div class="share-code-top-row">
+                <div class="share-code-title-group">
+                  <span class="share-code-title">🔗 專屬個人主頁網址</span>
+                </div>
+                <div class="share-code-display-row">
+                  <code id="personal-profile-url-value" class="share-code-pill">{{ personal_profile.profile_url }}</code>
+                  <button
+                    type="button"
+                    id="btn-copy-personal-profile-url"
+                    class="btn secondary btn-sm-pill"
+                    data-profile-url="{{ personal_profile.profile_url }}"
+                    title="複製個人主頁網址"
+                  >
+                    <span>📋 複製連結</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="personal-profile-actions">
+              <a id="btn-open-personal-profile" class="btn primary" href="{{ personal_profile.profile_url }}">
+                <span>✨ 前往個人主頁編輯器</span>
+              </a>
+            </div>
+            {% elif personal_profile and personal_profile.latest_ticket and personal_profile.latest_ticket.status == 'pending' %}
+            <p class="personal-profile-desc">
+              您已提交個人檔案開通申請，管理人員正在審核中，審核通過後即可直接進入個人主頁編輯器。
+            </p>
+            <div class="personal-profile-ticket-meta">
+              <span>單據編號：<strong>#{{ personal_profile.latest_ticket.id }}</strong></span>
+              <span>提交狀態：<strong>待審核</strong></span>
+            </div>
+            <div class="personal-profile-actions">
+              <a class="btn secondary" href="/support?category=profile">
+                <span>📝 查看支援申請頁</span>
+              </a>
+            </div>
+            {% else %}
+            <p class="personal-profile-desc">
+              個人檔案採申請審核制。通過申請後即可建立專屬 Bento Grid 個人主頁並自由排版展示社群名片。
+            </p>
+            <div class="personal-profile-actions">
+              <a id="btn-apply-personal-profile" class="btn primary" href="/support?category=profile">
+                <span>📝 立即申請個人檔案權限</span>
+              </a>
+            </div>
+            {% endif %}
+          </div>
+        </div>
+
+        <!-- Tab Personal 2: 個人歌單（所有登入用戶皆可管理個人音樂歌單與分享碼） -->
         <div id="tab-personal" class="tab-pane">
           <div class="pane-header">
             <div class="tag">Personal Settings · Music Playlist</div>
-            <h2>🎵 個人設定 — 我的音樂歌單管理</h2>
+            <h2>🎵 個人歌單</h2>
           </div>
 
           <!-- 狀態 1：尚未建立歌單時顯示的建立表單 -->
@@ -1361,7 +1577,7 @@
           </div>
 
           <!-- 已收藏的他人分享歌單區塊 -->
-          <div class="personal-playlist-card" style="margin-top: 20px;">
+          <div id="personal-saved-card" class="personal-playlist-card" style="margin-top: 20px;">
             <div class="personal-tracks-header">
               <div>
                 <h3 class="personal-section-title">🔖 已收藏的分享歌單</h3>
@@ -1394,6 +1610,7 @@
       </section>
     </div>
 
+    {% if guilds %}
     <!-- 自動回覆規則 新增/編輯 Modal 彈出視窗 -->
     <div id="modal-auto-reply" class="modal-backdrop" style="display: none;" aria-hidden="true">
       <div class="modal-card">
@@ -1547,6 +1764,8 @@
       </div>
     </div>
 
+    {% endif %}
+
     <!-- 清除設定確認 Modal 彈出視窗 -->
     <div id="modal-confirm-clear" class="modal-backdrop" style="display: none;" aria-hidden="true">
       <div class="modal-card modal-confirm-card">
@@ -1570,27 +1789,87 @@
       </div>
     </div>
 
-        <!-- 查看個人檔案申請理由 Modal 彈出視窗 -->
-    <div id="modal-view-app-reason" class="modal-backdrop" style="display: none;" aria-hidden="true">
-      <div class="modal-card" style="max-width: 480px; width: 92%;">
+    {% if is_owner %}
+    <!-- 個人檔案授權與申請詳細資訊 Modal 彈出視窗 -->
+    <div id="modal-auth-detail" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="modal-auth-detail-title" aria-hidden="true">
+      <div class="modal-card modal-auth-detail-card">
         <div class="modal-header">
-          <h3 id="modal-view-app-reason-title">個人檔案申請理由</h3>
-          <button id="modal-view-app-reason-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
+          <div class="auth-detail-header-title-wrap">
+            <h3 id="modal-auth-detail-title">詳細資訊</h3>
+            <span id="modal-auth-detail-badge"></span>
+          </div>
+          <button id="modal-auth-detail-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
         </div>
         <div class="modal-body">
-          <div style="margin-bottom: 12px; font-size: 13px; color: var(--muted);">
-            提交者：<span id="modal-view-app-user" style="color: var(--text); font-weight: 600;"></span>
+          <div id="modal-auth-detail-meta" class="auth-detail-grid"></div>
+
+          <div id="modal-auth-detail-note-section" class="auth-detail-section-box" style="display: none;">
+            <label for="modal-auth-detail-note-input" class="auth-detail-section-label">授權備註</label>
+            <form id="form-modal-auth-note" class="auth-detail-note-row" autocomplete="off">
+              <input
+                type="text"
+                id="modal-auth-detail-note-input"
+                class="form-control"
+                maxlength="120"
+                placeholder="輸入授權備註（選填，留空可清除）"
+                autocomplete="off"
+              />
+              <button type="submit" id="btn-modal-auth-note-save" class="btn btn-save-setting">
+                <span>儲存備註</span>
+              </button>
+            </form>
           </div>
-          <div style="background: rgba(0, 0, 0, 0.3); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; padding: 14px; font-size: 14px; line-height: 1.6; color: var(--text); white-space: pre-wrap; word-break: break-all; max-height: 280px; overflow-y: auto;" id="modal-view-app-reason-text">
+
+          <div id="modal-auth-detail-reason-section" class="auth-detail-section-box" style="display: none;">
+            <span class="auth-detail-section-label">申請理由說明</span>
+            <div id="modal-auth-detail-reason-text" class="auth-detail-reason-box"></div>
           </div>
-          <div class="modal-footer" style="margin-top: 18px; display: flex; justify-content: flex-end;">
-            <button type="button" id="modal-view-app-reason-ok" class="btn secondary">
-              <span>關閉</span>
-            </button>
-          </div>
+
+          <div id="modal-auth-detail-actions" class="auth-detail-actions"></div>
         </div>
       </div>
     </div>
+
+    <!-- 封鎖使用者自訂確認 Modal 彈出視窗 -->
+    <div id="modal-block-user-confirm" class="modal-backdrop" style="display: none;" aria-hidden="true">
+      <div class="modal-card modal-confirm-card" style="max-width: 480px; width: 92%;">
+        <div class="modal-header">
+          <h3>⛔ 確認封鎖使用者</h3>
+          <button id="modal-block-user-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
+        </div>
+        <form id="form-modal-block-user" class="modal-body" autocomplete="off">
+          <p class="confirm-message" style="margin-bottom: 12px;">
+            將把 <strong id="modal-block-user-target" style="color: #fff;"></strong> 列入黑名單，並同步撤銷其個人檔案權限。
+          </p>
+          <div class="auth-filter-pills" id="modal-block-reason-presets" style="margin-bottom: 12px;">
+            <button type="button" class="auth-filter-btn" data-reason="違反使用條款與社群守則">違反使用條款</button>
+            <button type="button" class="auth-filter-btn" data-reason="惡意洗頻或濫用申請單據">濫用單據</button>
+            <button type="button" class="auth-filter-btn" data-reason="個人檔案散布違規內容">違規內容</button>
+          </div>
+          <div class="form-group">
+            <label for="modal-block-reason-input">封鎖原因與說明</label>
+            <input
+              type="text"
+              id="modal-block-reason-input"
+              class="form-control"
+              maxlength="300"
+              placeholder="請輸入封鎖原因..."
+              autocomplete="off"
+              required
+            />
+          </div>
+          <div class="modal-footer confirm-footer">
+            <button type="button" id="modal-block-user-cancel" class="btn secondary">
+              <span>取消</span>
+            </button>
+            <button type="submit" id="modal-block-user-ok" class="btn danger">
+              <span>確認封鎖</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+    {% endif %}
 
     <!-- 尚未儲存變更底部懸浮提示列 -->
     <div id="unsaved-changes-bar" class="unsaved-changes-bar" aria-hidden="true">
@@ -1608,7 +1887,6 @@
     </div>
 
     </div> <!-- /#view-server-settings -->
-    {% endif %}
     {% endif %}
   </main>
 

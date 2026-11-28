@@ -67,6 +67,7 @@ def test_panel_non_owner_isolation():
     assert 'BOT OWNER' not in html
     assert 'topbar-owner-crown' not in html
     assert 'tab-owner' not in html
+    assert 'sidebar-owner-nav' not in html
     assert '擁有者專屬控制面板' not in html
     assert '管理員設定' not in html
     assert 'economy_admin' not in html
@@ -115,8 +116,12 @@ def test_panel_owner_access():
     assert 'dropdown-owner-btn' in html
     assert 'owner-tab' not in html
     assert 'tab-owner' in html
+    assert 'id="sidebar-owner-nav"' in html
+    assert 'admin-categories-wrapper' not in html
     assert '管理員設定' in html
     assert '經濟系統設定' in html
+    assert '授權與違規管理' in html
+    assert '機器人全域設定' in html
     assert '系統維護設定' in html
     assert '擁有者專屬控制面板' not in html
     assert '儲存設定' in html
@@ -156,6 +161,18 @@ def test_panel_owner_access():
     # 4. 嚴格權限隔離：即便是機器人擁有者，若在該伺服器沒有管理伺服器權限，也絕對不可查看或修改
     res_unauth_guild = client.get('/api/panel/guild/222222222222222222/data')
     assert res_unauth_guild.status_code == 403
+
+    # 5. 非擁有者直接存取 /panel/owner 導回 /panel，擁有者存取 /panel/owner 正常顯示 owner-mode
+    res_non_owner_route = client.get('/panel/owner')
+    assert res_non_owner_route.status_code == 200
+    assert 'BOT OWNER' in res_non_owner_route.data.decode('utf-8')
+    assert 'server-settings-view owner-mode' in res_non_owner_route.data.decode('utf-8')
+
+    admin_only_client = app.test_client()
+    admin_only_client.get('/api/auth/dev-login?role=admin')
+    res_admin_owner = admin_only_client.get('/panel/owner')
+    assert res_admin_owner.status_code == 302
+    assert res_admin_owner.headers.get('Location', '').endswith('/panel')
 
 
 def test_site_topbar_and_sidebar_ui():
@@ -226,30 +243,50 @@ def test_panel_user_without_manageable_guilds():
     res_login = client.get('/api/auth/dev-login?role=none')
     assert res_login.status_code == 302
 
-    res_panel = client.get('/panel')
-    assert res_panel.status_code == 200
-    html = res_panel.data.decode('utf-8')
+    # 1. /panel 首頁僅顯示「伺服器設定」與「個人設定」兩個分流入口，且不含伺服器設定內容
+    res_home = client.get('/panel')
+    assert res_home.status_code == 200
+    home_html = res_home.data.decode('utf-8')
+    assert 'id="view-panel-home"' in home_html
+    assert 'href="/panel/guild"' in home_html
+    assert 'href="/panel/personal"' in home_html
+    assert '<span>伺服器設定</span>' in home_html or '<h3>伺服器設定</h3>' in home_html
+    assert '<h3>個人設定</h3>' in home_html
+    assert 'sidebar-server-nav' not in home_html
+    assert 'tab-welcome' not in home_html
+    assert 'tab-owner' not in home_html
 
-    # 1. 確保有顯示溫馨提示卡片與邀請連結
-    assert 'no-guilds-card' in html
-    assert '您目前沒有可管理的伺服器' in html
-    assert '邀請機器人加入新伺服器' in html
+    # 2. /panel/guild 顯示無可管理伺服器提示，且移除多餘的個人歌單按鈕與伺服器分頁
+    res_guild = client.get('/panel/guild')
+    assert res_guild.status_code == 200
+    guild_html = res_guild.data.decode('utf-8')
+    assert 'no-guilds-card' in guild_html
+    assert '您目前沒有可管理的伺服器' in guild_html
+    assert '邀請機器人加入新伺服器' in guild_html
+    assert 'btn-empty-open-personal' not in guild_html
+    assert 'server-selector-section' not in guild_html
+    assert 'sidebar-server-nav' not in guild_html
+    assert 'tab-welcome' not in guild_html
+    assert 'tab-music' not in guild_html
+    assert 'tab-auto-reply' not in guild_html
+    assert 'tab-reaction-roles' not in guild_html
+    assert 'tab-manage' not in guild_html
+    assert 'tab-commands' not in guild_html
+    assert 'tab-owner' not in guild_html
+    assert 'modal-auto-reply' not in guild_html
+    assert 'modal-manage-warn' not in guild_html
 
-    # 2. 確保絕對不顯示任何伺服器設定選項、工作區與側邊欄 Tabs
-    assert 'server-selector-section' not in html
-    assert '選擇管理伺服器或控制專區' not in html
-    assert 'panel-sidebar' not in html
-    assert 'tab-welcome' not in html
-    assert 'tab-music' not in html
-    assert 'tab-auto-reply' not in html
-    assert 'tab-reaction-roles' not in html
-    assert 'tab-manage' not in html
-    assert 'tab-commands' not in html
-    assert 'tab-owner' not in html
-    assert 'btn-save-setting' not in html
-    assert 'btn-clear-setting' not in html
-    assert 'modal-auto-reply' not in html
-    assert 'modal-manage-warn' not in html
+    # 3. /panel/personal 即使無可管理伺服器，一般登入用戶仍可使用個人檔案與個人歌單設定
+    res_personal = client.get('/panel/personal')
+    assert res_personal.status_code == 200
+    personal_html = res_personal.data.decode('utf-8')
+    assert 'server-settings-view personal-mode' in personal_html
+    assert 'id="sidebar-personal-nav"' in personal_html
+    assert 'id="tab-personal-profile"' in personal_html
+    assert 'id="tab-personal"' in personal_html
+    assert 'sidebar-server-nav' not in personal_html
+    assert 'tab-welcome' not in personal_html
+    assert 'tab-owner' not in personal_html
 
 
 def test_panel_server_selection_navigation_and_confirm_modal():
@@ -459,7 +496,7 @@ def test_bot_default_settings_api_and_ui():
     assert res_page.status_code == 200
     html = res_page.data.decode('utf-8')
     assert 'owner-sub-bot-defaults' in html
-    assert '機器人預設設定' in html
+    assert '機器人全域設定' in html
     assert '所有伺服器預設值' in html
     assert 'bot-default-ai-model' in html
     assert 'bot-default-ai-instruction' in html
@@ -1260,9 +1297,14 @@ def test_login_redirect_from_multiple_entry_points():
         '/support?category=profile',
         '/docs',
         '/',
+        '/panel/guild',
+        '/panel/personal#profile',
+        '/panel/personal#playlist',
+        '/panel/owner#profile-auth',
         '/panel#personal',
         '/panel#owner',
         '/panel#guild-222222222222222222',
+        '/panel/guild#guild-222222222222222222/reaction-roles',
     ]
     for target in entry_targets:
         c = app.test_client()
@@ -2925,9 +2967,47 @@ const statusItemsList = reg('div', 'status-rotation-items-list');
 reg('button', 'btn-add-status-item');
 reg('button', 'btn-reset-status-rotation');
 
-const tbodyProfilePerms = reg('tbody', 'tbody-profile-permissions');
-const tbodyProfileApps = reg('tbody', 'tbody-profile-applications');
+const permSectionEl = new FakeElement('div');
+permSectionEl.className = 'auth-records-section';
+const permHeaderBar = new FakeElement('div');
+permHeaderBar.className = 'auth-records-header-bar';
+const listProfilePerms = reg('div', 'list-profile-permissions');
+const paginationProfilePerms = reg('nav', 'profile-permissions-pagination');
+permSectionEl.appendChild(permHeaderBar);
+permSectionEl.appendChild(listProfilePerms);
+permSectionEl.appendChild(paginationProfilePerms);
+
+const searchPermsInput = reg('input', 'input-search-permissions');
+
+// 模擬未重啟時舊版模板結構（缺少 is-applications 且標頭仍是「備註」），驗證 panel.js 會自動修復對齊與分類
+const appSectionEl = new FakeElement('div');
+appSectionEl.className = 'auth-records-section';
+const appHeaderBar = new FakeElement('div');
+appHeaderBar.className = 'auth-records-header-bar';
+appHeaderBar.innerHTML = '<span>使用者</span><span>Discord ID</span><span>備註</span><span style="text-align: right;">詳情</span>';
+const listProfileApps = reg('div', 'list-profile-applications');
+const paginationProfileApps = reg('nav', 'profile-applications-pagination');
+appSectionEl.appendChild(appHeaderBar);
+appSectionEl.appendChild(listProfileApps);
+appSectionEl.appendChild(paginationProfileApps);
+
+const searchAppsInput = reg('input', 'input-search-applications');
 const tbodyBlockedUsers = reg('tbody', 'tbody-blocked-users');
+
+// 詳情與操作彈窗 (#modal-auth-detail)
+const modalAuthDetail = reg('div', 'modal-auth-detail');
+modalAuthDetail.style.display = 'none';
+reg('h3', 'modal-auth-detail-title');
+reg('span', 'modal-auth-detail-badge');
+reg('div', 'modal-auth-detail-meta');
+reg('div', 'modal-auth-detail-note-section');
+const modalAuthDetailNoteInput = reg('input', 'modal-auth-detail-note-input');
+const formModalAuthNote = reg('form', 'form-modal-auth-note');
+reg('button', 'btn-modal-auth-note-save');
+reg('div', 'modal-auth-detail-reason-section');
+const modalAuthDetailReasonText = reg('div', 'modal-auth-detail-reason-text');
+const modalAuthDetailActions = reg('div', 'modal-auth-detail-actions');
+const modalAuthDetailClose = reg('button', 'modal-auth-detail-close');
 
 const serverChip = new FakeElement('div');
 serverChip.classList.add('server-chip');
@@ -3004,12 +3084,20 @@ global.fetch = (url, opts = {}) => {
     });
   }
   if (url === '/api/panel/owner/profile-permissions') {
+    const mockPermissions = Array.from({ length: 12 }, (_, idx) => ({
+      user_id: idx === 0 ? '111111111111111111' : `1111111111111111${String(12 + idx).padStart(2, '0')}`,
+      username: idx === 0 ? 'alice' : `user_${idx + 1}`,
+      display_name: idx === 0 ? 'Alice' : `使用者 ${idx + 1}`,
+      note: idx === 0 ? 'VIP 備註' : `備註 ${idx + 1}`,
+      method: 'manual',
+      updated_at: '2026-01-01',
+    }));
     return Promise.resolve({
       ok: true,
       json: async () => ({
         status: 'success',
-        permissions: [{ user_id: '111111111111111111', username: 'alice', display_name: 'Alice', method: 'manual', updated_at: '2026-01-01' }],
-        applications: [{ id: 42, user_id: '222222222222222222', username: 'bob', display_name: 'Bob', reason: '想自訂個人頁面', status: 'pending', created_at: '2026-01-02' }],
+        permissions: mockPermissions,
+        applications: [{ id: 42, user_id: '222222222222222222', username: 'bob', display_name: 'Bob', reason: '想自訂個人頁面詳細理由說明', status: 'pending', created_at: '2026-01-02' }],
       }),
     });
   }
@@ -3087,29 +3175,74 @@ async function run() {
   assert.strictEqual(statusItemsList.children.length, 1, '確認後應刪除該狀態訊息');
   assert.strictEqual(unsavedBar.classList.contains('is-visible'), true, '確認刪除後應顯示未儲存變更提示列');
 
-  // 2. 擁有者面板之撤銷／快捷授權／拒絕／解除封鎖皆改用自訂確認 Modal，禁止呼叫原生 confirm()
+  // 2. 擁有者面板：簡化列表（僅顯示使用者/ID/備註 + 查看更多，每頁 10 筆分頁），詳細操作皆於彈窗內觸發且不呼叫原生 confirm()
   subtabProfileAuth.dispatchEvent({ type: 'click', bubbles: true });
   subtabBlocked.dispatchEvent({ type: 'click', bubbles: true });
   await new Promise((r) => setTimeout(r, 40));
 
-  const revokeBtn = tbodyProfilePerms.querySelector('.btn-revoke-profile');
-  const authBtn = tbodyProfileApps.querySelector('.btn-quick-authorize');
-  const rejectBtn = tbodyProfileApps.querySelector('.btn-reject-app');
+  const permDetailBtnsPage1 = listProfilePerms.querySelectorAll('.btn-view-perm-detail');
+  const appDetailBtns = listProfileApps.querySelectorAll('.btn-view-app-detail');
+  assert.strictEqual(permDetailBtnsPage1.length, 10, '授權名單第 1 頁應顯示 10 筆簡化列');
+  assert.strictEqual(listProfilePerms.querySelector('.btn-revoke-profile'), null, '簡化列表不得直接顯示撤銷按鈕');
+  assert.strictEqual(listProfileApps.querySelector('.btn-quick-authorize'), null, '簡化列表不得直接顯示快捷授權按鈕');
+  assert.strictEqual(appDetailBtns.length, 1, '申請列表應顯示查看更多按鈕');
+  assert.strictEqual(appSectionEl.classList.contains('is-applications'), true, '即使初始為舊模板也應自動補上 .is-applications 對齊樣式');
+  assert.ok(appHeaderBar.innerHTML.includes('單據編號'), '頂端分類列應自動同步為包含單據編號');
+  assert.strictEqual(appHeaderBar.innerHTML.includes('備註'), false, '申請列表頂端分類不得殘留備註欄');
+  assert.ok(listProfileApps.innerHTML.includes('#42'), '申請列表最左側應顯示單據編號 #42');
+  assert.strictEqual(listProfileApps.innerHTML.includes('auth-record-note'), false, '申請列表應移除備註欄位');
+
+  // 分頁切換：12 筆授權名單翻至第 2 頁應顯示剩餘 2 筆，搜尋應重設回第 1 頁
+  assert.strictEqual(paginationProfilePerms.hidden, false, '超過 1 頁或有資料時應顯示分頁列');
+  const page2Btn = paginationProfilePerms.querySelectorAll('.btn-page-num').find((b) => b.getAttribute('data-page') === '2');
+  assert.ok(page2Btn, '應顯示第 2 頁按鈕');
+  page2Btn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(listProfilePerms.querySelectorAll('.btn-view-perm-detail').length, 2, '第 2 頁應顯示剩餘 2 筆');
+  searchPermsInput.value = 'alice';
+  searchPermsInput.dispatchEvent({ type: 'input', bubbles: true });
+  assert.strictEqual(listProfilePerms.querySelectorAll('.btn-view-perm-detail').length, 1, '搜尋時應重設為第 1 頁並正確過濾');
+  searchPermsInput.value = '';
+  searchPermsInput.dispatchEvent({ type: 'input', bubbles: true });
+  assert.strictEqual(listProfilePerms.querySelectorAll('.btn-view-perm-detail').length, 10);
+
+  // 點選已授權使用者之「查看更多」應開啟 #modal-auth-detail，支援編輯備註與撤銷權限
+  const aliceDetailBtn = listProfilePerms.querySelector('.btn-view-perm-detail');
+  aliceDetailBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalAuthDetail.style.display, 'flex', '點擊查看更多應開啟詳細資訊彈窗');
+  assert.strictEqual(modalAuthDetailActions.querySelector('#modal-auth-detail-ok'), null, '詳情彈窗底部不得顯示多餘的關閉按鈕');
+  assert.strictEqual(modalAuthDetailNoteInput.value, 'VIP 備註');
+
+  modalAuthDetailNoteInput.value = '更新後VIP備註';
+  formModalAuthNote.dispatchEvent({ type: 'submit', bubbles: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(fetchCalls.some((c) => c.url === '/api/panel/owner/profile-permissions/grant' && JSON.parse(c.body).note === '更新後VIP備註'));
+
+  const modalRevokeBtn = modalAuthDetailActions.querySelector('.btn-revoke-profile');
+  assert.ok(modalRevokeBtn, '詳細資訊彈窗應包含撤銷權限操作按鈕');
   const unblockBtn = tbodyBlockedUsers.querySelector('.btn-unblock-user');
-  assert.ok(revokeBtn && authBtn && rejectBtn && unblockBtn, '應成功渲染擁有者授權與封鎖操作按鈕');
+  assert.ok(unblockBtn, '封鎖黑名單應維持解除封鎖按鈕');
 
   const countPosts = () => fetchCalls.filter((c) => c.method === 'POST').length;
+  const postsBeforeRevoke = countPosts();
 
-  revokeBtn.dispatchEvent({ type: 'click', bubbles: true });
+  modalRevokeBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalAuthDetail.style.display, 'none', '開啟二次確認彈窗前應先關閉詳情彈窗');
   assert.strictEqual(modalConfirm.style.display, 'flex', '撤銷權限應開啟確認 Modal');
   assert.strictEqual(modalConfirmOk.classList.contains('btn-confirm-danger'), true);
   modalConfirmCancel.dispatchEvent({ type: 'click', bubbles: true });
-  assert.strictEqual(countPosts(), 0);
-  revokeBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(countPosts(), postsBeforeRevoke);
+  listProfilePerms.querySelector('.btn-view-perm-detail').dispatchEvent({ type: 'click', bubbles: true });
+  modalAuthDetailActions.querySelector('.btn-revoke-profile').dispatchEvent({ type: 'click', bubbles: true });
   modalConfirmOk.dispatchEvent({ type: 'click', bubbles: true });
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(fetchCalls.some((c) => c.url === '/api/panel/owner/profile-permissions/revoke'));
 
+  // 點選申請審核列之「查看更多」應開啟 #modal-auth-detail，顯示完整理由與快捷授權／拒絕操作
+  appDetailBtns[0].dispatchEvent({ type: 'click', bubbles: true });
+  assert.strictEqual(modalAuthDetail.style.display, 'flex');
+  assert.ok(modalAuthDetailReasonText.textContent.includes('想自訂個人頁面詳細理由說明'));
+  const authBtn = modalAuthDetailActions.querySelector('.btn-quick-authorize');
+  assert.ok(authBtn, '申請詳情彈窗應包含快捷授權按鈕');
   authBtn.dispatchEvent({ type: 'click', bubbles: true });
   assert.strictEqual(modalConfirm.style.display, 'flex', '快捷授權應開啟確認 Modal');
   assert.strictEqual(modalConfirmOk.classList.contains('primary'), true);
@@ -3117,6 +3250,9 @@ async function run() {
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(fetchCalls.some((c) => c.url === '/api/panel/owner/profile-applications/action' && JSON.parse(c.body).action === 'authorize'));
 
+  appDetailBtns[0].dispatchEvent({ type: 'click', bubbles: true });
+  const rejectBtn = modalAuthDetailActions.querySelector('.btn-reject-app');
+  assert.ok(rejectBtn, '申請詳情彈窗應包含拒絕單據按鈕');
   rejectBtn.dispatchEvent({ type: 'click', bubbles: true });
   assert.strictEqual(modalConfirm.style.display, 'flex', '拒絕單據應開啟確認 Modal');
   assert.strictEqual(modalConfirmOk.classList.contains('btn-confirm-danger'), true);
@@ -3327,6 +3463,460 @@ def test_personal_playlist_youtube_import_beyond_100():
         db._db_initialized = orig_db_init
         db._wal_initialized = orig_wal_init
         shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_utc8_timestamp_formatting_and_auth_apis():
+    """驗證授權名單、申請單據與黑名單查詢皆以 UTC+8 顯示時間（含跨日轉換）。"""
+    import os
+    import shutil
+    import tempfile
+    import cogs.database as db
+
+    tmpdir = tempfile.mkdtemp(prefix='test_utc8_ts_')
+    orig_db_file = db.DB_FILE
+    orig_db_init = db._db_initialized
+    orig_wal_init = db._wal_initialized
+    try:
+        db.DB_FILE = os.path.join(tmpdir, 'test_utc8.db')
+        db._db_initialized = False
+        db._wal_initialized = False
+        db.init_db()
+
+        assert db.format_timestamp_utc8('2026-11-27 15:43:13') == '2026-11-27 23:43:13'
+        assert db.format_timestamp_utc8('2026-10-25 18:30:00') == '2026-10-26 02:30:00'
+        assert db.format_timestamp_utc8('2026-01-01') == '2026-01-01'
+
+        uid1 = '900000000000000001'
+        uid2 = '900000000000000002'
+        uid3 = '900000000000000003'
+        tid = db.create_support_ticket(uid1, 'utc_user', 'UTC User', 'profile_request', '申請個人主頁測試原因至少十字以上')
+        assert tid > 0
+        assert db.grant_profile_permission(uid2, 'owner', '備註測試')
+        assert db.block_user(uid3, '濫用測試', 'owner')
+
+        conn = db.get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("UPDATE support_tickets SET created_at = '2026-11-27 15:43:13', updated_at = '2026-11-27 16:00:00' WHERE id = ?;", (tid,))
+            cur.execute("UPDATE profile_permissions SET created_at = '2026-10-25 22:09:12' WHERE user_id = ?;", (uid2,))
+            cur.execute("UPDATE blocked_users SET created_at = '2026-11-27 17:10:00' WHERE user_id = ?;", (uid3,))
+            conn.commit()
+        finally:
+            conn.close()
+
+        tickets = db.get_support_tickets('profile_request')
+        assert tickets[0]['created_at'] == '2026-11-27 23:43:13'
+        assert tickets[0]['updated_at'] == '2026-11-28 00:00:00'
+
+        perms = db.get_all_profile_permissions()
+        assert perms[0]['created_at'] == '2026-10-26 06:09:12'
+        assert perms[0]['has_profile'] is False
+
+        blocked = db.get_blocked_users()
+        assert blocked[0]['created_at'] == '2026-11-28 01:10:00'
+    finally:
+        db.DB_FILE = orig_db_file
+        db._db_initialized = orig_db_init
+        db._wal_initialized = orig_wal_init
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_support_already_authorized_profile_request():
+    """驗證已獲得個人檔案授權的使用者送出個人檔案申請時，應提示無需申請並回傳個人檔案連結且不建單。"""
+    import os
+    import shutil
+    import tempfile
+    import cogs.database as db
+
+    tmpdir = tempfile.mkdtemp(prefix='test_support_auth_')
+    orig_db_file = db.DB_FILE
+    orig_db_init = db._db_initialized
+    orig_wal_init = db._wal_initialized
+    try:
+        db.DB_FILE = os.path.join(tmpdir, 'test_support_auth.db')
+        db._db_initialized = False
+        db._wal_initialized = False
+        db.init_db()
+
+        uid = '811111111111111111'
+        db.grant_profile_permission(uid, 'owner', '預先授權')
+
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess['user'] = {
+                'id': uid,
+                'username': 'AuthTester',
+                'global_name': '已授權測試員',
+                'avatar_url': '/static/logo.png',
+            }
+
+        page = client.get('/support?category=profile')
+        assert page.status_code == 200
+        html = page.data.decode('utf-8')
+        assert 'data-has-profile-auth="true"' in html
+        assert '/profile/@authtester' in html
+        assert 'support-already-authorized-container' in html
+
+        # 送出個人檔案申請應直接提示已獲得授權並提供連結，不得建立單據（即使理由空白也不觸發字數錯誤）
+        res_req = client.post('/api/support/submit', json={'category': 'profile_request', 'reason': ''})
+        assert res_req.status_code == 200
+        body = res_req.get_json()
+        assert body['success'] is False
+        assert body['already_authorized'] is True
+        assert body['profile_url'] == '/profile/@authtester'
+        assert '無需申請' in body['error']
+        assert len(db.get_support_tickets('profile_request')) == 0
+
+        # 但切換為 bug_report 時仍可正常提交支援單據
+        res_bug = client.post(
+            '/api/support/submit',
+            json={'category': 'bug_report', 'reason': '回報測試問題與詳細描述內容超過十字'},
+        )
+        assert res_bug.status_code == 200
+        bug_body = res_bug.get_json()
+        assert bug_body['success'] is True
+        assert len(db.get_support_tickets('bug_report')) == 1
+    finally:
+        db.DB_FILE = orig_db_file
+        db._db_initialized = orig_db_init
+        db._wal_initialized = orig_wal_init
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_owner_auth_tab_layout_and_autocomplete_guards():
+    """靜態檢查授權與封鎖分頁輸入框 autocomplete="off"、簡化列表分頁導覽列、詳情彈窗無障礙屬性與樣式規則。"""
+    import os
+    import re
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, 'templates', 'panel.html'), 'r', encoding='utf-8') as f:
+        panel_html = f.read()
+    with open(os.path.join(root, 'static', 'css', 'panel.css'), 'r', encoding='utf-8') as f:
+        panel_css = f.read()
+
+    for input_id in [
+        'input-grant-user-id',
+        'input-grant-note',
+        'input-search-permissions',
+        'input-search-applications',
+        'input-block-user-id',
+        'input-block-reason',
+        'input-search-blocked-users',
+        'modal-block-reason-input',
+        'modal-auth-detail-note-input',
+    ]:
+        m = re.search(rf'<input\b[^>]*id="{input_id}"[^>]*>', panel_html, flags=re.DOTALL)
+        assert m is not None, f'找不到 {input_id}'
+        assert 'autocomplete="off"' in m.group(0), f'{input_id} 缺少 autocomplete="off"'
+
+    modal_tag_match = re.search(r'<div\b[^>]*id="modal-auth-detail"[^>]*>', panel_html)
+    assert modal_tag_match is not None, '找不到 #modal-auth-detail'
+    assert 'role="dialog"' in modal_tag_match.group(0)
+    assert 'aria-modal="true"' in modal_tag_match.group(0)
+
+    assert 'UTC+8' in panel_html
+    assert '單據編號' in panel_html
+    assert 'auth-records-section is-applications' in panel_html
+    assert 'id="list-profile-permissions"' in panel_html
+    assert 'id="profile-permissions-pagination"' in panel_html
+    assert 'id="list-profile-applications"' in panel_html
+    assert 'id="profile-applications-pagination"' in panel_html
+    assert 'aria-label="已授權使用者名單"' in panel_html and 'tabindex="0"' in panel_html
+    assert 'aria-label="個人檔案申請審核列表"' in panel_html
+    assert 'id="tbody-blocked-users"' in panel_html
+    assert '@container (width < 680px)' in panel_css
+    assert '.auth-overview-strip' in panel_css
+    assert '.auth-record-row' in panel_css
+    assert '.auth-record-ticket' in panel_css
+    assert '.auth-detail-grid' in panel_css
+    assert '#btn-modal-auth-note-save' in panel_css and 'white-space: nowrap' in panel_css
+    assert '.data-table' in panel_css
+
+
+def test_panel_hub_split_routes_topbar_dedup_and_deep_anchors():
+    """驗證 /panel 雙分流首頁、/panel/personal 個人檔案＋歌單、全站入口去重與深層錨點重新整理還原。"""
+    import os
+    import tempfile
+    import shutil
+    import subprocess
+    import cogs.database as db
+
+    tmpdir = tempfile.mkdtemp()
+    orig_db_file = db.DB_FILE
+    orig_db_init = db._db_initialized
+    orig_wal_init = db._wal_initialized
+    db.DB_FILE = os.path.join(tmpdir, 'panel_split_test.db')
+    db._db_initialized = False
+    db._wal_initialized = False
+
+    try:
+        db.init_db()
+        client = app.test_client()
+
+        # 1. 一般管理員登入：檢查 /panel 首頁與全站頂部頭像選單已去重（無 dropdown-profile-link 與 dropdown-personal-link）
+        assert client.get('/api/auth/dev-login?role=admin').status_code == 302
+        for route in ['/', '/docs', '/commit', '/terms', '/privacy', '/panel', '/panel/guild', '/panel/personal']:
+            res = client.get(route)
+            assert res.status_code == 200
+            page_html = res.data.decode('utf-8')
+            assert 'dropdown-profile-link' not in page_html, f'{route} 不應保留重複的個人主頁入口'
+            assert 'dropdown-personal-link' not in page_html, f'{route} 不應保留重複的個人設定入口'
+            assert 'btn-dropdown-personal' not in page_html, f'{route} 不應保留重複的個人設定按鈕'
+
+        # 檢查 /panel 首頁僅含伺服器設定與個人設定兩大導向入口，且無英文 Control Panel 標籤
+        home_html = client.get('/panel').data.decode('utf-8')
+        assert 'id="view-panel-home"' in home_html
+        assert 'class="panel-hub-title">控制面板</h1>' in home_html
+        assert '>Control Panel<' not in home_html
+        assert 'href="/panel/guild"' in home_html
+        assert 'href="/panel/personal"' in home_html
+
+        # 檢查擁有者登入時全站頂部皆使用統一的金色 SVG 皇冠，無不一致的 emoji 皇冠
+        owner_check_client = app.test_client()
+        assert owner_check_client.get('/api/auth/dev-login?role=owner').status_code == 302
+        for route in ['/', '/docs', '/commit', '/terms', '/privacy', '/panel']:
+            o_html = owner_check_client.get(route).data.decode('utf-8')
+            assert 'class="crown-icon"' in o_html, f'{route} 應使用統一 SVG 皇冠圖示'
+            assert '👑 BOT OWNER' not in o_html, f'{route} 下拉選單不應殘留 emoji 皇冠'
+
+        # 檢查尚未申請個人檔案時的 /panel/personal 顯示申請入口
+        personal_locked_html = client.get('/panel/personal').data.decode('utf-8')
+        assert 'id="sidebar-personal-nav"' in personal_locked_html
+        assert 'data-personal-tab="tab-personal-profile"' in personal_locked_html
+        assert 'data-personal-tab="tab-personal"' in personal_locked_html
+        assert 'id="btn-apply-personal-profile"' in personal_locked_html
+        assert 'href="/support?category=profile"' in personal_locked_html
+
+        # 提交申請單據後應顯示審核中與單據編號
+        tid = db.create_support_ticket('888888888888888888', 'Server_Admin', '伺服器管理員', 'profile_request', '申請個人主頁詳細理由測試至少十字')
+        personal_pending_html = client.get('/panel/personal').data.decode('utf-8')
+        assert f'#{tid}' in personal_pending_html
+        assert '申請審核中' in personal_pending_html
+
+        # 授權後應直接顯示專屬個人主頁網址與編輯器連結
+        db.grant_profile_permission('888888888888888888', 'owner', '測試授權')
+        personal_auth_html = client.get('/panel/personal').data.decode('utf-8')
+        assert 'id="btn-open-personal-profile"' in personal_auth_html
+        assert '/profile/@server_admin' in personal_auth_html
+        assert 'id="btn-copy-personal-profile-url"' in personal_auth_html
+
+        # 2. Node.js 沙箱實測深層錨點：重新整理後精準還原伺服器分頁、個人設定子分頁與管理員設定子分頁
+        node_bin = shutil.which('node')
+        assert node_bin is not None
+        root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        panel_js_path = os.path.join(root_dir, 'static', 'js', 'panel.js')
+
+        anchor_script = r"""
+const fs = require('fs');
+const assert = require('assert');
+const vm = require('vm');
+
+class FakeClassList {
+  constructor() { this.set = new Set(); }
+  add(...names) { names.forEach((n) => this.set.add(n)); }
+  remove(...names) { names.forEach((n) => this.set.delete(n)); }
+  toggle(n, force) {
+    if (typeof force === 'boolean') {
+      if (force) this.set.add(n); else this.set.delete(n);
+      return force;
+    }
+    if (this.set.has(n)) { this.set.delete(n); return false; }
+    this.set.add(n); return true;
+  }
+  contains(n) { return this.set.has(n); }
+}
+
+class FakeElement {
+  constructor(tag, id = '') {
+    this.tagName = tag.toUpperCase();
+    this.id = id;
+    this.classList = new FakeClassList();
+    this.style = { display: '' };
+    this.attrs = {};
+    this.listeners = {};
+    this.children = [];
+    this.textContent = '';
+    this.innerHTML = '';
+    this.scrolled = false;
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  addEventListener(type, fn) {
+    if (!this.listeners[type]) this.listeners[type] = [];
+    this.listeners[type].push(fn);
+  }
+  dispatchEvent(evt) {
+    (this.listeners[evt.type] || []).forEach((fn) => fn(evt));
+  }
+  appendChild(c) { this.children.push(c); return c; }
+  querySelector(sel) {
+    if (sel === 'span') return this.children.find((c) => c.tagName === 'SPAN') || null;
+    return null;
+  }
+  querySelectorAll() { return []; }
+  scrollIntoView() { this.scrolled = true; }
+  remove() {}
+}
+
+function runScenario({ pathname, hash }) {
+  const byId = new Map();
+  const reg = (tag, id) => { const el = new FakeElement(tag, id); if (id) byId.set(id, el); return el; };
+
+  reg('div', 'toast-container');
+  const viewPanelHome = reg('section', 'view-panel-home');
+  const viewServerSelection = reg('section', 'view-server-selection');
+  const viewServerSettings = reg('div', 'view-server-settings');
+  viewServerSettings.style.display = 'none';
+  reg('div', 'bot-invite-banner');
+  reg('span', 'active-server-display');
+  reg('span', 'active-server-id-display');
+  const btnBack = reg('button', 'btn-back-to-servers');
+  const btnBackSpan = reg('span', '');
+  btnBackSpan.textContent = '返回伺服器選擇';
+  btnBack.appendChild(btnBackSpan);
+
+  const chip = reg('div', '');
+  chip.classList.add('server-chip');
+  chip.setAttribute('data-guild-id', '222222222222222222');
+  chip.setAttribute('data-guild-name', '示範伺服器');
+  chip.setAttribute('data-bot-in', 'true');
+
+  const navWelcome = reg('button', ''); navWelcome.classList.add('nav-tab'); navWelcome.setAttribute('data-tab', 'tab-welcome');
+  const navRr = reg('button', ''); navRr.classList.add('nav-tab'); navRr.setAttribute('data-tab', 'tab-reaction-roles');
+
+  const tabWelcome = reg('div', 'tab-welcome'); tabWelcome.classList.add('tab-pane');
+  const tabRr = reg('div', 'tab-reaction-roles'); tabRr.classList.add('tab-pane');
+  const tabPersonalProfile = reg('div', 'tab-personal-profile'); tabPersonalProfile.classList.add('tab-pane');
+  const tabPersonal = reg('div', 'tab-personal'); tabPersonal.classList.add('tab-pane');
+  const tabOwner = reg('div', 'tab-owner'); tabOwner.classList.add('tab-pane');
+  const savedCard = reg('div', 'personal-saved-card');
+
+  const pBtnProfile = reg('button', ''); pBtnProfile.classList.add('personal-subtab-btn'); pBtnProfile.setAttribute('data-personal-tab', 'tab-personal-profile');
+  const pBtnPlaylist = reg('button', ''); pBtnPlaylist.classList.add('personal-subtab-btn'); pBtnPlaylist.setAttribute('data-personal-tab', 'tab-personal');
+
+  reg('div', 'owner-active-tag');
+  reg('h2', 'owner-active-title');
+  reg('div', 'list-profile-permissions');
+  reg('div', 'list-profile-applications');
+  const oBtnBase = reg('button', ''); oBtnBase.classList.add('owner-subtab-btn', 'active'); oBtnBase.setAttribute('data-subtab', 'owner-sub-economy-base'); oBtnBase.setAttribute('data-tag', 'Economy Settings'); oBtnBase.setAttribute('data-title', '基礎與簽到設定');
+  const oBtnAuth = reg('button', ''); oBtnAuth.classList.add('owner-subtab-btn'); oBtnAuth.setAttribute('data-subtab', 'owner-sub-profile-auth'); oBtnAuth.setAttribute('data-tag', 'Profile Authorization'); oBtnAuth.setAttribute('data-title', '編輯權限與申請審核');
+  const oPaneBase = reg('div', 'owner-sub-economy-base'); oPaneBase.classList.add('owner-subpane', 'active');
+  const oPaneAuth = reg('div', 'owner-sub-profile-auth'); oPaneAuth.classList.add('owner-subpane');
+
+  const docListeners = {};
+  const fetchUrls = [];
+  let currentPath = pathname;
+  let currentHash = hash;
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    document: {
+      documentElement: { classList: new FakeClassList() },
+      body: new FakeElement('body', ''),
+      getElementById: (id) => byId.get(id) || null,
+      querySelector: (sel) => {
+        if (sel === '.server-chip[data-guild-id="222222222222222222"]') return chip;
+        if (sel === '#sidebar-owner-nav .owner-subtab-btn.active') return [oBtnBase, oBtnAuth].find((b) => b.classList.contains('active')) || null;
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel === '.server-chip') return [chip];
+        if (sel === '.nav-tab') return [navWelcome, navRr];
+        if (sel === '.tab-pane') return [tabWelcome, tabRr, tabPersonalProfile, tabPersonal, tabOwner];
+        if (sel === '.personal-subtab-btn') return [pBtnProfile, pBtnPlaylist];
+        if (sel === '.owner-subtab-btn') return [oBtnBase, oBtnAuth];
+        if (sel === '.owner-subpane') return [oPaneBase, oPaneAuth];
+        return [];
+      },
+      createElement: (tag) => new FakeElement(tag),
+      createDocumentFragment: () => new FakeElement('#fragment'),
+      addEventListener: (type, fn) => { (docListeners[type] = docListeners[type] || []).push(fn); },
+    },
+    window: {
+      location: {
+        origin: 'http://localhost',
+        get pathname() { return currentPath; },
+        get hash() { return currentHash; },
+      },
+      scrollTo: () => {},
+      addEventListener: () => {},
+    },
+    history: {
+      replaceState: (_s, _t, url) => {
+        const idx = url.indexOf('#');
+        currentPath = idx >= 0 ? url.slice(0, idx) : url;
+        currentHash = idx >= 0 ? url.slice(idx) : '';
+      },
+      pushState: (_s, _t, url) => {
+        const idx = url.indexOf('#');
+        currentPath = idx >= 0 ? url.slice(0, idx) : url;
+        currentHash = idx >= 0 ? url.slice(idx) : '';
+      },
+    },
+    navigator: { clipboard: { writeText: async () => {} } },
+    Event: class FakeEvent { constructor(type, opts = {}) { this.type = type; Object.assign(this, opts); } },
+    fetch: (url) => {
+      fetchUrls.push(url);
+      return Promise.resolve({ ok: true, json: async () => ({ status: 'ok', channels: [], roles: [], members: [], emojis: [], commands: [], reaction_roles_messages: [], manage: { msg_history: {}, warnings: [] }, permissions: [], tickets: [], blocked_users: [], playlist: null, saved_playlists: [] }) });
+    },
+  };
+  sandbox.global = sandbox;
+
+  const code = fs.readFileSync(process.argv[1], 'utf-8');
+  vm.runInNewContext(code, sandbox);
+  (docListeners['DOMContentLoaded'] || []).forEach((fn) => fn());
+
+  return {
+    byId, viewPanelHome, viewServerSelection, viewServerSettings, btnBackSpan,
+    tabWelcome, tabRr, tabPersonalProfile, tabPersonal, tabOwner, savedCard,
+    pBtnProfile, pBtnPlaylist, oBtnAuth, oPaneAuth, navRr, fetchUrls,
+    getUrl: () => `${currentPath}${currentHash}`,
+  };
+}
+
+// 場景 A：重新整理 /panel/guild#guild-222222222222222222/reaction-roles 直接還原表符身分組分頁
+const sA = runScenario({ pathname: '/panel/guild', hash: '#guild-222222222222222222/reaction-roles' });
+assert.strictEqual(sA.viewServerSettings.style.display, 'block');
+assert.strictEqual(sA.tabRr.classList.contains('active'), true);
+assert.strictEqual(sA.navRr.classList.contains('active'), true);
+assert.strictEqual(sA.btnBackSpan.textContent, '返回伺服器選擇');
+assert.strictEqual(sA.getUrl(), '/panel/guild#guild-222222222222222222/reaction-roles');
+assert.ok(sA.fetchUrls.includes('/api/panel/guild/222222222222222222/data'));
+
+// 場景 B：重新整理 /panel/personal#saved-playlists 自動切入個人歌單並捲動至收藏歌單卡
+const sB = runScenario({ pathname: '/panel/personal', hash: '#saved-playlists' });
+assert.strictEqual(sB.viewServerSettings.classList.contains('personal-mode'), true);
+assert.strictEqual(sB.tabPersonal.classList.contains('active'), true);
+assert.strictEqual(sB.pBtnPlaylist.classList.contains('active'), true);
+assert.strictEqual(sB.btnBackSpan.textContent, '返回控制面板');
+assert.ok(sB.fetchUrls.includes('/api/panel/user/playlist'));
+
+// 場景 C：重新整理 /panel/owner#profile-auth 自動開啟編輯權限與申請審核並更新右側標題與載入資料
+const sC = runScenario({ pathname: '/panel/owner', hash: '#profile-auth' });
+assert.strictEqual(sC.viewServerSettings.classList.contains('owner-mode'), true);
+assert.strictEqual(sC.tabOwner.classList.contains('active'), true);
+assert.strictEqual(sC.oBtnAuth.classList.contains('active'), true);
+assert.strictEqual(sC.oPaneAuth.classList.contains('active'), true);
+assert.strictEqual(sC.byId.get('owner-active-tag').textContent, 'Profile Authorization');
+assert.strictEqual(sC.byId.get('owner-active-title').textContent, '編輯權限與申請審核');
+assert.ok(sC.fetchUrls.includes('/api/panel/owner/profile-permissions'));
+"""
+        proc = subprocess.run(
+            [node_bin, '-e', anchor_script, panel_js_path],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+        )
+        assert proc.returncode == 0, f'Node.js deep-anchor test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}'
+    finally:
+        db.DB_FILE = orig_db_file
+        db._db_initialized = orig_db_init
+        db._wal_initialized = orig_wal_init
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 
 
 
