@@ -3,6 +3,7 @@ import gzip
 import html as html_lib
 import json
 import math
+import mimetypes
 import os
 import re
 import subprocess
@@ -37,13 +38,20 @@ try:
 except ModuleNotFoundError:
     from tls import create_verified_ssl_context
 
+# 註冊標準網頁字型 MIME 類型，避免 Windows/精簡 Linux 容器回傳 application/octet-stream 導致字體被拒
+mimetypes.add_type('font/ttf', '.ttf')
+mimetypes.add_type('font/otf', '.otf')
+mimetypes.add_type('font/woff', '.woff')
+mimetypes.add_type('font/woff2', '.woff2')
+mimetypes.add_type('font/collection', '.ttc')
+
 app = Flask(
     __name__,
     template_folder=os.path.join(BASE_DIR, 'templates'),
     static_folder=os.path.join(BASE_DIR, 'static'),
 )
-# 模板自動重載：僅在明確啟用 FLASK_DEBUG（1/true/yes）時開啟，避免生產環境額外佔用記憶體。
-app.config['TEMPLATES_AUTO_RELOAD'] = os.environ.get('FLASK_DEBUG', '').strip().lower() in ('1', 'true', 'yes')
+# 模板自動重載：預設開啟，確保修改 HTML 模板後無需重啟行程即可即時生效（可透過環境變數關閉）。
+app.config['TEMPLATES_AUTO_RELOAD'] = os.environ.get('TEMPLATES_AUTO_RELOAD', 'true').strip().lower() not in ('0', 'false', 'no')
 
 # 靜態檔案快取與自動版本更新（Cache-Busting）：
 # 1. override_url_for 自動在 static url_for 附加檔案最後修改時間戳記 (?v=mtime)。
@@ -89,6 +97,13 @@ _COMPRESSIBLE_MIMETYPES = frozenset({
 @app.after_request
 def _compress_and_optimize_response(response):
     """對 HTML / CSS / JS / JSON / SVG 自動進行 Gzip 壓縮，減少 70%~80% 網路傳輸體積。"""
+    if request.path.startswith('/static/fonts/') or request.path.startswith('/api/profile/font/'):
+        response.headers.setdefault('Access-Control-Allow-Origin', '*')
+        if response.status_code not in (200, 206, 304):
+            response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+            response.headers['Pragma'] = 'no-cache'
+            response.headers['Expires'] = '0'
+
     if (
         response.status_code != 200
         or 'gzip' not in request.headers.get('Accept-Encoding', '').lower()

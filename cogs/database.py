@@ -2059,7 +2059,7 @@ def get_panel_url(
     personal: bool = False,
     **kwargs: Any,
 ) -> str:
-    """取得網頁控制面板的完整網址（若 personal=True 則附上 #personal，若 owner=True 則附上 #owner，若提供 guild_id 則附上 #guild-<id>）。"""
+    """取得網頁控制面板的完整網址（支援 /panel/personal、/panel/owner、/panel/guild 等深層錨點）。"""
     base = (os.getenv("PANEL_URL") or os.getenv("PUBLIC_BASE_URL") or "").strip()
     if not base:
         redirect_uri = os.getenv("DISCORD_REDIRECT_URI", "https://patricksu.nkhost.dev/api/auth").strip()
@@ -2072,12 +2072,13 @@ def get_panel_url(
     elif not base.rstrip("/").endswith("/panel"):
         base = base.rstrip("/") + "/panel"
 
+    base = base.rstrip("/")
     if personal:
-        return f"{base}#personal"
+        return f"{base}/personal#personal"
     if owner:
-        return f"{base}#owner"
+        return f"{base}/owner#owner"
     if guild_id is not None and str(guild_id).strip():
-        return f"{base}#guild-{guild_id}"
+        return f"{base}/guild#guild-{guild_id}"
     return base
 
 
@@ -2121,6 +2122,80 @@ def build_panel_link_view(
 # 個人 Profile 模組 (Bento Grid 網格拖移式個人頁面)
 # ==============================================================================
 
+PROFILE_GRID_CELL_HEIGHT = 24
+PROFILE_LEGACY_GRID_SCALE_Y = 4
+
+
+def migrate_profile_grid_units(
+    theme_config: Any,
+    layout_widgets: Any,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """將舊版 95px 垂直網格資料無損且冪等地遷移至 24px（4 倍精度）網格座標。"""
+    theme = copy.deepcopy(theme_config) if isinstance(theme_config, dict) else {}
+    widgets_in = copy.deepcopy(layout_widgets) if isinstance(layout_widgets, list) else []
+
+    try:
+        current_cell_h = int(theme.get("grid_cell_height") or 0)
+    except (TypeError, ValueError):
+        current_cell_h = 0
+
+    if current_cell_h == PROFILE_GRID_CELL_HEIGHT:
+        return theme, widgets_in
+
+    scale = PROFILE_LEGACY_GRID_SCALE_Y
+    migrated_widgets: list[dict[str, Any]] = []
+    for w in widgets_in:
+        if not isinstance(w, dict):
+            continue
+        item = dict(w)
+        try:
+            raw_y = float(item.get("y", 0) or 0)
+        except (TypeError, ValueError):
+            raw_y = 0.0
+        try:
+            raw_h = float(item.get("h", 2) or 2)
+        except (TypeError, ValueError):
+            raw_h = 2.0
+        item["y"] = max(0, int(round(raw_y * scale)))
+        item["h"] = max(1, int(round(raw_h * scale)))
+        migrated_widgets.append(item)
+
+    raw_splits = theme.get("section_splits", [])
+    if isinstance(raw_splits, list):
+        scaled_splits: list[int] = []
+        for s in raw_splits:
+            if isinstance(s, bool):
+                continue
+            try:
+                scaled_val = int(round(float(s) * scale))
+            except (TypeError, ValueError):
+                continue
+            if scaled_val > 0 and scaled_val not in scaled_splits:
+                scaled_splits.append(scaled_val)
+        scaled_splits.sort()
+        theme["section_splits"] = scaled_splits
+
+    raw_splits_x = theme.get("section_splits_x", [])
+    if isinstance(raw_splits_x, list):
+        scaled_splits_x: list[str] = []
+        for key in raw_splits_x:
+            parts = str(key).split("_")
+            if len(parts) != 2:
+                continue
+            try:
+                cut_x = int(parts[0])
+                cut_y = int(round(float(parts[1]) * scale))
+            except (TypeError, ValueError):
+                continue
+            norm_key = f"{cut_x}_{max(0, cut_y)}"
+            if norm_key not in scaled_splits_x:
+                scaled_splits_x.append(norm_key)
+        theme["section_splits_x"] = scaled_splits_x
+
+    theme["grid_cell_height"] = PROFILE_GRID_CELL_HEIGHT
+    return theme, migrated_widgets
+
+
 def get_default_profile_widgets(username: str, display_name: str, avatar_url: Optional[str] = None) -> list[dict[str, Any]]:
     """產生預設的 Bento Grid 卡片清單。
 
@@ -2134,12 +2209,16 @@ def get_default_profile_widgets(username: str, display_name: str, avatar_url: Op
             conn = get_connection()
             try:
                 cursor = conn.cursor()
-                cursor.execute("SELECT layout_widgets FROM user_profiles WHERE LOWER(username) = 'patricksu';")
+                cursor.execute("SELECT theme_config, layout_widgets FROM user_profiles WHERE LOWER(username) = 'patricksu';")
                 row = cursor.fetchone()
                 if row and row["layout_widgets"]:
                     raw_widgets = json.loads(row["layout_widgets"])
+                    try:
+                        raw_theme = json.loads(row["theme_config"]) if row["theme_config"] else {}
+                    except Exception:
+                        raw_theme = {}
                     if isinstance(raw_widgets, list) and len(raw_widgets) > 0:
-                        cloned_widgets = copy.deepcopy(raw_widgets)
+                        _, cloned_widgets = migrate_profile_grid_units(raw_theme, raw_widgets)
                         # 個人化更新 header 卡片，並清空預設社群連結按鈕
                         for w in cloned_widgets:
                             if w.get("type") == "profile_header" or w.get("id") == "header":
@@ -2160,7 +2239,7 @@ def get_default_profile_widgets(username: str, display_name: str, avatar_url: Op
     except Exception as exc:
         print(f"[WARN] 讀取 @patricksu 預設版型失敗，改用靜態範本: {exc}")
 
-    # 若尚未建立或讀取異常，使用 @patricksu 的精美 Bento Grid 預設版型
+    # 若尚未建立或讀取異常，使用 @patricksu 的精美 Bento Grid 預設版型（24px 精細垂直網格）
     return [
         {
             "id": "header",
@@ -2168,7 +2247,7 @@ def get_default_profile_widgets(username: str, display_name: str, avatar_url: Op
             "x": 0,
             "y": 0,
             "w": 12,
-            "h": 2,
+            "h": 8,
             "content": {
                 "display_name": display_name,
                 "username": username,
@@ -2182,9 +2261,9 @@ def get_default_profile_widgets(username: str, display_name: str, avatar_url: Op
             "id": f"card-{int(time.time())}-text",
             "type": "text_card",
             "x": 0,
-            "y": 2,
+            "y": 8,
             "w": 6,
-            "h": 4,
+            "h": 16,
             "content": {
                 "body": "# 自介\n\n- 暱稱：\n- 年齡：\n- 性別：\n- 生日：\n- 身高：\n- 體重：\n- 座標：\n- 遊戲：\n- 歌手：\n- 動漫：\n- VTuber：\n- 興趣："
             }
@@ -2193,9 +2272,9 @@ def get_default_profile_widgets(username: str, display_name: str, avatar_url: Op
             "id": f"card-{int(time.time())}-social1",
             "type": "social_link",
             "x": 6,
-            "y": 2,
+            "y": 8,
             "w": 6,
-            "h": 2,
+            "h": 8,
             "content": {
                 "title": "社群連結",
                 "links": []
@@ -2205,9 +2284,9 @@ def get_default_profile_widgets(username: str, display_name: str, avatar_url: Op
             "id": f"card-{int(time.time())}-media",
             "type": "media_embed",
             "x": 6,
-            "y": 4,
+            "y": 16,
             "w": 6,
-            "h": 3,
+            "h": 12,
             "content": {
                 "media_type": "image",
                 "title": "",
@@ -2224,9 +2303,9 @@ def get_default_profile_widgets(username: str, display_name: str, avatar_url: Op
             "id": f"card-{int(time.time())}-social2",
             "type": "social_link",
             "x": 0,
-            "y": 6,
+            "y": 24,
             "w": 6,
-            "h": 2,
+            "h": 8,
             "content": {
                 "title": "友列",
                 "links": []
@@ -2236,9 +2315,9 @@ def get_default_profile_widgets(username: str, display_name: str, avatar_url: Op
             "id": f"card-{int(time.time())}-economy",
             "type": "bot_economy",
             "x": 6,
-            "y": 7,
+            "y": 28,
             "w": 6,
-            "h": 2,
+            "h": 8,
             "content": {
                 "title": "經濟數據"
             }
@@ -2254,12 +2333,17 @@ def get_default_profile_theme() -> dict[str, Any]:
             conn = get_connection()
             try:
                 cursor = conn.cursor()
-                cursor.execute("SELECT theme_config FROM user_profiles WHERE LOWER(username) = 'patricksu';")
+                cursor.execute("SELECT theme_config, layout_widgets FROM user_profiles WHERE LOWER(username) = 'patricksu';")
                 row = cursor.fetchone()
                 if row and row["theme_config"]:
                     cfg = json.loads(row["theme_config"])
+                    try:
+                        raw_widgets = json.loads(row["layout_widgets"]) if row["layout_widgets"] else []
+                    except Exception:
+                        raw_widgets = []
                     if isinstance(cfg, dict):
-                        return copy.deepcopy(cfg)
+                        migrated_cfg, _ = migrate_profile_grid_units(cfg, raw_widgets)
+                        return migrated_cfg
             finally:
                 conn.close()
     except Exception:
@@ -2270,7 +2354,8 @@ def get_default_profile_theme() -> dict[str, Any]:
         "glow_color": "#7dd3fc",
         "card_radius": "16px",
         "bg_style": "default",
-        "section_splits": [2],
+        "grid_cell_height": PROFILE_GRID_CELL_HEIGHT,
+        "section_splits": [8],
         "section_splits_x": ["6_0"]
     }
 
@@ -2306,6 +2391,8 @@ def get_user_profile_by_username(username: str) -> Optional[dict[str, Any]]:
                 layout_widgets = json.loads(layout_raw) if layout_raw else []
             except Exception:
                 layout_widgets = []
+
+            theme_config, layout_widgets = migrate_profile_grid_units(theme_config, layout_widgets)
 
             return {
                 "user_id": str(row["user_id"]),
@@ -2352,6 +2439,8 @@ def get_user_profile_by_user_id(user_id: str) -> Optional[dict[str, Any]]:
                 layout_widgets = json.loads(layout_raw) if layout_raw else []
             except Exception:
                 layout_widgets = []
+
+            theme_config, layout_widgets = migrate_profile_grid_units(theme_config, layout_widgets)
 
             return {
                 "user_id": str(row["user_id"]),
@@ -2456,7 +2545,8 @@ def seed_default_profile(
 
 
 def get_profile_economy_data(user_id: Any, owner_id: Optional[Any] = None) -> dict[str, Any]:
-    """查詢使用者的機器人經濟系統數據（若尚未建立或為本地測試帳號，回傳安全的模擬數據）。
+    """查詢使用者的機器人經濟系統數據。
+    若尚未於 economy_users 建立紀錄，回傳真實的零值與空狀態標記（不再顯示假模擬數據）；
     機器人擁有者 (Bot Owner) 不參與金幣富豪排行，且排除於其他玩家的名次計算之外。
     """
     numeric_id: Optional[int] = None
@@ -2481,14 +2571,22 @@ def get_profile_economy_data(user_id: Any, owner_id: Optional[Any] = None) -> di
     )
 
     if numeric_id is not None:
+        init_db()
         try:
-            econ = get_economy_user(numeric_id)
-            if econ and (
-                is_owner_account
-                or econ.get("balance", 0) > 0
-                or econ.get("daily_streak", 0) > 0
-                or econ.get("total_earned", 0) > 0
-            ):
+            row = None
+            with _lock:
+                conn = get_connection()
+                try:
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        "SELECT balance, daily_streak, total_earned FROM economy_users WHERE user_id = ?;",
+                        (numeric_id,),
+                    )
+                    row = cursor.fetchone()
+                finally:
+                    conn.close()
+
+            if row is not None:
                 if is_owner_account:
                     rank_str = "不參與排行"
                 else:
@@ -2505,22 +2603,24 @@ def get_profile_economy_data(user_id: Any, owner_id: Optional[Any] = None) -> di
                         pass
 
                 return {
-                    "balance": int(econ.get("balance", 0)),
-                    "daily_streak": int(econ.get("daily_streak", 0)),
-                    "total_earned": int(econ.get("total_earned", 0)),
+                    "balance": int(row["balance"] or 0),
+                    "daily_streak": int(row["daily_streak"] or 0),
+                    "total_earned": int(row["total_earned"] or 0),
                     "gold_rank": rank_str,
+                    "has_data": True,
                     "is_mock": False,
                 }
         except Exception as exc:
-            print(f"⚠️ 讀取經濟數據失敗，改用預設展示數據: {exc}")
+            print(f"⚠️ 讀取經濟數據失敗，改用空狀態預設值: {exc}")
 
-    # 本地測試或無數據時的模擬數據
+    # 尚未擁有經濟紀錄（或非真實 Discord ID）：回傳真實 0 值與空狀態標記
     return {
-        "balance": 12500,
-        "daily_streak": 15,
-        "total_earned": 38600,
-        "gold_rank": "不參與排行" if is_owner_account else "第 3 名",
-        "is_mock": True,
+        "balance": 0,
+        "daily_streak": 0,
+        "total_earned": 0,
+        "gold_rank": "不參與排行" if is_owner_account else "暫無排名",
+        "has_data": False,
+        "is_mock": False,
     }
 
 
@@ -2548,6 +2648,44 @@ def is_profile_admin(user_id: Any) -> bool:
             return True
 
     return False
+
+
+_TZ_UTC8 = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def format_timestamp_utc8(raw_ts: Any) -> str:
+    """將資料庫中的 UTC 時間戳或 Unix 秒數轉換為 UTC+8 標準顯示格式。"""
+    if raw_ts is None or raw_ts == "":
+        return ""
+    if isinstance(raw_ts, (int, float)):
+        return datetime.datetime.fromtimestamp(float(raw_ts), tz=datetime.timezone.utc).astimezone(_TZ_UTC8).strftime("%Y-%m-%d %H:%M:%S")
+    s = str(raw_ts).strip()
+    if not s or s == "剛剛":
+        return s
+    # 純數字 Unix 時間戳字串
+    try:
+        if s.replace(".", "", 1).isdigit():
+            return datetime.datetime.fromtimestamp(float(s), tz=datetime.timezone.utc).astimezone(_TZ_UTC8).strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OSError):
+        pass
+    try:
+        dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            return dt.astimezone(_TZ_UTC8).strftime("%Y-%m-%d %H:%M:%S")
+        # SQLite CURRENT_TIMESTAMP 預設儲存無時區標記之 UTC 時間（含時分秒）；純日期保留原樣
+        if len(s) > 10 and ":" in s:
+            return dt.replace(tzinfo=datetime.timezone.utc).astimezone(_TZ_UTC8).strftime("%Y-%m-%d %H:%M:%S")
+        return s
+    except ValueError:
+        pass
+    clean_ts = s.split(".")[0]
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            dt = datetime.datetime.strptime(clean_ts, fmt).replace(tzinfo=datetime.timezone.utc)
+            return dt.astimezone(_TZ_UTC8).strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+    return s
 
 
 def has_profile_permission(user_id: Any) -> bool:
@@ -2635,6 +2773,7 @@ def get_all_profile_permissions() -> list[dict[str, Any]]:
             cursor.execute(
                 """
                 SELECT p.user_id, p.granted_by, p.note, p.created_at,
+                       CASE WHEN u.user_id IS NOT NULL THEN 1 ELSE 0 END AS has_profile,
                        COALESCE(u.username, (
                            SELECT s.username FROM support_tickets s 
                            WHERE s.user_id = p.user_id 
@@ -2656,9 +2795,10 @@ def get_all_profile_permissions() -> list[dict[str, Any]]:
                     "user_id": str(r["user_id"]),
                     "granted_by": str(r["granted_by"] or ""),
                     "note": str(r["note"] or ""),
-                    "created_at": str(r["created_at"] or ""),
+                    "created_at": format_timestamp_utc8(r["created_at"]),
                     "username": str(r["username"] or ""),
                     "display_name": str(r["display_name"] or ""),
+                    "has_profile": bool(r["has_profile"]),
                 }
                 for r in rows
             ]
@@ -2765,7 +2905,7 @@ def get_blocked_users() -> list[dict[str, Any]]:
                     "user_id": str(r["user_id"]),
                     "reason": str(r["reason"] or ""),
                     "blocked_by": str(r["blocked_by"] or "owner"),
-                    "created_at": str(r["created_at"] or ""),
+                    "created_at": format_timestamp_utc8(r["created_at"]),
                     "username": str(r["username"] or ""),
                     "display_name": str(r["display_name"] or ""),
                 }
@@ -2887,8 +3027,8 @@ def get_support_tickets(category: Optional[str] = None) -> list[dict[str, Any]]:
                     "reason": str(r["reason"] or ""),
                     "status": str(r["status"] or "pending"),
                     "admin_note": str(r["admin_note"] or ""),
-                    "created_at": str(r["created_at"] or ""),
-                    "updated_at": str(r["updated_at"] or "")
+                    "created_at": format_timestamp_utc8(r["created_at"]),
+                    "updated_at": format_timestamp_utc8(r["updated_at"])
                 }
                 for r in rows
             ]

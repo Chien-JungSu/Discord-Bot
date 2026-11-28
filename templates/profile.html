@@ -29,16 +29,12 @@
 
   <!-- Profile 專屬 Liquid Glass Bento Grid 樣式 -->
   <link rel="stylesheet" href="{{ url_for('static', filename='css/profile.css') }}" />
+  {% if profile.theme_config and profile.theme_config.get('font_family') == '851' and font_851_available %}
+  <link rel="preload" href="{{ font_851_url }}" as="font" type="{{ font_851_mime | default('font/ttf') }}" crossorigin />
+  {% endif %}
 </head>
 
-<body>
-
-  <!-- Apple Liquid Glass: 官網一致之背景鮮活流體漸層漫射背板 -->
-  <div class="glass-ambient-backdrop" aria-hidden="true">
-    <div class="ambient-orb ambient-orb-1"></div>
-    <div class="ambient-orb ambient-orb-2"></div>
-    <div class="ambient-orb ambient-orb-3"></div>
-  </div>
+<body{% if profile.theme_config and profile.theme_config.get('font_family') == '851' %} class="profile-font-851"{% endif %}>
 
   <!-- 1. 全站統一頂部導覽列 (Site Top Bar，與官網所有分頁 100% 一致) -->
   <header class="site-topbar" id="site-topbar">
@@ -87,19 +83,20 @@
               </div>
             </div>
             <div class="dropdown-divider"></div>
-            <!-- 個人主頁入口移到用戶登入後的用戶中心 -->
-            <a class="dropdown-item dropdown-profile-link" href="/profile">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                <path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/>
-              </svg>
-              <span>個人主頁</span>
-            </a>
             <a class="dropdown-item dropdown-panel-link" href="/panel">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                 <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
               </svg>
               <span>控制面板</span>
             </a>
+            {% if session.get('user').get('is_owner') %}
+            <a class="dropdown-item dropdown-owner-btn" href="/panel/owner">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                <path d="M5 16L3 5l5.5 5L12 4l3.5 6L21 5l-2 11H5zm14 3c0 .6-.4 1-1 1H6c-.6 0-1-.4-1-1v-1h14v1z"/>
+              </svg>
+              <span>管理員設定</span>
+            </a>
+            {% endif %}
             <a class="dropdown-item dropdown-logout-btn" href="/logout">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                 <path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/>
@@ -236,17 +233,99 @@
       </button>
     </div>
   </nav>
+
+  <!-- 獨立懸浮 Markdown 格式工具列 (僅在編輯支援 Markdown 的文字時跳出；電腦端可自由拖曳、手機端固定於鍵盤上方) -->
+  <div class="floating-md-toolbar" id="floating-markdown-toolbar" hidden>
+    <div class="floating-md-toolbar-inner">
+      <button type="button" class="md-toolbar-drag-handle" id="md-toolbar-drag-handle" aria-label="移動格式工具列（支援按住拖曳或方向鍵移動，雙擊重設位置）" title="按住拖曳移動位置（雙擊重設回輸入框上方）">
+        <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+          <circle cx="5.5" cy="3.5" r="1.25"></circle>
+          <circle cx="10.5" cy="3.5" r="1.25"></circle>
+          <circle cx="5.5" cy="8" r="1.25"></circle>
+          <circle cx="10.5" cy="8" r="1.25"></circle>
+          <circle cx="5.5" cy="12.5" r="1.25"></circle>
+          <circle cx="10.5" cy="12.5" r="1.25"></circle>
+        </svg>
+      </button>
+      <div class="markdown-quick-toolbar" id="floating-md-toolbar-role" role="toolbar" focusgroup="toolbar wrap" aria-label="Markdown 格式工具列">
+        <div class="md-tool-group" role="group" aria-label="文字樣式">
+          <button type="button" class="md-tool-btn" data-format="bold" aria-pressed="false" aria-label="粗體 (Ctrl+B)" title="粗體 [Ctrl+B]"><span class="icon-txt icon-bold" aria-hidden="true">B</span></button>
+          <button type="button" class="md-tool-btn" data-format="italic" aria-pressed="false" aria-label="斜體 (Ctrl+I)" title="斜體 [Ctrl+I]"><span class="icon-txt icon-italic" aria-hidden="true">I</span></button>
+          <button type="button" class="md-tool-btn" data-format="strike" aria-pressed="false" aria-label="刪除線" title="刪除線"><span class="icon-txt icon-strike" aria-hidden="true">S</span></button>
+          <button type="button" class="md-tool-btn" data-format="heading" aria-pressed="false" aria-label="標題" title="標題 (H2)"><span class="icon-txt icon-heading" aria-hidden="true">H</span></button>
+          <button type="button" class="md-tool-btn md-color-trigger-btn" id="md-color-trigger-btn" aria-label="文字顏色" aria-haspopup="true" aria-expanded="false" title="文字上色（選取文字或直接套用顏色）">
+            <span class="icon-txt icon-color-a" aria-hidden="true">A<span class="md-color-indicator" id="md-color-indicator"></span></span>
+          </button>
+        </div>
+        <span class="md-toolbar-sep" role="separator" aria-orientation="vertical"></span>
+        <div class="md-tool-group" role="group" aria-label="區塊與清單">
+          <button type="button" class="md-tool-btn" data-format="code" aria-pressed="false" aria-label="代碼區塊" title="程式碼樣式"><span class="icon-txt icon-code" aria-hidden="true">&lt;/&gt;</span></button>
+          <button type="button" class="md-tool-btn" data-format="quote" aria-pressed="false" aria-label="引用" title="引用區塊"><span class="icon-txt icon-quote" aria-hidden="true">99</span></button>
+          <button type="button" class="md-tool-btn" data-format="list" aria-pressed="false" aria-label="無序清單" title="項目清單"><svg aria-hidden="true" viewBox="0 0 24 24"><line x1="9" y1="6" x2="20" y2="6"></line><line x1="9" y1="12" x2="20" y2="12"></line><line x1="9" y1="18" x2="20" y2="18"></line><circle cx="4" cy="6" r="1.5" fill="currentColor"></circle><circle cx="4" cy="12" r="1.5" fill="currentColor"></circle><circle cx="4" cy="18" r="1.5" fill="currentColor"></circle></svg></button>
+          <button type="button" class="md-tool-btn" data-format="numlist" aria-pressed="false" aria-label="有序清單" title="編號清單"><svg aria-hidden="true" viewBox="0 0 24 24"><line x1="10" y1="6" x2="21" y2="6"></line><line x1="10" y1="12" x2="21" y2="12"></line><line x1="10" y1="18" x2="21" y2="18"></line><path d="M4 6h1v4" stroke-width="1.8"></path><path d="M4 14h2a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1H4v1h3" stroke-width="1.8"></path></svg></button>
+          <button type="button" class="md-tool-btn" data-format="task" aria-pressed="false" aria-label="待辦任務" title="待辦核取清單"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"></rect><polyline points="8 12 11 15 16 9"></polyline></svg></button>
+        </div>
+        <span class="md-toolbar-sep" role="separator" aria-orientation="vertical"></span>
+        <div class="md-tool-group" role="group" aria-label="插入元素">
+          <button type="button" class="md-tool-btn" data-format="link" aria-haspopup="true" aria-expanded="false" aria-label="超連結 (Ctrl+K)" title="插入或編輯超連結 [Ctrl+K]"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg></button>
+          <button type="button" class="md-tool-btn" data-format="image" aria-haspopup="true" aria-expanded="false" aria-label="插入圖片" title="插入圖片"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5" fill="currentColor"></circle><polyline points="21 15 16 10 5 21"></polyline></svg></button>
+          <button type="button" class="md-tool-btn" data-format="table" aria-label="插入表格" title="插入表格"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="3" y1="15" x2="21" y2="15"></line><line x1="12" y1="3" x2="12" y2="21"></line></svg></button>
+          <button type="button" class="md-tool-btn" data-format="divider" aria-label="插入分隔線" title="插入分隔線"><svg aria-hidden="true" viewBox="0 0 24 24"><line x1="3" y1="12" x2="21" y2="12"></line></svg></button>
+          <button type="button" class="md-tool-btn" data-format="comment" aria-pressed="false" aria-label="提示與備註" title="提示筆記區塊"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 文字上色調色盤彈窗 -->
+    <div class="md-color-popover" id="md-color-popover" hidden role="region" aria-label="選擇文字顏色">
+      <div class="md-color-swatches">
+        <button type="button" class="md-color-swatch" data-color="#ffffff" style="--swatch: #ffffff;" aria-label="純白" title="純白"></button>
+        <button type="button" class="md-color-swatch" data-color="#7dd3fc" style="--swatch: #7dd3fc;" aria-label="極光天藍" title="極光天藍"></button>
+        <button type="button" class="md-color-swatch" data-color="#34d399" style="--swatch: #34d399;" aria-label="薄荷翡翠" title="薄荷翡翠"></button>
+        <button type="button" class="md-color-swatch" data-color="#a78bfa" style="--swatch: #a78bfa;" aria-label="柔光霓紫" title="柔光霓紫"></button>
+        <button type="button" class="md-color-swatch" data-color="#fbbf24" style="--swatch: #fbbf24;" aria-label="琥珀流金" title="琥珀流金"></button>
+        <button type="button" class="md-color-swatch" data-color="#f87171" style="--swatch: #f87171;" aria-label="珊瑚亮紅" title="珊瑚亮紅"></button>
+        <button type="button" class="md-color-swatch" data-color="#f472b6" style="--swatch: #f472b6;" aria-label="櫻花粉" title="櫻花粉"></button>
+        <button type="button" class="md-color-swatch" data-color="#fb923c" style="--swatch: #fb923c;" aria-label="暖陽橘" title="暖陽橘"></button>
+      </div>
+      <div class="md-color-custom-row">
+        <label class="md-color-custom-label" for="md-custom-color-input">自訂色碼</label>
+        <input type="color" class="md-custom-color-input" id="md-custom-color-input" value="#7dd3fc" autocomplete="off" />
+        <button type="button" class="md-color-action-btn" id="md-color-apply-custom">套用</button>
+        <button type="button" class="md-color-action-btn md-color-clear-btn" id="md-color-clear-btn">清除顏色</button>
+      </div>
+    </div>
+
+    <!-- 超連結 / 圖片輸入彈窗 -->
+    <div class="md-link-popover" id="md-link-popover" hidden role="region" aria-label="插入連結或圖片">
+      <div class="md-link-field">
+        <label class="md-link-label" id="md-link-text-label" for="md-link-text-input">顯示文字</label>
+        <input type="text" class="md-link-input" id="md-link-text-input" autocomplete="off" placeholder="顯示文字（選填）" />
+      </div>
+      <div class="md-link-field">
+        <label class="md-link-label" id="md-link-url-label" for="md-link-url-input">網址</label>
+        <input type="url" class="md-link-input" id="md-link-url-input" autocomplete="off" placeholder="https://..." />
+      </div>
+      <div class="md-link-actions">
+        <button type="button" class="md-color-action-btn" id="md-link-apply-btn">套用</button>
+        <button type="button" class="md-color-action-btn md-color-clear-btn" id="md-link-remove-btn" hidden>移除連結</button>
+        <button type="button" class="md-color-action-btn md-color-clear-btn" id="md-link-cancel-btn">取消</button>
+      </div>
+    </div>
+
+    <div id="md-toolbar-live-status" class="visually-hidden" aria-live="polite"></div>
+  </div>
   {% endif %}
 
   <!-- ==================== 彈出視窗 (Modals) ==================== -->
 
   {% if is_owner %}
   <!-- 1. 新增卡片類型視覺化互動 Palette Modal (支援縮小版預覽與長按拖曳至版面) -->
-  <div class="modal-overlay modal-palette-overlay" id="modal-add-card" aria-hidden="true">
+  <div class="modal-overlay modal-palette-overlay" id="modal-add-card" role="dialog" aria-modal="true" aria-labelledby="modal-add-card-title" aria-hidden="true">
     <div class="modal-dialog modal-palette-dialog">
       <div class="modal-header">
         <div class="palette-modal-title-group">
-          <h3 class="modal-title">新增網格卡片</h3>
+          <h3 class="modal-title" id="modal-add-card-title">新增網格卡片</h3>
         </div>
         <button type="button" class="modal-close-btn" data-close="modal-add-card">關閉</button>
       </div>
@@ -330,7 +409,7 @@
   </div>
 
   <!-- 2. 設定連結專用 Modal (僅保留連結與格式設定，標題/說明文字直接在卡片上編輯) -->
-  <div class="modal-overlay" id="modal-edit-card" aria-hidden="true">
+  <div class="modal-overlay" id="modal-edit-card" role="dialog" aria-modal="true" aria-labelledby="edit-card-modal-title" aria-hidden="true">
     <div class="modal-dialog">
       <div class="modal-header">
         <h3 class="modal-title" id="edit-card-modal-title">設定連結</h3>
@@ -347,10 +426,10 @@
   </div>
 
   <!-- 3. 外觀主題設定 Modal -->
-  <div class="modal-overlay" id="modal-theme" aria-hidden="true">
+  <div class="modal-overlay" id="modal-theme" role="dialog" aria-modal="true" aria-labelledby="modal-theme-title" aria-hidden="true">
     <div class="modal-dialog">
       <div class="modal-header">
-        <h3 class="modal-title">個人檔案外觀主題</h3>
+        <h3 class="modal-title" id="modal-theme-title">個人檔案外觀主題</h3>
         <button type="button" class="modal-close-btn" data-close="modal-theme">關閉</button>
       </div>
       <div class="modal-body">
@@ -375,6 +454,32 @@
             <option value="28px">極致流體 (28px)</option>
           </select>
         </div>
+
+        <div class="form-group">
+          <label class="form-label">主頁字型風格（即時預覽）</label>
+          <div class="font-selector-grid" id="theme-font-group" role="radiogroup" aria-label="選擇主頁字型">
+            <button type="button" class="font-option-card active" data-font="default" role="radio" aria-checked="true">
+              <div class="font-option-header">
+                <span class="font-option-name">預設字體</span>
+                <span class="font-option-badge">系統無襯線</span>
+              </div>
+              <div class="font-preview-sample font-sample-default">
+                <span>歡迎來到我的專屬主頁！</span>
+                <span class="font-preview-sub">Clean UI · ABC 123</span>
+              </div>
+            </button>
+            <button type="button" class="font-option-card" data-font="851" role="radio" aria-checked="false">
+              <div class="font-option-header">
+                <span class="font-option-name">851字體</span>
+                <span class="font-option-badge" id="font-851-status-badge">手寫筆觸</span>
+              </div>
+              <div class="font-preview-sample font-sample-851">
+                <span>歡迎來到我的專屬主頁！</span>
+                <span class="font-preview-sub">851手寫風 · ABC 123</span>
+              </div>
+            </button>
+          </div>
+        </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="modal-btn modal-btn-cancel" data-close="modal-theme">取消</button>
@@ -385,25 +490,25 @@
   {% endif %}
 
   <!-- 4. 分享個人檔案 Modal -->
-  <div class="modal-overlay" id="modal-share" aria-hidden="true">
+  <div class="modal-overlay" id="modal-share" role="dialog" aria-modal="true" aria-labelledby="modal-share-title" aria-hidden="true">
     <div class="modal-dialog">
       <div class="modal-header">
-        <h3 class="modal-title">分享個人主頁</h3>
+        <h3 class="modal-title" id="modal-share-title">分享個人主頁</h3>
         <button type="button" class="modal-close-btn" data-close="modal-share">關閉</button>
       </div>
       <div class="modal-body">
         <div class="form-group">
-          <label class="form-label">專屬個人網址</label>
+          <label class="form-label" for="share-link-input">專屬個人網址</label>
           <div class="input-with-btn">
-            <input type="text" class="form-input" id="share-link-input" readonly value="{{ canonical_url }}" />
+            <input type="text" class="form-input" id="share-link-input" autocomplete="off" readonly value="{{ canonical_url }}" />
             <button type="button" class="btn-inline-action" id="btn-share-copy-url">複製網址</button>
           </div>
         </div>
 
         <div class="form-group">
-          <label class="form-label">Discord 快速推廣文案</label>
+          <label class="form-label" for="share-promo-input">Discord 快速推廣文案</label>
           <div class="input-with-btn">
-            <input type="text" class="form-input" id="share-promo-input" readonly value="來看看我的專屬個人檔案：{{ canonical_url }}" />
+            <input type="text" class="form-input" id="share-promo-input" autocomplete="off" readonly value="來看看我的專屬個人檔案：{{ canonical_url }}" />
             <button type="button" class="btn-inline-action" id="btn-share-copy-promo">複製文案</button>
           </div>
         </div>
@@ -423,7 +528,7 @@
 
   {% if is_owner %}
   <!-- 5. Panel 同款刪除確認 Modal (告別瀏覽器原生醜陋 confirm) -->
-  <div class="modal-overlay" id="modal-confirm" aria-hidden="true">
+  <div class="modal-overlay" id="modal-confirm" role="dialog" aria-modal="true" aria-labelledby="modal-confirm-title" aria-hidden="true">
     <div class="modal-dialog modal-confirm-card">
       <div class="modal-header">
         <h3 class="modal-title" id="modal-confirm-title">確認刪除卡片</h3>
@@ -488,7 +593,10 @@
       "is_owner": is_owner,
       "is_bot_owner_profile": (true if is_bot_owner_profile else false),
       "dev_mode": dev_mode,
-      "current_role": current_role
+      "current_role": current_role,
+      "font_851_url": (font_851_url | default('/api/profile/font/851')),
+      "font_851_format": (font_851_format | default('truetype')),
+      "font_851_available": (true if font_851_available else false)
     } | tojson }}
   </script>
   <script type="application/json" id="economy-data-json">

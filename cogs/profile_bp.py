@@ -1,9 +1,13 @@
 import asyncio
 import datetime
+import gzip
 import ipaddress
 import json
 import os
 import re
+import struct
+import tempfile
+import threading
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -17,12 +21,14 @@ from flask import (
     redirect,
     render_template,
     request,
+    send_file,
     session,
 )
 
 import cogs.database as _db_mod
 from cogs.database import (
     get_profile_economy_data,
+    get_user_profile_by_user_id,
     get_user_profile_by_username,
     seed_default_profile,
     upsert_user_profile,
@@ -36,6 +42,171 @@ from cogs.database import (
 
 profile_bp = Blueprint('profile', __name__)
 
+_BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_FONT_SEARCH_DIRS: List[str] = [
+    os.path.join(_BASE_DIR, 'static', 'fonts'),
+    os.path.join(_BASE_DIR, 'fonts'),
+    _BASE_DIR,
+]
+_FONT_EXT_META: Dict[str, Tuple[str, str]] = {
+    '.woff2': ('font/woff2', 'woff2'),
+    '.woff': ('font/woff', 'woff'),
+    '.ttf': ('font/ttf', 'truetype'),
+    '.otf': ('font/otf', 'opentype'),
+}
+_FONT_PREFERRED_NAMES: Tuple[str, ...] = (
+    '851tegaki_zatsu_normal_0883.woff2',
+    '851tegaki_zatsu_normal_0883.woff',
+    '851tegaki_zatsu_normal_0883.ttf',
+    '851tegaki_zatsu_normal_0883.otf',
+)
+_font_gzip_lock = threading.Lock()
+
+
+def _is_complete_font_file(file_path: str) -> bool:
+    """驗證字體檔案是否為完整且有效的 OpenType / TrueType / WOFF 檔案，避免上傳未完成即被快取。"""
+    try:
+        st = os.stat(file_path)
+    except OSError:
+        return False
+    file_size = st.st_size
+    if file_size <= 1024:
+        return False
+    try:
+        with open(file_path, 'rb') as f:
+            head = f.read(12)
+            if len(head) < 12:
+                return False
+            magic = head[:4]
+            if magic in (b'wOF2', b'wOFF'):
+                declared_len = struct.unpack('>I', head[8:12])[0]
+                return 12 <= declared_len <= file_size
+            if magic in (b'\x00\x01\x00\x00', b'OTTO', b'true'):
+                num_tables = struct.unpack('>H', head[4:6])[0]
+                if not (1 <= num_tables <= 64):
+                    return False
+                dir_bytes = f.read(16 * num_tables)
+                if len(dir_bytes) < 16 * num_tables:
+                    return False
+                for i in range(num_tables):
+                    _, _, toff, tlen = struct.unpack('>4sIII', dir_bytes[i * 16:(i + 1) * 16])
+                    if toff + tlen > file_size:
+                        return False
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def resolve_851_font_asset(search_dirs: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+    """動態搜尋已上傳且完整的 851 字體檔案（相容 woff2/woff/ttf/otf、大小寫與常見目錄），並回傳版本資訊。"""
+    dirs = search_dirs if search_dirs is not None else _FONT_SEARCH_DIRS
+    dir_entries: List[Tuple[str, Dict[str, str]]] = []
+    for d in dirs:
+        if not d or not os.path.isdir(d):
+            continue
+        try:
+            mapping = {
+                name.lower(): name
+                for name in os.listdir(d)
+                if os.path.isfile(os.path.join(d, name))
+            }
+            dir_entries.append((d, mapping))
+        except OSError:
+            continue
+
+    def _build_asset(full_path: str, ext: str) -> Optional[Dict[str, Any]]:
+        if not _is_complete_font_file(full_path):
+            return None
+        try:
+            st = os.stat(full_path)
+        except OSError:
+            return None
+        mime, css_fmt = _FONT_EXT_META[ext]
+        mtime_int = int(st.st_mtime)
+        return {
+            'path': full_path,
+            'ext': ext,
+            'mimetype': mime,
+            'css_format': css_fmt,
+            'mtime': mtime_int,
+            'size': st.st_size,
+            'version': f'{mtime_int}-{st.st_size}',
+        }
+
+    # 1. 優先精確匹配標準檔名（支援 WOFF2 / WOFF 優先與大小寫相容）
+    for pref in _FONT_PREFERRED_NAMES:
+        ext = os.path.splitext(pref)[1].lower()
+        for d, mapping in dir_entries:
+            actual_name = mapping.get(pref)
+            if actual_name:
+                asset = _build_asset(os.path.join(d, actual_name), ext)
+                if asset:
+                    return asset
+
+    # 2. 次之掃描含 '851' 的字體檔案（依格式優先順序）
+    ext_order = ('.woff2', '.woff', '.ttf', '.otf')
+    for target_ext in ext_order:
+        for d, mapping in dir_entries:
+            candidates = sorted(
+                actual_name
+                for lower_name, actual_name in mapping.items()
+                if '851' in lower_name and os.path.splitext(lower_name)[1] == target_ext
+            )
+            for actual_name in candidates:
+                asset = _build_asset(os.path.join(d, actual_name), target_ext)
+                if asset:
+                    return asset
+
+    return None
+
+
+def _get_or_create_gzipped_font(src_path: str, version: str) -> Optional[str]:
+    """於系統暫存目錄建立帶版本號的預壓縮字體快取，以低記憶體分塊寫入避免 28MB 字體傳輸逾時或記憶體飆升。"""
+    safe_ver = re.sub(r'[^0-9A-Za-z._-]', '_', str(version))
+    cache_dir = tempfile.gettempdir()
+    target_path = os.path.join(cache_dir, f'ji_profile_font_851_{safe_ver}.gz')
+
+    with _font_gzip_lock:
+        try:
+            if os.path.isfile(target_path) and os.path.getsize(target_path) > 32:
+                return target_path
+        except OSError:
+            pass
+
+        tmp_path = None
+        try:
+            # 清理舊版本暫存壓縮檔
+            for entry in os.listdir(cache_dir):
+                if entry.startswith('ji_profile_font_851_') and entry.endswith('.gz') and entry != os.path.basename(target_path):
+                    try:
+                        os.remove(os.path.join(cache_dir, entry))
+                    except OSError:
+                        pass
+
+            fd, tmp_path = tempfile.mkstemp(prefix='.ji_font_851_', suffix='.gz.tmp', dir=cache_dir)
+            with os.fdopen(fd, 'wb') as raw_out:
+                with gzip.GzipFile(fileobj=raw_out, mode='wb', compresslevel=6) as gz_out:
+                    with open(src_path, 'rb') as src_f:
+                        while True:
+                            chunk = src_f.read(256 * 1024)
+                            if not chunk:
+                                break
+                            gz_out.write(chunk)
+            os.replace(tmp_path, target_path)
+            tmp_path = None
+            return target_path
+        except Exception as exc:
+            print(f'[WARN] 預壓縮 851 字體失敗: {exc}')
+            return None
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+
 # 共用連線池與頭像背景同步冷卻表，減少重複握手與阻塞
 _proxy_http_session = requests.Session()
 _avatar_sync_cooldown: Dict[str, float] = {}
@@ -43,8 +214,10 @@ _avatar_sync_cooldown: Dict[str, float] = {}
 
 @profile_bp.after_request
 def add_no_cache_headers(response):
-    """確保個人檔案動態頁面與 API 響應不被快取；但保留圖片代理 (image-proxy) 的長效快取標頭。"""
+    """確保個人檔案動態頁面與 API 響應不被快取；但保留圖片代理 (image-proxy) 與字型端點的長效快取標頭。"""
     if request.path == '/api/profile/image-proxy' and response.status_code == 200:
+        return response
+    if request.path.startswith('/api/profile/font/') and response.status_code in (200, 206, 304):
         return response
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     response.headers["Pragma"] = "no-cache"
@@ -150,6 +323,23 @@ def get_current_profile_user(
     return user, is_owner
 
 
+def _resolve_user_profile_auth_and_url(user: Optional[dict]) -> Tuple[bool, str]:
+    """判斷登入使用者是否已獲個人檔案授權，並回傳對應個人主頁路徑。"""
+    if not user:
+        return False, "/profile"
+    user_id = str(user.get("id", "")).strip()
+    uname = str(user.get("username", "")).strip().lstrip("@").lower()
+    existing = get_user_profile_by_user_id(user_id) if user_id else None
+    if not existing and uname:
+        existing = get_user_profile_by_username(uname)
+    authorized = bool(has_profile_permission(user_id) or existing)
+    target_uname = str(
+        existing.get("username") if existing and existing.get("username") else uname
+    ).strip().lower()
+    profile_url = f"/profile/@{target_uname}" if target_uname else "/profile"
+    return authorized, profile_url
+
+
 def send_support_dm_to_owner(
     user_id: str,
     username: str,
@@ -183,7 +373,8 @@ def send_support_dm_to_owner(
                 owner = await bot.fetch_user(int(owner_id))
             if not owner:
                 return
-            time_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            tz_utc8 = datetime.timezone(datetime.timedelta(hours=8))
+            time_str = datetime.datetime.now(tz_utc8).strftime("%Y-%m-%d %H:%M:%S") + " (UTC+8)"
             cat_display = "申請個人檔案" if category == "profile_request" else category
             dm_text = (
                 f"📝 **【個人檔案建立申請】新提交通知**\n"
@@ -413,6 +604,12 @@ def profile_view(username: str):
 
     view_stats = _db_mod.record_profile_view(clean_username, increment=should_increment)
 
+    font_asset = resolve_851_font_asset()
+    font_851_available = font_asset is not None
+    font_851_url = f"/api/profile/font/851?v={font_asset['version']}" if font_asset else "/api/profile/font/851"
+    font_851_format = font_asset['css_format'] if font_asset else "truetype"
+    font_851_mime = font_asset['mimetype'] if font_asset else "font/ttf"
+
     return render_template(
         'profile.html',
         profile=profile,
@@ -422,7 +619,58 @@ def profile_view(username: str):
         current_role=current_role_view,
         canonical_url=canonical_url,
         view_stats=view_stats,
+        font_851_url=font_851_url,
+        font_851_format=font_851_format,
+        font_851_mime=font_851_mime,
+        font_851_available=font_851_available,
     )
+
+
+@profile_bp.route('/api/profile/font/851')
+def serve_profile_font_851():
+    """提供帶版本號與預壓縮 Gzip 串流之 851 字體端點，徹底解決 404 快取、MIME 錯誤與大檔逾時問題。"""
+    asset = resolve_851_font_asset()
+    if not asset:
+        resp = jsonify({"error": "尚未在伺服器找到可用的 851 字體檔案"})
+        resp.status_code = 404
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        resp.headers["Pragma"] = "no-cache"
+        resp.headers["Expires"] = "0"
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        return resp
+
+    version = asset['version']
+    etag = f'"{version}"'
+    versioned = request.args.get('v', '').strip() == version
+    cache_ctrl = 'public, max-age=604800, immutable' if versioned else 'public, no-cache'
+
+    if_none_match = request.headers.get('If-None-Match', '')
+    if etag in if_none_match or (if_none_match.strip().strip('"') == version):
+        resp = Response(status=304)
+        resp.headers['ETag'] = etag
+        resp.headers['Cache-Control'] = cache_ctrl
+        resp.headers['Access-Control-Allow-Origin'] = '*'
+        resp.headers['Vary'] = 'Accept-Encoding'
+        return resp
+
+    accept_enc = request.headers.get('Accept-Encoding', '').lower()
+    if asset['ext'] in ('.ttf', '.otf') and 'gzip' in accept_enc and 'Range' not in request.headers:
+        gz_path = _get_or_create_gzipped_font(asset['path'], version)
+        if gz_path:
+            resp = send_file(gz_path, mimetype=asset['mimetype'], conditional=False)
+            resp.headers['Content-Encoding'] = 'gzip'
+            resp.headers['Vary'] = 'Accept-Encoding'
+            resp.headers['ETag'] = etag
+            resp.headers['Cache-Control'] = cache_ctrl
+            resp.headers['Access-Control-Allow-Origin'] = '*'
+            return resp
+
+    resp = send_file(asset['path'], mimetype=asset['mimetype'], conditional=True)
+    resp.headers['ETag'] = etag
+    resp.headers['Cache-Control'] = cache_ctrl
+    resp.headers['Access-Control-Allow-Origin'] = '*'
+    resp.headers['Vary'] = 'Accept-Encoding'
+    return resp
 
 
 @profile_bp.route('/support')
@@ -431,7 +679,17 @@ def support_page():
     cat = request.args.get('category', '').strip() or request.args.get('type', '').strip()
     user = session.get('user')
     is_blocked = is_user_blocked(user.get('id')) if user else False
-    return render_template('support.html', user=user, initial_category=cat, is_blocked=is_blocked)
+    has_profile_auth, profile_url = _resolve_user_profile_auth_and_url(user)
+    if is_blocked:
+        has_profile_auth = False
+    return render_template(
+        'support.html',
+        user=user,
+        initial_category=cat,
+        is_blocked=is_blocked,
+        has_profile_auth=has_profile_auth,
+        profile_url=profile_url,
+    )
 
 
 @profile_bp.route('/api/support/submit', methods=['POST'])
@@ -452,11 +710,6 @@ def submit_support_ticket():
     category = str(data.get('category', 'profile_request')).strip()
     reason = str(data.get('reason', '')).strip()
 
-    if len(reason) < 10:
-        return jsonify({"success": False, "error": "請至少填寫 10 個字元之說明理由。"}), 400
-    if len(reason) > 3000:
-        return jsonify({"success": False, "error": "內容長度超出限制 (上限 3000 字)。"}), 400
-
     user_id = str(user.get('id', ''))
     username = str(user.get('username', ''))
     display_name = str(user.get('global_name') or username)
@@ -464,6 +717,23 @@ def submit_support_ticket():
     # 檢查是否為被封鎖用戶
     if is_user_blocked(user_id):
         return jsonify({"success": False, "error": "您的帳號因違反服務條款或濫用服務已被系統封鎖，無法提交支援單據。"}), 403
+
+    # 若為申請個人檔案且已獲得授權，直接提醒無需申請並附上專屬個人主頁連結
+    if category == 'profile_request':
+        has_auth, profile_url = _resolve_user_profile_auth_and_url(user)
+        if has_auth:
+            return jsonify({
+                "success": False,
+                "already_authorized": True,
+                "profile_url": profile_url,
+                "error": f"您已獲得個人檔案編輯權限，無需申請！請直接前往您的個人檔案：{profile_url}",
+                "message": "您的帳號已具備個人檔案建立與編輯權限，無需重複申請，可直接前往您的專屬個人檔案頁面。",
+            }), 200
+
+    if len(reason) < 10:
+        return jsonify({"success": False, "error": "請至少填寫 10 個字元之說明理由。"}), 400
+    if len(reason) > 3000:
+        return jsonify({"success": False, "error": "內容長度超出限制 (上限 3000 字)。"}), 400
 
     # 個人檔案申請限制每 30 天僅能申請一次
     if category == 'profile_request':
@@ -649,16 +919,16 @@ def save_profile():
     if not isinstance(raw_widgets, list):
         return jsonify({"success": False, "error": "layout_widgets 必須是陣列"}), 400
 
-    if len(raw_widgets) > 20:
-        return jsonify({"success": False, "error": "網格卡片數量不能超過 20 張"}), 400
+    if len(raw_widgets) > 30:
+        return jsonify({"success": False, "error": "網格卡片數量不能超過 30 張"}), 400
 
-    # 嚴格卡片類型上限設定 (依規範：文字區塊、社群連結、圖片或YouTube嵌入上限為 5 個；經濟面板與名片上限為 1 個)
+    # 嚴格卡片類型上限設定 (依規範：文字區塊與圖片或YouTube嵌入上限為 10 個；社群連結上限為 5 個；經濟面板與名片上限為 1 個)
     CARD_LIMITS: Dict[str, int] = {
         'profile_header': 1,
         'bot_economy': 1,
-        'text_card': 5,
+        'text_card': 10,
         'social_link': 5,
-        'media_embed': 5,
+        'media_embed': 10,
     }
 
     cleaned_widgets: List[Dict[str, Any]] = []
@@ -674,16 +944,16 @@ def save_profile():
 
         # 檢查卡片類型數量上限
         current_type_count = widget_counts.get(w_type, 0)
-        max_type_limit = CARD_LIMITS.get(w_type, 20)
+        max_type_limit = CARD_LIMITS.get(w_type, 30)
         if current_type_count >= max_type_limit:
             continue
         widget_counts[w_type] = current_type_count + 1
 
         try:
             x = max(0, min(11, int(widget.get('x', 0))))
-            y = max(0, int(widget.get('y', 0)))
+            y = max(0, min(500, int(widget.get('y', 0))))
             w = max(1, min(12, int(widget.get('w', 1))))
-            h = max(1, min(12, int(widget.get('h', 1))))
+            h = max(1, min(80, int(widget.get('h', 4))))
         except (ValueError, TypeError):
             continue
 
@@ -752,7 +1022,7 @@ def save_profile():
             cleaned_widgets.insert(0, {
                 "id": "card-header",
                 "type": "profile_header",
-                "x": 0, "y": 0, "w": 8, "h": 2,
+                "x": 0, "y": 0, "w": 8, "h": 8,
                 "content": {
                     "display_name": profile.get("display_name", target_username),
                     "username": target_username,
@@ -767,11 +1037,16 @@ def save_profile():
     if not isinstance(raw_theme, dict):
         raw_theme = profile.get('theme_config', {})
 
+    raw_font = sanitize_text(raw_theme.get('font_family', 'default'), max_len=20).lower()
+    font_family = raw_font if raw_font in ('default', '851') else 'default'
+
     cleaned_theme = {
         "theme_id": sanitize_text(raw_theme.get('theme_id', 'sky'), max_len=30),
         "glow_color": sanitize_text(raw_theme.get('glow_color', '#38bdf8'), max_len=20),
         "card_radius": sanitize_text(raw_theme.get('card_radius', '16px'), max_len=15),
         "bg_style": sanitize_text(raw_theme.get('bg_style', 'default'), max_len=30),
+        "font_family": font_family,
+        "grid_cell_height": _db_mod.PROFILE_GRID_CELL_HEIGHT,
         "section_splits": [
             int(s) for s in raw_theme.get('section_splits', [])
             if isinstance(s, (int, float))

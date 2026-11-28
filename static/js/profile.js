@@ -46,6 +46,9 @@
     economyData.gold_rank = '不參與排行';
   }
 
+  const GRID_CELL_HEIGHT = 24;
+  const LEGACY_GRID_SCALE_Y = 4;
+
   let widgets = JSON.parse(JSON.stringify(profileData.layout_widgets || []));
   let themeConfig = Object.assign(
     {
@@ -53,9 +56,61 @@
       glow_color: '#7dd3fc',
       card_radius: '24px',
       bg_style: 'default',
+      font_family: 'default',
     },
     profileData.theme_config || {}
   );
+
+  // 將舊版 95px 垂直網格資料無損且冪等地遷移至 24px（4 倍精度）網格座標
+  function migrateLegacyGridUnits(themeCfg, widgetList) {
+    if (!themeCfg || typeof themeCfg !== 'object') return false;
+    if (Number(themeCfg.grid_cell_height) === GRID_CELL_HEIGHT) {
+      return false;
+    }
+
+    if (Array.isArray(widgetList)) {
+      widgetList.forEach((w) => {
+        if (!w || typeof w !== 'object') return;
+        const rawY = Number(w.y);
+        const rawH = Number(w.h);
+        w.y = Math.max(0, Math.round((Number.isFinite(rawY) ? rawY : 0) * LEGACY_GRID_SCALE_Y));
+        w.h = Math.max(1, Math.round((Number.isFinite(rawH) && rawH > 0 ? rawH : 2) * LEGACY_GRID_SCALE_Y));
+      });
+    }
+
+    if (Array.isArray(themeCfg.section_splits)) {
+      const scaledSplits = [];
+      themeCfg.section_splits.forEach((s) => {
+        const val = Math.round(Number(s) * LEGACY_GRID_SCALE_Y);
+        if (Number.isFinite(val) && val > 0 && !scaledSplits.includes(val)) {
+          scaledSplits.push(val);
+        }
+      });
+      scaledSplits.sort((a, b) => a - b);
+      themeCfg.section_splits = scaledSplits;
+    }
+
+    if (Array.isArray(themeCfg.section_splits_x)) {
+      const scaledX = [];
+      themeCfg.section_splits_x.forEach((key) => {
+        const parts = String(key).split('_');
+        if (parts.length !== 2) return;
+        const cutX = parseInt(parts[0], 10);
+        const cutY = Math.round(Number(parts[1]) * LEGACY_GRID_SCALE_Y);
+        if (!Number.isFinite(cutX) || !Number.isFinite(cutY)) return;
+        const normKey = `${cutX}_${Math.max(0, cutY)}`;
+        if (!scaledX.includes(normKey)) {
+          scaledX.push(normKey);
+        }
+      });
+      themeCfg.section_splits_x = scaledX;
+    }
+
+    themeCfg.grid_cell_height = GRID_CELL_HEIGHT;
+    return true;
+  }
+
+  migrateLegacyGridUnits(themeConfig, widgets);
 
   const isOwner = Boolean(profileData.is_owner);
   const devMode = Boolean(profileData.dev_mode);
@@ -72,6 +127,31 @@
   let glassUpdateTimer = null;
   let mobileOrderChanged = false;
   const initialDesktopGeometry = new Map();
+  let savedSnapshotJson = '';
+  let hasUnsavedChanges = false;
+  let lastFocusedBeforeModal = null;
+
+  // 獨立懸浮 Markdown 工具列狀態
+  let activeMarkdownTextarea = null;
+  let savedMarkdownSelection = { start: 0, end: 0 };
+  let savedEditorRange = null;
+  let mdToolbarCustomPos = null;
+  let isDraggingMdToolbar = false;
+  let isInteractingWithColorPicker = false;
+  let isInteractingWithLinkPopover = false;
+  let isComposingEditor = false;
+  let mdActiveColor = '#7dd3fc';
+  let mdLinkPopoverMode = 'link';
+  let mdEditingAnchorEl = null;
+  let font851LoadPromise = null;
+  let font851LoadedOk = false;
+
+  // Ctrl+Z / Ctrl+Shift+Z 撤回與取消撤回歷史堆疊
+  const MAX_HISTORY_ENTRIES = 60;
+  let historyStack = [];
+  let historyIndex = -1;
+  let isRestoringHistory = false;
+  let textUndoDebounceTimer = null;
 
   function isMobileViewport() {
     return window.innerWidth <= 768;
@@ -85,7 +165,7 @@
           x: w.x !== undefined ? Number(w.x) : 0,
           y: w.y !== undefined ? Number(w.y) : 0,
           w: w.w !== undefined ? Number(w.w) : 6,
-          h: w.h !== undefined ? Number(w.h) : 2,
+          h: w.h !== undefined ? Number(w.h) : 8,
         });
       }
     });
@@ -107,7 +187,7 @@
       const x = src.x !== undefined ? Number(src.x) : 0;
       const y = src.y !== undefined ? Number(src.y) : 0;
       const wCols = src.w !== undefined ? Number(src.w) : 6;
-      const hRows = src.h !== undefined ? Number(src.h) : 2;
+      const hRows = src.h !== undefined ? Number(src.h) : 8;
       return { x, y, w: wCols, h: hRows };
     };
 
@@ -219,9 +299,9 @@
   const CARD_LIMITS = {
     profile_header: 1,
     bot_economy: 1,
-    text_card: 5,
+    text_card: 10,
     social_link: 5,
-    media_embed: 5,
+    media_embed: 10,
   };
 
   const CARD_TYPE_NAMES = {
@@ -232,30 +312,30 @@
     media_embed: '圖片或YouTube嵌入',
   };
 
-  // ==================== 2. 各卡片最小與最大長寬限制 ====================
+  // ==================== 2. 各卡片最小與最大長寬限制 (24px 精細垂直網格) ====================
   function getWidgetSizeLimits(type) {
     switch (type) {
       case 'profile_header':
-        return { minW: 4, maxW: 12, minH: 2, maxH: 6 };
+        return { minW: 4, maxW: 12, minH: 6, maxH: 24 };
       case 'bot_economy':
-        return { minW: 3, maxW: 12, minH: 2, maxH: 4 };
+        return { minW: 3, maxW: 12, minH: 6, maxH: 16 };
       case 'text_card':
-        return { minW: 3, maxW: 12, minH: 1, maxH: 20 };
+        return { minW: 3, maxW: 12, minH: 2, maxH: 80 };
       case 'social_link':
-        return { minW: 3, maxW: 12, minH: 1, maxH: 20 };
+        return { minW: 3, maxW: 12, minH: 3, maxH: 80 };
       case 'media_embed':
-        return { minW: 2, maxW: 12, minH: 2, maxH: 12 };
+        return { minW: 2, maxW: 12, minH: 4, maxH: 48 };
       case 'divider':
-        return { minW: 1, maxW: 12, minH: 1, maxH: 6 };
+        return { minW: 1, maxW: 12, minH: 2, maxH: 24 };
       default:
-        return { minW: 1, maxW: 12, minH: 1, maxH: 20 };
+        return { minW: 1, maxW: 12, minH: 2, maxH: 80 };
     }
   }
 
   function getMediaGridHeightForRatio(aspectRatio, colW = 6) {
     const w = Math.max(2, Number(colW) || 6);
     const approxWidthPx = w * 85;
-    const cellHeight = 95;
+    const cellHeight = GRID_CELL_HEIGHT;
     const ratioStr = String(aspectRatio || '16 / 9').trim();
     let ratioVal = 16 / 9;
     if (ratioStr.includes('/')) {
@@ -279,139 +359,2234 @@
     return isAutoHeightCard(widget);
   }
 
-  // ==================== 2.5 Markdown 解析與 HackMD 格式套用 ====================
-  function renderMarkdown(md) {
+  // ==================== 2.5 Markdown 解析、安全過濾與所見即所得 (WYSIWYG) 雙向轉換引擎 ====================
+  function normalizeCssColorValue(raw) {
+    const val = String(raw || '').trim();
+    if (/^#[0-9a-fA-F]{3,8}$/.test(val)) return val.toLowerCase();
+    const rgbMatch = val.match(/^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/);
+    if (rgbMatch) {
+      const r = Math.min(255, Number(rgbMatch[1]));
+      const g = Math.min(255, Number(rgbMatch[2]));
+      const b = Math.min(255, Number(rgbMatch[3]));
+      return `rgb(${r}, ${g}, ${b})`;
+    }
+    return '';
+  }
+
+  function rgbToHexColor(raw) {
+    const val = String(raw || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(val)) return val.toLowerCase();
+    if (/^#[0-9a-fA-F]{3}$/.test(val)) {
+      return '#' + val[1] + val[1] + val[2] + val[2] + val[3] + val[3];
+    }
+    const m = val.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (m) {
+      const hex = (n) => Math.max(0, Math.min(255, parseInt(n, 10) || 0)).toString(16).padStart(2, '0');
+      return `#${hex(m[1])}${hex(m[2])}${hex(m[3])}`;
+    }
+    return normalizeCssColorValue(val);
+  }
+
+  function sanitizeRenderedMarkdownHtml(html, options = {}) {
+    if (!html) return '';
+    const editable = Boolean(options.editable);
+    let out = String(html);
+    // 1. 移除危險執行或嵌入標籤及其內容
+    out = out.replace(/<(script|style|iframe|object|embed|form|textarea|select|option)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+    out = out.replace(/<(script|style|iframe|object|embed|meta|link|base)\b[^>]*\/?>/gi, '');
+
+    // 2. 清理所有標籤上的危險屬性、事件處理器與限制 style 僅允許安全文字顏色
+    out = out.replace(/<([a-zA-Z0-9]+)(\s+[^>]*)?\/?>/g, (full, tagName, attrsStr) => {
+      const tag = tagName.toLowerCase();
+      const selfClosing = /\/\s*>$/.test(full);
+      if (tag === 'input') {
+        const isCheckbox = Boolean(attrsStr && /\btype\s*=\s*["']?checkbox["']?/i.test(attrsStr));
+        if (!isCheckbox) return '';
+        const isChecked = Boolean(attrsStr && /\bchecked(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/i.test(attrsStr));
+        return `<input type="checkbox"${isChecked ? ' checked' : ''}${editable ? '' : ' disabled'} />`;
+      }
+
+      if (!attrsStr) return `<${tag}${selfClosing ? ' /' : ''}>`;
+
+      // 移除所有 on* 事件屬性
+      let cleanAttrs = attrsStr.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+
+      // 過濾 href / src 中的 javascript: 或危險 data: URI
+      cleanAttrs = cleanAttrs.replace(/\s+(href|src)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (m, attrName, qVal, d1, d2, d3) => {
+        const uri = String(d1 ?? d2 ?? d3 ?? '').trim();
+        const lowerUri = uri.replace(/[\s\u0000-\u001F]+/g, '').toLowerCase();
+        if (lowerUri.startsWith('javascript:') || lowerUri.startsWith('vbscript:') || lowerUri.startsWith('data:text/html')) {
+          return ` ${attrName}="#"`;
+        }
+        return m;
+      });
+
+      // 僅對 <span> 允許合法 color 的 style 屬性，其餘標籤與 CSS 屬性一律移除
+      cleanAttrs = cleanAttrs.replace(/\s+style\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (m, qVal, d1, d2, d3) => {
+        if (tag !== 'span') return '';
+        const styleBody = String(d1 ?? d2 ?? d3 ?? '');
+        const colorDecl = styleBody.match(/(?:^|;)\s*color\s*:\s*([^;]+)/i);
+        if (!colorDecl) return '';
+        const safeColor = normalizeCssColorValue(colorDecl[1]);
+        return safeColor ? ` style="color: ${safeColor}"` : '';
+      });
+
+      // 限制 class / data-callout 僅保留預期安全白名單
+      cleanAttrs = cleanAttrs.replace(/\s+class\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (m, qVal, d1, d2, d3) => {
+        const rawCls = String(d1 ?? d2 ?? d3 ?? '');
+        const safeTokens = rawCls
+          .split(/\s+/)
+          .filter((tok) => /^(?:md-callout|md-task-list|md-task-item|language-[a-zA-Z0-9_-]+)$/.test(tok));
+        return safeTokens.length ? ` class="${safeTokens.join(' ')}"` : '';
+      });
+
+      return `<${tag}${cleanAttrs}${selfClosing ? ' /' : ''}>`;
+    });
+
+    return out;
+  }
+
+  function convertCalloutsAndTaskLists(html, editable = false) {
+    let out = String(html || '');
+    // Callout 提示框 (> [!NOTE])
+    out = out.replace(
+      /<blockquote>\s*<p>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:<br\s*\/?>|\s)*([\s\S]*?)<\/p>/gi,
+      (m, kind, inner) => {
+        const upper = String(kind || 'NOTE').toUpperCase();
+        return `<blockquote class="md-callout" data-callout="${upper}"><p>${inner}</p>`;
+      }
+    );
+
+    // 正規化 Marked 產出之待辦清單，確保具備一致 class 與 checkbox 狀態
+    out = out.replace(/<ul>(\s*(?:<li>\s*(?:<input[^>]*type=["']?checkbox["']?[^>]*>|\[[ xX]\])[\s\S]*?<\/li>\s*)+)<\/ul>/gi, (m, listBody) => {
+      const normalizedBody = listBody.replace(
+        /<li>\s*(?:(<input[^>]*type=["']?checkbox["']?[^>]*>)|\[([ xX])\])\s*([\s\S]*?)<\/li>/gi,
+        (liMatch, inputTag, bracketMark, itemText) => {
+          const isChecked = inputTag ? /\bchecked\b/i.test(inputTag) : String(bracketMark || '').toLowerCase() === 'x';
+          return `<li class="md-task-item"><input type="checkbox"${isChecked ? ' checked' : ''}${editable ? '' : ' disabled'} /><span>${itemText}</span></li>`;
+        }
+      );
+      return `<ul class="md-task-list">${normalizedBody}</ul>`;
+    });
+
+    return out;
+  }
+
+  function parseInlineMarkdownToHtml(text) {
+    if (!text) return '';
+    const raw = String(text);
+    const tokens = [];
+    const stashToken = (html) => {
+      const idx = tokens.length;
+      tokens.push(html);
+      return `@@MDTOK${idx}@@`;
+    };
+
+    // 保留安全 <span style="color: ...">
+    let work = raw.replace(
+      /<span\s+style=["']\s*color\s*:\s*([^;"']+)\s*;?\s*["']\s*>([\s\S]*?)<\/span>/gi,
+      (m, rawColor, inner) => {
+        const safeColor = normalizeCssColorValue(rawColor);
+        if (!safeColor) return escapeHtml(m);
+        return stashToken(`<span style="color: ${safeColor}">${parseInlineMarkdownToHtml(inner)}</span>`);
+      }
+    );
+
+    // 行內代碼 `...`
+    work = work.replace(/`([^`\n]+)`/g, (m, codeText) => stashToken(`<code>${escapeHtml(codeText)}</code>`));
+
+    // 圖片 ![alt](url) 與超連結 [text](url)
+    work = work.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, url) => {
+      return stashToken(`<img src="${escapeHtml(sanitizeUrl(url))}" alt="${escapeHtml(alt)}" />`);
+    });
+    work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, url) => {
+      return stashToken(`<a href="${escapeHtml(sanitizeUrl(url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`);
+    });
+
+    work = escapeHtml(work);
+
+    // 粗斜體 / 粗體 / 斜體 / 刪除線
+    work = work.replace(/\*\*\*([^\n*]+?)\*\*\*/g, '<strong><em>$1</em></strong>');
+    work = work.replace(/\*\*([^\n*]+?)\*\*/g, '<strong>$1</strong>');
+    work = work.replace(/__([^\n_]+?)__/g, '<strong>$1</strong>');
+    work = work.replace(/(^|[^\*])\*([^\s*](?:[^\n*]*?[^\s*])?)\*/g, '$1<em>$2</em>');
+    work = work.replace(/~~([^\n~]+?)~~/g, '<del>$1</del>');
+
+    work = work.replace(/@@MDTOK(\d+)@@/g, (m, idxStr) => tokens[Number(idxStr)] ?? '');
+    return work;
+  }
+
+  function parseMarkdownFallback(md) {
+    const lines = String(md || '').replace(/\r\n?/g, '\n').split('\n');
+    const htmlBlocks = [];
+    let i = 0;
+
+    const isTableSep = (line) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line || '');
+    const splitTableCells = (line) => {
+      let clean = String(line || '').trim();
+      if (clean.startsWith('|')) clean = clean.slice(1);
+      if (clean.endsWith('|')) clean = clean.slice(0, -1);
+      return clean.split('|').map((c) => c.trim());
+    };
+
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) {
+        i += 1;
+        continue;
+      }
+
+      // 程式碼區塊 ```
+      const fenceMatch = line.match(/^```(.*)$/);
+      if (fenceMatch) {
+        const lang = fenceMatch[1].trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        i += 1;
+        const codeLines = [];
+        while (i < lines.length && !lines[i].startsWith('```')) {
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        if (i < lines.length && lines[i].startsWith('```')) i += 1;
+        const cls = lang ? ` class="language-${lang}"` : '';
+        htmlBlocks.push(`<pre><code${cls}>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+        continue;
+      }
+
+      // 分隔線 --- / *** / ___
+      if (/^(?:---+|\*\*\*+|___+)\s*$/.test(line.trim())) {
+        htmlBlocks.push('<hr />');
+        i += 1;
+        continue;
+      }
+
+      // 標題 # .. ######
+      const hMatch = line.match(/^(#{1,6})\s+(.*)$/);
+      if (hMatch) {
+        const level = hMatch[1].length;
+        htmlBlocks.push(`<h${level}>${parseInlineMarkdownToHtml(hMatch[2])}</h${level}>`);
+        i += 1;
+        continue;
+      }
+
+      // GFM 表格
+      if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+        const headers = splitTableCells(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+          rows.push(splitTableCells(lines[i]));
+          i += 1;
+        }
+        const thead = `<thead><tr>${headers.map((h) => `<th>${parseInlineMarkdownToHtml(h)}</th>`).join('')}</tr></thead>`;
+        const tbody = rows.length
+          ? `<tbody>${rows.map((r) => `<tr>${headers.map((_, ci) => `<td>${parseInlineMarkdownToHtml(r[ci] || '')}</td>`).join('')}</tr>`).join('')}</tbody>`
+          : '';
+        htmlBlocks.push(`<table>${thead}${tbody}</table>`);
+        continue;
+      }
+
+      // 引用與 [!NOTE] 提示框
+      if (/^\s*>/.test(line)) {
+        const qLines = [];
+        while (i < lines.length && /^\s*>/.test(lines[i])) {
+          qLines.push(lines[i].replace(/^\s*>\s?/, ''));
+          i += 1;
+        }
+        const calloutMatch = qLines[0] && qLines[0].match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i);
+        if (calloutMatch) {
+          const bodyLines = calloutMatch[2] ? [calloutMatch[2], ...qLines.slice(1)] : qLines.slice(1);
+          const contentHtml = bodyLines.length ? bodyLines.map((l) => parseInlineMarkdownToHtml(l)).join('<br />') : '筆記內容或重要備註';
+          htmlBlocks.push(`<blockquote class="md-callout" data-callout="${calloutMatch[1].toUpperCase()}"><p>${contentHtml}</p></blockquote>`);
+        } else {
+          htmlBlocks.push(`<blockquote><p>${qLines.map((l) => parseInlineMarkdownToHtml(l)).join('<br />')}</p></blockquote>`);
+        }
+        continue;
+      }
+
+      // 待辦或無序清單
+      if (/^\s*[-*+]\s+/.test(line)) {
+        const items = [];
+        let isTask = false;
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          const itemRaw = lines[i].replace(/^\s*[-*+]\s+/, '');
+          const tMatch = itemRaw.match(/^\[([ xX])\]\s*(.*)$/);
+          if (tMatch) {
+            isTask = true;
+            items.push({ task: true, checked: tMatch[1].toLowerCase() === 'x', text: tMatch[2] });
+          } else {
+            items.push({ task: false, text: itemRaw });
+          }
+          i += 1;
+        }
+        if (isTask) {
+          const lis = items
+            .map((it) => `<li class="md-task-item"><input type="checkbox"${it.checked ? ' checked' : ''} /><span>${parseInlineMarkdownToHtml(it.text)}</span></li>`)
+            .join('');
+          htmlBlocks.push(`<ul class="md-task-list">${lis}</ul>`);
+        } else {
+          const lis = items.map((it) => `<li>${parseInlineMarkdownToHtml(it.text)}</li>`).join('');
+          htmlBlocks.push(`<ul>${lis}</ul>`);
+        }
+        continue;
+      }
+
+      // 有序清單
+      const olStartMatch = line.match(/^\s*(\d+)\.\s+(.*)$/);
+      if (olStartMatch) {
+        const startNum = parseInt(olStartMatch[1], 10) || 1;
+        const items = [];
+        while (i < lines.length && /^\s*\d+\.\s+(.*)$/.test(lines[i])) {
+          const m = lines[i].match(/^\s*\d+\.\s+(.*)$/);
+          items.push(`<li>${parseInlineMarkdownToHtml(m ? m[1] : '')}</li>`);
+          i += 1;
+        }
+        const startAttr = startNum !== 1 ? ` start="${startNum}"` : '';
+        htmlBlocks.push(`<ol${startAttr}>${items.join('')}</ol>`);
+        continue;
+      }
+
+      // 一般段落
+      const pLines = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^(#{1,6}\s|```|>\s?|\s*[-*+]\s+|\s*\d+\.\s+|(?:---+|\*\*\*+|___+)\s*$)/.test(lines[i])
+      ) {
+        if (lines[i].includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) break;
+        pLines.push(parseInlineMarkdownToHtml(lines[i]));
+        i += 1;
+      }
+      htmlBlocks.push(`<p>${pLines.join('<br />')}</p>`);
+    }
+
+    return htmlBlocks.join('');
+  }
+
+  function renderMarkdown(md, options = {}) {
     if (!md) return '';
+    const editable = Boolean(options.editable);
+    let html = '';
     if (typeof marked !== 'undefined') {
       try {
-        return marked.parse(md, { gfm: true, breaks: true });
+        html = marked.parse(md, { gfm: true, breaks: true });
+        html = convertCalloutsAndTaskLists(html, editable);
+        return sanitizeRenderedMarkdownHtml(html, { editable });
       } catch (err) {
         console.warn('Markdown parse error:', err);
       }
     }
-    return escapeHtml(md).replace(/\n/g, '<br />');
+    html = parseMarkdownFallback(md);
+    html = convertCalloutsAndTaskLists(html, editable);
+    return sanitizeRenderedMarkdownHtml(html, { editable });
   }
 
-  function applyMarkdownFormatting(textarea, format) {
-    if (!textarea) return;
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    const val = textarea.value;
-    const sel = val.substring(start, end);
+  function renderEditableMarkdownHtml(md) {
+    const clean = String(md || '').replace(/\u200B/g, '');
+    if (!clean.trim()) return '<p><br /></p>';
+    return renderMarkdown(clean, { editable: true }) || '<p><br /></p>';
+  }
 
-    let replacement = '';
-    let newCursorPos = 0;
+  function serializeInlineNodeToMarkdown(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) {
+      return String(node.nodeValue || '').replace(/\u200B/g, '');
+    }
+    if (node.nodeType !== 1) return '';
+    const tag = String(node.tagName || '').toUpperCase();
+    if (tag === 'BR') return '\n';
+    if (tag === 'INPUT') return '';
+    if (tag === 'IMG') {
+      const alt = node.getAttribute('alt') || '';
+      const src = sanitizeUrl(node.getAttribute('src') || '');
+      return `![${alt}](${src})`;
+    }
+    if (tag === 'HR') return '\n---\n';
 
-    switch (format) {
-      case 'bold':
-        replacement = sel ? `**${sel}**` : `**粗體文字**`;
-        newCursorPos = sel ? start + replacement.length : start + 2;
-        break;
-      case 'italic':
-        replacement = sel ? `*${sel}*` : `*斜體文字*`;
-        newCursorPos = sel ? start + replacement.length : start + 1;
-        break;
-      case 'strike':
-        replacement = sel ? `~~${sel}~~` : `~~刪除線~~`;
-        newCursorPos = sel ? start + replacement.length : start + 2;
-        break;
-      case 'heading':
-        replacement = sel ? `\n## ${sel}\n` : `\n## 標題文字\n`;
-        newCursorPos = start + replacement.length;
-        break;
-      case 'quote':
-        replacement = sel ? `\n> ${sel}\n` : `\n> 引用佳句或註解\n`;
-        newCursorPos = start + replacement.length;
-        break;
-      case 'code':
-        if (sel.includes('\n') || sel.length > 25) {
-          replacement = `\n\`\`\`\n${sel || '代碼區塊'}\n\`\`\`\n`;
+    const childrenMd = Array.from(node.childNodes || []).map(serializeInlineNodeToMarkdown).join('');
+
+    const wrapPreserveSpaces = (inner, marker) => {
+      if (!inner || !inner.trim()) return inner;
+      const lead = (inner.match(/^\s*/) || [''])[0];
+      const trail = (inner.match(/\s*$/) || [''])[0];
+      const core = inner.slice(lead.length, inner.length - trail.length);
+      return `${lead}${marker}${core}${marker}${trail}`;
+    };
+
+    if (tag === 'STRONG' || tag === 'B') return wrapPreserveSpaces(childrenMd, '**');
+    if (tag === 'EM' || tag === 'I') return wrapPreserveSpaces(childrenMd, '*');
+    if (tag === 'DEL' || tag === 'S' || tag === 'STRIKE') return wrapPreserveSpaces(childrenMd, '~~');
+    if (tag === 'CODE') {
+      const cleanCode = childrenMd.replace(/`/g, '');
+      return cleanCode ? `\`${cleanCode}\`` : '';
+    }
+    if (tag === 'SPAN') {
+      const rawStyle = (node.style && (node.style.color || node.style.getPropertyValue?.('color'))) || '';
+      let safeColor = rgbToHexColor(rawStyle);
+      if (!safeColor && node.getAttribute) {
+        const attrStyle = node.getAttribute('style') || '';
+        const m = attrStyle.match(/color\s*:\s*([^;]+)/i);
+        if (m) safeColor = rgbToHexColor(m[1]);
+      }
+      if (safeColor && childrenMd.replace(/\u200B/g, '')) {
+        return `<span style="color: ${safeColor}">${childrenMd}</span>`;
+      }
+      return childrenMd;
+    }
+    if (tag === 'A') {
+      const href = sanitizeUrl(node.getAttribute('href') || '#');
+      const label = childrenMd || href;
+      return `[${label}](${href})`;
+    }
+    return childrenMd;
+  }
+
+  function serializeBlockNodeToMarkdown(node) {
+    if (!node) return null;
+    if (node.nodeType === 3) {
+      const txt = String(node.nodeValue || '').replace(/\u200B/g, '').trim();
+      return txt || null;
+    }
+    if (node.nodeType !== 1) return null;
+    const tag = String(node.tagName || '').toUpperCase();
+
+    if (/^H([1-6])$/.test(tag)) {
+      const level = Number(RegExp.$1);
+      const inner = Array.from(node.childNodes || []).map(serializeInlineNodeToMarkdown).join('').replace(/\n+$/, '').trim();
+      return inner ? `${'#'.repeat(level)} ${inner}` : '';
+    }
+    if (tag === 'HR') return '---';
+    if (tag === 'PRE') {
+      const rawCode = (node.textContent || '').replace(/\u200B/g, '').replace(/\n+$/, '');
+      return `\`\`\`\n${rawCode}\n\`\`\``;
+    }
+    if (tag === 'BLOCKQUOTE') {
+      const callout = node.getAttribute && node.getAttribute('data-callout');
+      const innerParts = [];
+      Array.from(node.childNodes || []).forEach((ch) => {
+        const serialized = serializeBlockNodeToMarkdown(ch);
+        if (serialized !== null && serialized !== '') innerParts.push(serialized);
+      });
+      if (innerParts.length === 0) {
+        const flat = Array.from(node.childNodes || []).map(serializeInlineNodeToMarkdown).join('').trim();
+        if (flat) innerParts.push(flat);
+      }
+      const lines = [];
+      if (callout) lines.push(`> [!${String(callout).toUpperCase()}]`);
+      innerParts.join('\n').split('\n').forEach((line) => {
+        lines.push(`> ${line}`);
+      });
+      return lines.join('\n');
+    }
+    if (tag === 'UL' || tag === 'OL') {
+      const isOrdered = tag === 'OL';
+      let num = isOrdered ? (parseInt(node.getAttribute('start') || '1', 10) || 1) : 1;
+      const lines = [];
+      Array.from(node.children || []).forEach((li) => {
+        if (String(li.tagName || '').toUpperCase() !== 'LI') return;
+        const cb = li.querySelector ? li.querySelector('input[type="checkbox"]') : null;
+        let lineText = '';
+        Array.from(li.childNodes || []).forEach((ch) => {
+          if (ch === cb) return;
+          lineText += serializeInlineNodeToMarkdown(ch);
+        });
+        lineText = lineText.replace(/\n+$/, '');
+        if (cb || (li.classList && li.classList.contains('md-task-item'))) {
+          const checked = Boolean(cb && (cb.checked || cb.hasAttribute?.('checked')));
+          lines.push(`- [${checked ? 'x' : ' '}] ${lineText}`);
+        } else if (isOrdered) {
+          lines.push(`${num}. ${lineText}`);
+          num += 1;
         } else {
-          replacement = sel ? `\`${sel}\`` : `\`代碼\``;
+          lines.push(`- ${lineText}`);
         }
-        newCursorPos = start + replacement.length;
-        break;
-      case 'list':
-        replacement = sel ? `\n- ${sel}` : `\n- 清單項目`;
-        newCursorPos = start + replacement.length;
-        break;
-      case 'numlist':
-        replacement = sel ? `\n1. ${sel}\n2. ` : `\n1. 項目一\n2. 項目二`;
-        newCursorPos = start + replacement.length;
-        break;
-      case 'task':
-        replacement = sel ? `\n- [ ] ${sel}` : `\n- [ ] 待辦任務`;
-        newCursorPos = start + replacement.length;
-        break;
-      case 'link':
-        replacement = sel ? `[${sel}](https://)` : `[連結文字](https://)`;
-        newCursorPos = start + replacement.length - 1;
-        break;
-      case 'image':
-        replacement = sel ? `![${sel}](https://)` : `![圖片說明](https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=800&q=80)`;
-        newCursorPos = start + replacement.length;
-        break;
-      case 'table':
-        replacement = `\n\n| 欄位 1 | 欄位 2 |\n| :--- | :--- |\n| 項目 A | 項目 B |\n\n`;
-        newCursorPos = start + replacement.length;
-        break;
-      case 'divider':
-        replacement = `\n\n---\n\n`;
-        newCursorPos = start + replacement.length;
-        break;
-      case 'comment':
-        replacement = sel ? `\n> [!NOTE]\n> ${sel}\n` : `\n> [!NOTE]\n> 筆記內容或重要備註\n`;
-        newCursorPos = start + replacement.length;
-        break;
-      default:
-        return;
+      });
+      return lines.join('\n');
     }
-
-    textarea.focus();
-    if (typeof textarea.setRangeText === 'function') {
-      textarea.setRangeText(replacement, start, end, 'end');
-    } else {
-      textarea.value = val.substring(0, start) + replacement + val.substring(end);
+    if (tag === 'TABLE') {
+      const allRows = node.querySelectorAll ? Array.from(node.querySelectorAll('tr')) : [];
+      if (allRows.length === 0) return '';
+      const tableData = allRows.map((tr) =>
+        Array.from(tr.children || [])
+          .filter((c) => /^(TH|TD)$/i.test(String(c.tagName || '')))
+          .map((cell) => Array.from(cell.childNodes || []).map(serializeInlineNodeToMarkdown).join('').replace(/\n+/g, ' ').replace(/\|/g, '\\|').trim())
+      );
+      if (tableData.length === 0 || tableData[0].length === 0) return '';
+      const colCount = Math.max(...tableData.map((r) => r.length));
+      const padRow = (r) => Array.from({ length: colCount }, (_, idx) => r[idx] || '');
+      const mdLines = [];
+      mdLines.push(`| ${padRow(tableData[0]).join(' | ')} |`);
+      mdLines.push(`| ${Array.from({ length: colCount }, () => ':---').join(' | ')} |`);
+      for (let r = 1; r < tableData.length; r++) {
+        mdLines.push(`| ${padRow(tableData[r]).join(' | ')} |`);
+      }
+      return mdLines.join('\n');
     }
-
-    if (newCursorPos) {
-      textarea.setSelectionRange(newCursorPos, newCursorPos);
+    if (tag === 'P' || tag === 'DIV') {
+      let inner = Array.from(node.childNodes || []).map(serializeInlineNodeToMarkdown).join('');
+      // 移除空行佔位用結尾單個 <br> 換行
+      inner = inner.replace(/\n$/, '');
+      return inner;
     }
-
-    const event = new Event('input', { bubbles: true });
-    textarea.dispatchEvent(event);
+    return serializeInlineNodeToMarkdown(node);
   }
 
-  // ==================== 2.6 HackMD 快捷工具列通用 HTML ====================
-  function renderMarkdownToolbarHtml(widgetId) {
-    return `
-      <div class="markdown-quick-toolbar-wrap">
-        <div class="markdown-quick-toolbar" data-widget-id="${escapeHtml(widgetId)}">
-          <div class="md-tool-group">
-            <button type="button" class="md-tool-btn" data-format="bold" title="粗體 (**文字**)"><span class="icon-txt icon-bold">B</span></button>
-            <button type="button" class="md-tool-btn" data-format="italic" title="斜體 (*文字*)"><span class="icon-txt icon-italic">I</span></button>
-            <button type="button" class="md-tool-btn" data-format="strike" title="刪除線 (~~文字~~)"><span class="icon-txt icon-strike">S</span></button>
-            <button type="button" class="md-tool-btn" data-format="heading" title="標題 (## 標題)"><span class="icon-txt icon-heading">H</span></button>
-          </div>
-          <span class="md-toolbar-sep"></span>
-          <div class="md-tool-group">
-            <button type="button" class="md-tool-btn" data-format="code" title="代碼 (\`\`\`代碼\`\`\`)"><span class="icon-txt icon-code">&lt;/&gt;</span></button>
-            <button type="button" class="md-tool-btn" data-format="quote" title="引用 (> 引用)"><span class="icon-txt icon-quote">99</span></button>
-            <button type="button" class="md-tool-btn" data-format="list" title="無序清單 (- 項目)"><svg viewBox="0 0 24 24"><line x1="9" y1="6" x2="20" y2="6"></line><line x1="9" y1="12" x2="20" y2="12"></line><line x1="9" y1="18" x2="20" y2="18"></line><circle cx="4" cy="6" r="1.5" fill="currentColor"></circle><circle cx="4" cy="12" r="1.5" fill="currentColor"></circle><circle cx="4" cy="18" r="1.5" fill="currentColor"></circle></svg></button>
-            <button type="button" class="md-tool-btn" data-format="numlist" title="有序清單 (1. 項目)"><svg viewBox="0 0 24 24"><line x1="10" y1="6" x2="21" y2="6"></line><line x1="10" y1="12" x2="21" y2="12"></line><line x1="10" y1="18" x2="21" y2="18"></line><path d="M4 6h1v4" stroke-width="1.8"></path><path d="M4 14h2a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1H4v1h3" stroke-width="1.8"></path></svg></button>
-            <button type="button" class="md-tool-btn" data-format="task" title="待辦任務 (- [ ] 事項)"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"></rect><polyline points="8 12 11 15 16 9"></polyline></svg></button>
-          </div>
-          <span class="md-toolbar-sep"></span>
-          <div class="md-tool-group">
-            <button type="button" class="md-tool-btn" data-format="link" title="超連結 ([文字](網址))"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg></button>
-            <button type="button" class="md-tool-btn" data-format="image" title="插入圖片 (![說明](網址))"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5" fill="currentColor"></circle><polyline points="21 15 16 10 5 21"></polyline></svg></button>
-            <button type="button" class="md-tool-btn" data-format="table" title="插入表格 (| 欄位 |)"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="3" y1="15" x2="21" y2="15"></line><line x1="12" y1="3" x2="12" y2="21"></line></svg></button>
-            <button type="button" class="md-tool-btn" data-format="divider" title="插入分隔線 (---)"><svg viewBox="0 0 24 24"><line x1="3" y1="12" x2="21" y2="12"></line></svg></button>
-            <button type="button" class="md-tool-btn" data-format="comment" title="提示與備註 (> [!NOTE])"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg></button>
-          </div>
-        </div>
-      </div>
-    `;
+  function serializeWysiwygToMarkdown(editorEl) {
+    if (!editorEl) return '';
+    const blocks = [];
+    let inlineRun = '';
+    const flushInline = () => {
+      if (inlineRun.trim()) {
+        blocks.push(inlineRun.replace(/\n+$/, ''));
+      }
+      inlineRun = '';
+    };
+
+    Array.from(editorEl.childNodes || []).forEach((node) => {
+      if (node.nodeType === 1) {
+        const tag = String(node.tagName || '').toUpperCase();
+        if (/^(H[1-6]|P|DIV|UL|OL|BLOCKQUOTE|PRE|TABLE|HR)$/.test(tag)) {
+          flushInline();
+          const b = serializeBlockNodeToMarkdown(node);
+          if (b !== null) blocks.push(b);
+          return;
+        }
+      }
+      inlineRun += serializeInlineNodeToMarkdown(node);
+    });
+    flushInline();
+
+    while (blocks.length > 0 && blocks[blocks.length - 1] === '') {
+      blocks.pop();
+    }
+    return blocks.join('\n\n').replace(/\u200B/g, '');
+  }
+
+  function getMarkdownInputValue(el) {
+    if (!el) return '';
+    if (el.classList && el.classList.contains('markdown-wysiwyg-editor')) {
+      return serializeWysiwygToMarkdown(el);
+    }
+    if (typeof el.value === 'string') return el.value;
+    return el.textContent || '';
+  }
+
+  function updateEditorEmptyState(editorEl) {
+    if (!editorEl || !editorEl.classList || !editorEl.classList.contains('markdown-wysiwyg-editor')) return;
+    const rawTxt = String(editorEl.textContent || '').replace(/\u200B/g, '').trim();
+    const hasMedia = Boolean(editorEl.querySelector && editorEl.querySelector('img, hr, table, input, pre, ul, ol'));
+    editorEl.classList.toggle('is-empty', !rawTxt && !hasMedia);
+  }
+
+  function getEditorSelectionRange(editorEl) {
+    if (!editorEl) return null;
+    if (typeof window.getSelection === 'function') {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        if (editorEl.contains(range.commonAncestorContainer || range.startContainer)) {
+          return range;
+        }
+      }
+    }
+    if (savedEditorRange && editorEl.contains(savedEditorRange.startContainer)) {
+      return savedEditorRange;
+    }
+    return null;
+  }
+
+  function setEditorSelectionRange(editorEl, startContainer, startOffset, endContainer = startContainer, endOffset = startOffset) {
+    if (!editorEl || typeof document.createRange !== 'function') return null;
+    const range = document.createRange();
+    range.setStart(startContainer, startOffset);
+    range.setEnd(endContainer, endOffset);
+    savedEditorRange = range;
+    if (typeof window.getSelection === 'function') {
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    }
+    return range;
+  }
+
+  function saveEditorSelection(editorEl) {
+    const r = getEditorSelectionRange(editorEl);
+    if (r) {
+      savedEditorRange = typeof r.cloneRange === 'function' ? r.cloneRange() : r;
+    }
+  }
+
+  function restoreEditorSelection(editorEl) {
+    if (!editorEl) return null;
+    if (savedEditorRange && editorEl.contains(savedEditorRange.startContainer)) {
+      if (typeof window.getSelection === 'function') {
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(savedEditorRange);
+        }
+      }
+      return savedEditorRange;
+    }
+    return getEditorSelectionRange(editorEl);
+  }
+
+  function getAncestorTag(node, editorEl, tagNames) {
+    let cur = node;
+    while (cur && cur !== editorEl) {
+      if (cur.nodeType === 1 && tagNames.includes(String(cur.tagName || '').toUpperCase())) {
+        return cur;
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  function getCurrentBlockElement(node, editorEl) {
+    if (!node || !editorEl) return null;
+    let cur = node.nodeType === 3 ? node.parentNode : node;
+    while (cur && cur !== editorEl) {
+      const tag = String(cur.tagName || '').toUpperCase();
+      if (/^(H[1-6]|P|DIV|LI|PRE)$/.test(tag) && (cur.parentNode === editorEl || /^(UL|OL|BLOCKQUOTE)$/.test(String(cur.parentNode?.tagName || '').toUpperCase()))) {
+        return cur;
+      }
+      if (cur.parentNode === editorEl && /^(BLOCKQUOTE|TABLE|HR)$/.test(tag)) {
+        return cur;
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  function moveCaretAfterNode(editorEl, targetNode) {
+    if (!editorEl || !targetNode || !targetNode.parentNode) return;
+    let anchor = targetNode.nextSibling;
+    if (!anchor || anchor.nodeType !== 3) {
+      anchor = document.createTextNode('\u200B');
+      if (targetNode.nextSibling) {
+        targetNode.parentNode.insertBefore(anchor, targetNode.nextSibling);
+      } else {
+        targetNode.parentNode.appendChild(anchor);
+      }
+    } else if (!anchor.nodeValue) {
+      anchor.nodeValue = '\u200B';
+    }
+    setEditorSelectionRange(editorEl, anchor, anchor.nodeValue.length);
+  }
+
+  function moveCaretIntoElementEnd(editorEl, el) {
+    if (!editorEl || !el) return;
+    if (el.lastChild && el.lastChild.nodeType === 3) {
+      setEditorSelectionRange(editorEl, el.lastChild, (el.lastChild.nodeValue || '').length);
+    } else if (el.firstChild && el.firstChild.nodeType === 3) {
+      setEditorSelectionRange(editorEl, el.firstChild, (el.firstChild.nodeValue || '').length);
+    } else {
+      const anchor = document.createTextNode('\u200B');
+      el.appendChild(anchor);
+      setEditorSelectionRange(editorEl, anchor, 1);
+    }
+  }
+
+  function syncEditorToModelAndUi(editorEl, recordHistory = true, options = {}) {
+    if (!editorEl) return;
+    updateEditorEmptyState(editorEl);
+    const mdVal = serializeWysiwygToMarkdown(editorEl);
+    const targetWId = editorEl.getAttribute('data-widget-id');
+    const targetWidget = targetWId ? widgets.find((w) => w.id === targetWId) : null;
+    if (targetWidget) {
+      if (!targetWidget.content) targetWidget.content = {};
+      targetWidget.content.body = mdVal;
+    }
+    if (targetWId) debouncedAutoAdjustWidgetHeight(targetWId);
+    updateToolbarActiveStates(editorEl);
+    positionFloatingMdToolbar({ revealCaret: Boolean(options && options.revealCaret) });
+    markUnsavedState();
+    if (recordHistory) pushHistory(true);
+  }
+
+  function updateToolbarActiveStates(editorEl) {
+    const roleBar = document.getElementById('floating-md-toolbar-role');
+    if (!roleBar) return;
+    const range = getEditorSelectionRange(editorEl);
+    const startNode = range ? range.startContainer : null;
+
+    const states = {
+      bold: Boolean(startNode && getAncestorTag(startNode, editorEl, ['STRONG', 'B'])),
+      italic: Boolean(startNode && getAncestorTag(startNode, editorEl, ['EM', 'I'])),
+      strike: Boolean(startNode && getAncestorTag(startNode, editorEl, ['DEL', 'S', 'STRIKE'])),
+      heading: Boolean(startNode && getAncestorTag(startNode, editorEl, ['H1', 'H2', 'H3', 'H4', 'H5', 'H6'])),
+      code: Boolean(startNode && getAncestorTag(startNode, editorEl, ['CODE', 'PRE'])),
+      quote: Boolean(startNode && (() => {
+        const bq = getAncestorTag(startNode, editorEl, ['BLOCKQUOTE']);
+        return bq && (!bq.classList || !bq.classList.contains('md-callout'));
+      })()),
+      comment: Boolean(startNode && (() => {
+        const bq = getAncestorTag(startNode, editorEl, ['BLOCKQUOTE']);
+        return bq && bq.classList && bq.classList.contains('md-callout');
+      })()),
+      list: Boolean(startNode && (() => {
+        const ul = getAncestorTag(startNode, editorEl, ['UL']);
+        return ul && (!ul.classList || !ul.classList.contains('md-task-list'));
+      })()),
+      numlist: Boolean(startNode && getAncestorTag(startNode, editorEl, ['OL'])),
+      task: Boolean(startNode && (() => {
+        const ul = getAncestorTag(startNode, editorEl, ['UL']);
+        return ul && ul.classList && ul.classList.contains('md-task-list');
+      })()),
+    };
+
+    Object.entries(states).forEach(([fmt, active]) => {
+      const btn = roleBar.querySelector(`.md-tool-btn[data-format="${fmt}"]`);
+      if (btn) btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+
+    const indicator = document.getElementById('md-color-indicator');
+    if (indicator && startNode) {
+      let cur = startNode.nodeType === 3 ? startNode.parentNode : startNode;
+      let foundColor = '';
+      while (cur && cur !== editorEl) {
+        if (cur.nodeType === 1 && String(cur.tagName || '').toUpperCase() === 'SPAN') {
+          const c = (cur.style && (cur.style.color || cur.style.getPropertyValue?.('color'))) || '';
+          const hex = rgbToHexColor(c);
+          if (hex) { foundColor = hex; break; }
+        }
+        cur = cur.parentNode;
+      }
+      if (foundColor) {
+        mdActiveColor = foundColor;
+        indicator.style.setProperty('--md-active-color', foundColor);
+        indicator.style.backgroundColor = foundColor;
+      }
+    }
+  }
+
+  function unwrapDomTagKeepChildren(el) {
+    if (!el || !el.parentNode) return [];
+    const parent = el.parentNode;
+    const moved = [];
+    while (el.firstChild) {
+      const child = el.firstChild;
+      parent.insertBefore(child, el);
+      moved.push(child);
+    }
+    parent.removeChild(el);
+    return moved;
+  }
+
+  function stripNestedTagInFragment(fragment, tagNames, isColorSpanOnly = false) {
+    if (!fragment) return;
+    const walk = (root) => {
+      Array.from(root.childNodes || []).forEach((ch) => {
+        if (ch.nodeType !== 1) return;
+        walk(ch);
+        const tag = String(ch.tagName || '').toUpperCase();
+        if (tagNames.includes(tag)) {
+          if (!isColorSpanOnly) {
+            unwrapDomTagKeepChildren(ch);
+          } else {
+            const hasColor = Boolean((ch.style && ch.style.color) || (ch.getAttribute && /color\s*:/i.test(ch.getAttribute('style') || '')));
+            if (hasColor) unwrapDomTagKeepChildren(ch);
+          }
+        }
+      });
+    };
+    walk(fragment);
+  }
+
+  function applyMarkdownColor(editorEl, colorHex) {
+    if (!editorEl) return;
+    if (!editorEl.classList || !editorEl.classList.contains('markdown-wysiwyg-editor')) {
+      return;
+    }
+
+    editorEl.focus();
+    let range = restoreEditorSelection(editorEl);
+    if (!range) {
+      const firstBlock = editorEl.firstElementChild || editorEl;
+      range = document.createRange();
+      range.selectNodeContents(firstBlock);
+      range.collapse(false);
+    }
+
+    const isColorSpan = (el) =>
+      el && el.nodeType === 1 && String(el.tagName || '').toUpperCase() === 'SPAN' &&
+      Boolean((el.style && (el.style.color || el.style.getPropertyValue?.('color'))) || (el.getAttribute && /color\s*:/i.test(el.getAttribute('style') || '')));
+
+    const findEnclosingColorSpan = (node) => {
+      let cur = node && node.nodeType === 3 ? node.parentNode : node;
+      while (cur && cur !== editorEl) {
+        if (isColorSpan(cur)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    };
+
+    if (!colorHex) {
+      const enclosing = findEnclosingColorSpan(range.commonAncestorContainer || range.startContainer);
+      if (enclosing) {
+        const children = unwrapDomTagKeepChildren(enclosing);
+        if (children.length > 0 && typeof range.selectNode === 'function') {
+          setEditorSelectionRange(editorEl, children[0], 0, children[children.length - 1], (children[children.length - 1].nodeType === 3 ? children[children.length - 1].nodeValue.length : children[children.length - 1].childNodes.length));
+        }
+      } else if (!range.collapsed) {
+        const frag = range.extractContents();
+        stripNestedTagInFragment(frag, ['SPAN'], true);
+        const first = frag.firstChild;
+        const last = frag.lastChild;
+        range.insertNode(frag);
+        if (first && last) {
+          setEditorSelectionRange(editorEl, first, 0, last, (last.nodeType === 3 ? last.nodeValue.length : last.childNodes.length));
+        }
+      }
+      syncEditorToModelAndUi(editorEl, true);
+      return;
+    }
+
+    const safeColor = normalizeCssColorValue(colorHex) || '#7dd3fc';
+    mdActiveColor = safeColor;
+    const indicator = document.getElementById('md-color-indicator');
+    if (indicator) {
+      indicator.style.setProperty('--md-active-color', safeColor);
+      indicator.style.backgroundColor = safeColor;
+    }
+
+    const enclosing = findEnclosingColorSpan(range.commonAncestorContainer || range.startContainer);
+    if (range.collapsed) {
+      if (enclosing) {
+        enclosing.style.color = safeColor;
+        enclosing.setAttribute('style', `color: ${safeColor}`);
+      } else {
+        const span = document.createElement('span');
+        span.setAttribute('style', `color: ${safeColor}`);
+        const anchor = document.createTextNode('\u200B');
+        span.appendChild(anchor);
+        range.insertNode(span);
+        setEditorSelectionRange(editorEl, anchor, 1);
+      }
+    } else if (enclosing && String(enclosing.textContent || '').trim() === String(range.toString() || '').trim()) {
+      enclosing.style.color = safeColor;
+      enclosing.setAttribute('style', `color: ${safeColor}`);
+    } else {
+      const frag = range.extractContents();
+      stripNestedTagInFragment(frag, ['SPAN'], true);
+      const span = document.createElement('span');
+      span.setAttribute('style', `color: ${safeColor}`);
+      span.appendChild(frag);
+      range.insertNode(span);
+      if (span.firstChild) {
+        setEditorSelectionRange(editorEl, span.firstChild, 0, span.lastChild, (span.lastChild.nodeType === 3 ? span.lastChild.nodeValue.length : span.lastChild.childNodes.length));
+      }
+    }
+
+    syncEditorToModelAndUi(editorEl, true);
+  }
+
+  function closeMdLinkPopover() {
+    const popover = document.getElementById('md-link-popover');
+    if (popover) popover.hidden = true;
+    isInteractingWithLinkPopover = false;
+    mdEditingAnchorEl = null;
+    document.querySelectorAll('.md-tool-btn[data-format="link"], .md-tool-btn[data-format="image"]').forEach((b) => {
+      b.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  function openMdLinkPopover(mode = 'link') {
+    const popover = document.getElementById('md-link-popover');
+    const textLabel = document.getElementById('md-link-text-label');
+    const textInput = document.getElementById('md-link-text-input');
+    const urlLabel = document.getElementById('md-link-url-label');
+    const urlInput = document.getElementById('md-link-url-input');
+    const removeBtn = document.getElementById('md-link-remove-btn');
+    if (!popover || !textInput || !urlInput) return;
+
+    closeMdColorPopover();
+    mdLinkPopoverMode = mode === 'image' ? 'image' : 'link';
+    mdEditingAnchorEl = null;
+
+    let initialText = '';
+    let initialUrl = '';
+    if (activeMarkdownTextarea) {
+      saveEditorSelection(activeMarkdownTextarea);
+      const range = getEditorSelectionRange(activeMarkdownTextarea);
+      if (range) {
+        initialText = range.toString ? range.toString() : '';
+        if (mdLinkPopoverMode === 'link') {
+          const existingAnchor = getAncestorTag(range.startContainer, activeMarkdownTextarea, ['A']);
+          if (existingAnchor) {
+            mdEditingAnchorEl = existingAnchor;
+            initialText = initialText || existingAnchor.textContent || '';
+            initialUrl = existingAnchor.getAttribute('href') || '';
+          }
+        }
+      }
+    }
+
+    if (textLabel) textLabel.textContent = mdLinkPopoverMode === 'image' ? '圖片說明 (Alt)' : '顯示文字';
+    if (urlLabel) urlLabel.textContent = mdLinkPopoverMode === 'image' ? '圖片網址' : '連結網址';
+    textInput.value = initialText;
+    urlInput.value = initialUrl || (mdLinkPopoverMode === 'image' ? '' : 'https://');
+    if (removeBtn) removeBtn.hidden = !mdEditingAnchorEl;
+
+    isInteractingWithLinkPopover = true;
+    popover.hidden = false;
+    const triggerSelector = `.md-tool-btn[data-format="${mdLinkPopoverMode}"]`;
+    document.querySelectorAll(triggerSelector).forEach((b) => {
+      b.setAttribute('aria-expanded', 'true');
+    });
+    const triggerEl = document.querySelector(triggerSelector);
+    if (typeof clampToolbarPopoverPosition === 'function') {
+      clampToolbarPopoverPosition(popover, triggerEl);
+    }
+    setTimeout(() => {
+      if (!initialText) textInput.focus();
+      else urlInput.focus();
+    }, 10);
+  }
+
+  function applyMarkdownFormatting(editorEl, format, customData = null) {
+    if (!editorEl || !editorEl.classList || !editorEl.classList.contains('markdown-wysiwyg-editor')) return;
+
+    if ((format === 'link' || format === 'image') && !customData) {
+      openMdLinkPopover(format);
+      return;
+    }
+
+    editorEl.focus();
+    let range = restoreEditorSelection(editorEl);
+    if (!range) {
+      let target = editorEl.lastElementChild;
+      if (!target) {
+        target = document.createElement('p');
+        target.appendChild(document.createElement('br'));
+        editorEl.appendChild(target);
+      }
+      range = document.createRange();
+      range.selectNodeContents(target);
+      range.collapse(false);
+    }
+
+    const inlineTagMap = {
+      bold: { tag: 'strong', match: ['STRONG', 'B'] },
+      italic: { tag: 'em', match: ['EM', 'I'] },
+      strike: { tag: 'del', match: ['DEL', 'S', 'STRIKE'] },
+      code: { tag: 'code', match: ['CODE'] },
+    };
+
+    if (format === 'code') {
+      const selStr = range.toString ? range.toString() : '';
+      const insidePre = getAncestorTag(range.startContainer, editorEl, ['PRE']);
+      if (insidePre) {
+        const p = document.createElement('p');
+        p.textContent = (insidePre.textContent || '').replace(/\u200B/g, '');
+        if (!p.textContent) p.appendChild(document.createElement('br'));
+        insidePre.parentNode.replaceChild(p, insidePre);
+        moveCaretIntoElementEnd(editorEl, p);
+        syncEditorToModelAndUi(editorEl, true);
+        return;
+      }
+      if (selStr.includes('\n') || selStr.length > 35) {
+        const pre = document.createElement('pre');
+        const codeEl = document.createElement('code');
+        codeEl.textContent = selStr || '代碼區塊';
+        pre.appendChild(codeEl);
+        range.deleteContents();
+        range.insertNode(pre);
+        moveCaretIntoElementEnd(editorEl, codeEl);
+        syncEditorToModelAndUi(editorEl, true);
+        return;
+      }
+    }
+
+    if (inlineTagMap[format]) {
+      const { tag, match } = inlineTagMap[format];
+      const enclosing = getAncestorTag(range.startContainer, editorEl, match);
+      if (range.collapsed) {
+        if (enclosing) {
+          // 游標位於已格式化的標籤內：將游標跳出至後方空白錨點（如 Google Docs 再按一次取消粗體）
+          moveCaretAfterNode(editorEl, enclosing);
+        } else {
+          const el = document.createElement(tag);
+          const anchor = document.createTextNode('\u200B');
+          el.appendChild(anchor);
+          range.insertNode(el);
+          setEditorSelectionRange(editorEl, anchor, 1);
+        }
+      } else if (enclosing && range.endContainer && getAncestorTag(range.endContainer, editorEl, match) === enclosing) {
+        const children = unwrapDomTagKeepChildren(enclosing);
+        if (children.length > 0) {
+          const last = children[children.length - 1];
+          setEditorSelectionRange(editorEl, children[0], 0, last, (last.nodeType === 3 ? last.nodeValue.length : last.childNodes.length));
+        }
+      } else {
+        const frag = range.extractContents();
+        stripNestedTagInFragment(frag, match);
+        if (!String(frag.textContent || '').replace(/\u200B/g, '')) {
+          frag.appendChild(document.createTextNode('\u200B'));
+        }
+        const wrapper = document.createElement(tag);
+        wrapper.appendChild(frag);
+        range.insertNode(wrapper);
+        if (wrapper.firstChild) {
+          const last = wrapper.lastChild;
+          setEditorSelectionRange(editorEl, wrapper.firstChild, 0, last, (last.nodeType === 3 ? last.nodeValue.length : last.childNodes.length));
+        }
+      }
+      syncEditorToModelAndUi(editorEl, true);
+      return;
+    }
+
+    const ensureEditableBlock = () => {
+      let blk = getCurrentBlockElement(range.startContainer, editorEl);
+      if (!blk) {
+        blk = document.createElement('p');
+        blk.appendChild(document.createElement('br'));
+        editorEl.appendChild(blk);
+      }
+      return blk;
+    };
+
+    if (format === 'heading') {
+      const existingH = getAncestorTag(range.startContainer, editorEl, ['H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+      const targetBlk = existingH || ensureEditableBlock();
+      const newTag = existingH ? 'p' : 'h2';
+      const replacementEl = document.createElement(newTag);
+      while (targetBlk.firstChild) replacementEl.appendChild(targetBlk.firstChild);
+      if (!replacementEl.childNodes.length) replacementEl.appendChild(document.createElement('br'));
+      targetBlk.parentNode.replaceChild(replacementEl, targetBlk);
+      moveCaretIntoElementEnd(editorEl, replacementEl);
+      syncEditorToModelAndUi(editorEl, true);
+      return;
+    }
+
+    if (format === 'quote' || format === 'comment') {
+      const existingBq = getAncestorTag(range.startContainer, editorEl, ['BLOCKQUOTE']);
+      const wantCallout = format === 'comment';
+      if (existingBq && (!wantCallout || (existingBq.classList && existingBq.classList.contains('md-callout')))) {
+        const moved = [];
+        while (existingBq.firstChild) {
+          const ch = existingBq.firstChild;
+          existingBq.parentNode.insertBefore(ch, existingBq);
+          moved.push(ch);
+        }
+        existingBq.parentNode.removeChild(existingBq);
+        if (moved.length > 0) moveCaretIntoElementEnd(editorEl, moved[moved.length - 1]);
+      } else if (existingBq && wantCallout) {
+        existingBq.classList.add('md-callout');
+        existingBq.setAttribute('data-callout', 'NOTE');
+      } else {
+        const blk = ensureEditableBlock();
+        const bq = document.createElement('blockquote');
+        if (wantCallout) {
+          bq.className = 'md-callout';
+          bq.setAttribute('data-callout', 'NOTE');
+        }
+        const innerP = document.createElement('p');
+        while (blk.firstChild) innerP.appendChild(blk.firstChild);
+        if (!String(innerP.textContent || '').replace(/\u200B/g, '').trim() && wantCallout) {
+          innerP.innerHTML = '';
+          innerP.appendChild(document.createTextNode('筆記內容或重要備註'));
+        } else if (!innerP.childNodes.length) {
+          innerP.appendChild(document.createElement('br'));
+        }
+        bq.appendChild(innerP);
+        blk.parentNode.replaceChild(bq, blk);
+        moveCaretIntoElementEnd(editorEl, innerP);
+      }
+      syncEditorToModelAndUi(editorEl, true);
+      return;
+    }
+
+    if (format === 'list' || format === 'numlist' || format === 'task') {
+      const existingList = getAncestorTag(range.startContainer, editorEl, ['UL', 'OL']);
+      const existingIsTask = Boolean(existingList && existingList.classList && existingList.classList.contains('md-task-list'));
+      const existingKind = existingList ? (existingIsTask ? 'task' : (String(existingList.tagName).toUpperCase() === 'OL' ? 'numlist' : 'list')) : null;
+      const currentLi = getAncestorTag(range.startContainer, editorEl, ['LI']);
+
+      if (existingList && existingKind === format && currentLi) {
+        const p = document.createElement('p');
+        const cb = currentLi.querySelector ? currentLi.querySelector('input[type="checkbox"]') : null;
+        Array.from(currentLi.childNodes || []).forEach((ch) => {
+          if (ch !== cb) p.appendChild(ch);
+        });
+        if (!p.childNodes.length) p.appendChild(document.createElement('br'));
+        if (existingList.children.length <= 1) {
+          existingList.parentNode.replaceChild(p, existingList);
+        } else {
+          existingList.removeChild(currentLi);
+          existingList.parentNode.insertBefore(p, existingList.nextSibling);
+        }
+        moveCaretIntoElementEnd(editorEl, p);
+        syncEditorToModelAndUi(editorEl, true);
+        return;
+      }
+
+      const targetTag = format === 'numlist' ? 'ol' : 'ul';
+      const newList = document.createElement(targetTag);
+      if (format === 'task') newList.className = 'md-task-list';
+      const li = document.createElement('li');
+      if (format === 'task') {
+        li.className = 'md-task-item';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        const span = document.createElement('span');
+        li.appendChild(cb);
+        li.appendChild(span);
+        const sourceBlk = currentLi || ensureEditableBlock();
+        const oldCb = sourceBlk.querySelector ? sourceBlk.querySelector('input[type="checkbox"]') : null;
+        while (sourceBlk.firstChild) {
+          const ch = sourceBlk.firstChild;
+          if (ch === oldCb) { sourceBlk.removeChild(ch); continue; }
+          span.appendChild(ch);
+        }
+        if (!span.childNodes.length) span.appendChild(document.createTextNode('\u200B'));
+        newList.appendChild(li);
+        if (existingList && existingList.children.length <= 1) {
+          existingList.parentNode.replaceChild(newList, existingList);
+        } else if (existingList && currentLi) {
+          existingList.parentNode.replaceChild(newList, existingList);
+        } else {
+          sourceBlk.parentNode.replaceChild(newList, sourceBlk);
+        }
+        moveCaretIntoElementEnd(editorEl, span);
+      } else {
+        const sourceBlk = currentLi || ensureEditableBlock();
+        const oldCb = sourceBlk.querySelector ? sourceBlk.querySelector('input[type="checkbox"]') : null;
+        while (sourceBlk.firstChild) {
+          const ch = sourceBlk.firstChild;
+          if (ch === oldCb) { sourceBlk.removeChild(ch); continue; }
+          li.appendChild(ch);
+        }
+        if (!li.childNodes.length) li.appendChild(document.createTextNode('\u200B'));
+        newList.appendChild(li);
+        if (existingList) {
+          Array.from(existingList.children).forEach((oldLi) => {
+            if (oldLi === currentLi) return;
+            const clonedLi = document.createElement('li');
+            const cOld = oldLi.querySelector ? oldLi.querySelector('input[type="checkbox"]') : null;
+            while (oldLi.firstChild) {
+              const ch = oldLi.firstChild;
+              if (ch === cOld) { oldLi.removeChild(ch); continue; }
+              clonedLi.appendChild(ch);
+            }
+            newList.appendChild(clonedLi);
+          });
+          existingList.parentNode.replaceChild(newList, existingList);
+        } else {
+          sourceBlk.parentNode.replaceChild(newList, sourceBlk);
+        }
+        moveCaretIntoElementEnd(editorEl, li);
+      }
+      syncEditorToModelAndUi(editorEl, true);
+      return;
+    }
+
+    if (format === 'divider') {
+      const blk = ensureEditableBlock();
+      const hr = document.createElement('hr');
+      const nextP = document.createElement('p');
+      nextP.appendChild(document.createElement('br'));
+      blk.parentNode.insertBefore(hr, blk.nextSibling);
+      blk.parentNode.insertBefore(nextP, hr.nextSibling);
+      setEditorSelectionRange(editorEl, nextP, 0);
+      syncEditorToModelAndUi(editorEl, true);
+      return;
+    }
+
+    if (format === 'table') {
+      const blk = ensureEditableBlock();
+      const table = document.createElement('table');
+      table.innerHTML = '<thead><tr><th>欄位 1</th><th>欄位 2</th></tr></thead><tbody><tr><td>項目 A</td><td>項目 B</td></tr></tbody>';
+      const nextP = document.createElement('p');
+      nextP.appendChild(document.createElement('br'));
+      blk.parentNode.insertBefore(table, blk.nextSibling);
+      blk.parentNode.insertBefore(nextP, table.nextSibling);
+      const firstCell = table.querySelector('td') || table.querySelector('th');
+      if (firstCell) moveCaretIntoElementEnd(editorEl, firstCell);
+      syncEditorToModelAndUi(editorEl, true);
+      return;
+    }
+
+    if (format === 'link' && customData) {
+      const rawUrl = String(customData.url || '').trim();
+      if (customData.remove && mdEditingAnchorEl && editorEl.contains(mdEditingAnchorEl)) {
+        const moved = unwrapDomTagKeepChildren(mdEditingAnchorEl);
+        if (moved.length) moveCaretIntoElementEnd(editorEl, moved[moved.length - 1]);
+        syncEditorToModelAndUi(editorEl, true);
+        return;
+      }
+      const safeHref = sanitizeUrl(rawUrl || 'https://');
+      const label = String(customData.text || '').trim() || safeHref;
+      if (mdEditingAnchorEl && editorEl.contains(mdEditingAnchorEl)) {
+        mdEditingAnchorEl.setAttribute('href', safeHref);
+        mdEditingAnchorEl.setAttribute('target', '_blank');
+        mdEditingAnchorEl.setAttribute('rel', 'noopener noreferrer');
+        mdEditingAnchorEl.textContent = label;
+        moveCaretAfterNode(editorEl, mdEditingAnchorEl);
+      } else {
+        const a = document.createElement('a');
+        a.setAttribute('href', safeHref);
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+        a.textContent = label;
+        range.deleteContents();
+        range.insertNode(a);
+        moveCaretAfterNode(editorEl, a);
+      }
+      syncEditorToModelAndUi(editorEl, true);
+      return;
+    }
+
+    if (format === 'image' && customData) {
+      const rawUrl = String(customData.url || '').trim() || 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=800&q=80';
+      const safeSrc = sanitizeUrl(normalizeMediaUrl(rawUrl));
+      const altTxt = String(customData.text || '').trim() || '圖片';
+      const img = document.createElement('img');
+      img.setAttribute('src', safeSrc);
+      img.setAttribute('alt', altTxt);
+      range.deleteContents();
+      range.insertNode(img);
+      moveCaretAfterNode(editorEl, img);
+      syncEditorToModelAndUi(editorEl, true);
+    }
+  }
+
+  function convertMatchedInlineSyntax(textNode, caretOffset, editorEl) {
+    if (!textNode || textNode.nodeType !== 3) return false;
+    if (getAncestorTag(textNode, editorEl, ['CODE', 'PRE'])) return false;
+    const raw = textNode.nodeValue || '';
+    const before = raw.slice(0, caretOffset);
+    const after = raw.slice(caretOffset);
+
+    const rules = [
+      {
+        re: /\*\*\*([^\s*\u200B][^*\n]*?[^\s*\u200B]|[^\s*\u200B])\*\*\*$/,
+        build: (m) => {
+          const s = document.createElement('strong');
+          const e = document.createElement('em');
+          e.textContent = m[1];
+          s.appendChild(e);
+          return { prefixKeep: '', node: s };
+        },
+      },
+      {
+        re: /\*\*([^\s*\u200B][^*\n]*?[^\s*\u200B]|[^\s*\u200B])\*\*$/,
+        build: (m) => {
+          const s = document.createElement('strong');
+          s.textContent = m[1];
+          return { prefixKeep: '', node: s };
+        },
+      },
+      {
+        re: /__([^\s_\u200B][^_\n]*?[^\s_\u200B]|[^\s_\u200B])__$/,
+        build: (m) => {
+          const s = document.createElement('strong');
+          s.textContent = m[1];
+          return { prefixKeep: '', node: s };
+        },
+      },
+      {
+        re: /(^|[^*])\*([^\s*\u200B][^*\n]*?[^\s*\u200B]|[^\s*\u200B])\*$/,
+        build: (m) => {
+          const e = document.createElement('em');
+          e.textContent = m[2];
+          return { prefixKeep: m[1], node: e };
+        },
+      },
+      {
+        re: /~~([^\s~\u200B][^~\n]*?[^\s~\u200B]|[^\s~\u200B])~~$/,
+        build: (m) => {
+          const d = document.createElement('del');
+          d.textContent = m[1];
+          return { prefixKeep: '', node: d };
+        },
+      },
+      {
+        re: /(^|[^`])`([^`\n\u200B]+)`$/,
+        build: (m) => {
+          const c = document.createElement('code');
+          c.textContent = m[2];
+          return { prefixKeep: m[1], node: c };
+        },
+      },
+      {
+        re: /!\[([^\]]*)\]\((https?:\/\/[^\s)]+|\/[^\s)]+)\)$/,
+        build: (m) => {
+          const img = document.createElement('img');
+          img.setAttribute('src', sanitizeUrl(normalizeMediaUrl(m[2])));
+          img.setAttribute('alt', m[1] || '圖片');
+          return { prefixKeep: '', node: img };
+        },
+      },
+      {
+        re: /(^|[^!])\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/[^\s)]+)\)$/,
+        build: (m) => {
+          const a = document.createElement('a');
+          a.setAttribute('href', sanitizeUrl(m[3]));
+          a.setAttribute('target', '_blank');
+          a.setAttribute('rel', 'noopener noreferrer');
+          a.textContent = m[2];
+          return { prefixKeep: m[1], node: a };
+        },
+      },
+    ];
+
+    for (let i = 0; i < rules.length; i++) {
+      const m = before.match(rules[i].re);
+      if (!m) continue;
+      const result = rules[i].build(m);
+      const matchStart = before.length - m[0].length;
+      const beforeLead = before.slice(0, matchStart) + (result.prefixKeep || '');
+      const parent = textNode.parentNode;
+      if (!parent) return false;
+
+      const leadNode = document.createTextNode(beforeLead);
+      const trailAnchor = document.createTextNode('\u200B' + after);
+      if (beforeLead) {
+        parent.insertBefore(leadNode, textNode);
+      }
+      parent.insertBefore(result.node, textNode);
+      parent.insertBefore(trailAnchor, textNode);
+      parent.removeChild(textNode);
+      setEditorSelectionRange(editorEl, trailAnchor, 1);
+      return true;
+    }
+    return false;
+  }
+
+  function handleEditorLiveMarkdownInput(editorEl, event) {
+    if (!editorEl || !editorEl.classList || !editorEl.classList.contains('markdown-wysiwyg-editor')) return false;
+    if (isComposingEditor || (event && (event.isComposing || event.keyCode === 229))) return false;
+
+    const range = getEditorSelectionRange(editorEl);
+    if (!range || !range.collapsed) return false;
+
+    const startNode = range.startContainer;
+    const caretOffset = typeof range.startOffset === 'number' ? range.startOffset : 0;
+
+    // 1. 檢查游標所在段落開頭是否匹配 Markdown 區塊語法前綴
+    const blk = getCurrentBlockElement(startNode, editorEl);
+    if (blk && String(blk.tagName || '').toUpperCase() === 'P' && !getAncestorTag(blk, editorEl, ['PRE'])) {
+      const firstTxtNode = blk.firstChild && blk.firstChild.nodeType === 3 ? blk.firstChild : (startNode.nodeType === 3 && startNode.parentNode === blk && blk.firstChild === startNode ? startNode : null);
+      const blkTextClean = String(blk.textContent || '').replace(/\u200B/g, '');
+      const normalizedSpaces = blkTextClean.replace(/\u00A0/g, ' ');
+
+      const stripBlockPrefixChars = (targetBlk, charCount) => {
+        let rem = charCount;
+        while (rem > 0 && targetBlk.firstChild) {
+          const ch = targetBlk.firstChild;
+          if (ch.nodeType === 3) {
+            const v = ch.nodeValue || '';
+            let visibleCount = 0;
+            let sliceIdx = 0;
+            while (sliceIdx < v.length && visibleCount < rem) {
+              if (v[sliceIdx] !== '\u200B') visibleCount += 1;
+              sliceIdx += 1;
+            }
+            if (sliceIdx >= v.length) {
+              targetBlk.removeChild(ch);
+              rem -= visibleCount;
+            } else {
+              ch.nodeValue = v.slice(sliceIdx);
+              rem = 0;
+            }
+          } else {
+            break;
+          }
+        }
+      };
+
+      // --- 或 *** 分隔線
+      if (/^(?:---+|\*\*\*+)\s*$/.test(normalizedSpaces.trim()) && normalizedSpaces.trim().length >= 3) {
+        const hr = document.createElement('hr');
+        const nextP = document.createElement('p');
+        nextP.appendChild(document.createElement('br'));
+        blk.parentNode.insertBefore(hr, blk);
+        blk.parentNode.replaceChild(nextP, blk);
+        setEditorSelectionRange(editorEl, nextP, 0);
+        return true;
+      }
+
+      // ``` + 空白：程式碼區塊
+      if (/^```[a-zA-Z0-9_-]*\s$/.test(normalizedSpaces)) {
+        const pre = document.createElement('pre');
+        const codeEl = document.createElement('code');
+        const anchor = document.createTextNode('\u200B');
+        codeEl.appendChild(anchor);
+        pre.appendChild(codeEl);
+        blk.parentNode.replaceChild(pre, blk);
+        setEditorSelectionRange(editorEl, anchor, 1);
+        return true;
+      }
+
+      // # .. #### 標題
+      const hMatch = normalizedSpaces.match(/^(#{1,4}) /);
+      if (hMatch) {
+        const level = hMatch[1].length;
+        stripBlockPrefixChars(blk, hMatch[0].length);
+        const hEl = document.createElement(`h${level}`);
+        while (blk.firstChild) hEl.appendChild(blk.firstChild);
+        if (!hEl.childNodes.length) hEl.appendChild(document.createTextNode('\u200B'));
+        blk.parentNode.replaceChild(hEl, blk);
+        moveCaretIntoElementEnd(editorEl, hEl);
+        return true;
+      }
+
+      // > [!NOTE] 提示框
+      const calloutMatch = normalizedSpaces.match(/^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\] /i);
+      if (calloutMatch) {
+        stripBlockPrefixChars(blk, calloutMatch[0].length);
+        const bq = document.createElement('blockquote');
+        bq.className = 'md-callout';
+        bq.setAttribute('data-callout', calloutMatch[1].toUpperCase());
+        const innerP = document.createElement('p');
+        while (blk.firstChild) innerP.appendChild(blk.firstChild);
+        if (!innerP.childNodes.length) innerP.appendChild(document.createTextNode('\u200B'));
+        bq.appendChild(innerP);
+        blk.parentNode.replaceChild(bq, blk);
+        moveCaretIntoElementEnd(editorEl, innerP);
+        return true;
+      }
+
+      // > 引用
+      if (/^> /.test(normalizedSpaces) && !normalizedSpaces.startsWith('> [!')) {
+        stripBlockPrefixChars(blk, 2);
+        const bq = document.createElement('blockquote');
+        const innerP = document.createElement('p');
+        while (blk.firstChild) innerP.appendChild(blk.firstChild);
+        if (!innerP.childNodes.length) innerP.appendChild(document.createTextNode('\u200B'));
+        bq.appendChild(innerP);
+        blk.parentNode.replaceChild(bq, blk);
+        moveCaretIntoElementEnd(editorEl, innerP);
+        return true;
+      }
+
+      // - [ ] / - [x] / [ ] 待辦核取清單
+      const taskMatch = normalizedSpaces.match(/^(?:[-*+] )?\[([ xX])\] /);
+      if (taskMatch) {
+        stripBlockPrefixChars(blk, taskMatch[0].length);
+        const ul = document.createElement('ul');
+        ul.className = 'md-task-list';
+        const li = document.createElement('li');
+        li.className = 'md-task-item';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        if (taskMatch[1].toLowerCase() === 'x') cb.checked = true;
+        const span = document.createElement('span');
+        while (blk.firstChild) span.appendChild(blk.firstChild);
+        if (!span.childNodes.length) span.appendChild(document.createTextNode('\u200B'));
+        li.appendChild(cb);
+        li.appendChild(span);
+        ul.appendChild(li);
+        blk.parentNode.replaceChild(ul, blk);
+        moveCaretIntoElementEnd(editorEl, span);
+        return true;
+      }
+
+      // - / * / + 無序清單
+      const ulMatch = normalizedSpaces.match(/^[-*+] /);
+      if (ulMatch && !/^[-*+] \[[ xX]?/.test(normalizedSpaces)) {
+        stripBlockPrefixChars(blk, ulMatch[0].length);
+        const ul = document.createElement('ul');
+        const li = document.createElement('li');
+        while (blk.firstChild) li.appendChild(blk.firstChild);
+        if (!li.childNodes.length) li.appendChild(document.createTextNode('\u200B'));
+        ul.appendChild(li);
+        blk.parentNode.replaceChild(ul, blk);
+        moveCaretIntoElementEnd(editorEl, li);
+        return true;
+      }
+
+      // 1. 有序清單
+      const olMatch = normalizedSpaces.match(/^(\d+)\. /);
+      if (olMatch) {
+        stripBlockPrefixChars(blk, olMatch[0].length);
+        const ol = document.createElement('ol');
+        if (parseInt(olMatch[1], 10) !== 1) ol.setAttribute('start', olMatch[1]);
+        const li = document.createElement('li');
+        while (blk.firstChild) li.appendChild(blk.firstChild);
+        if (!li.childNodes.length) li.appendChild(document.createTextNode('\u200B'));
+        ol.appendChild(li);
+        blk.parentNode.replaceChild(ol, blk);
+        moveCaretIntoElementEnd(editorEl, li);
+        return true;
+      }
+
+      void firstTxtNode;
+    }
+
+    // 2. 在 <li> 內輸入 [ ] 或 [x] 轉成待辦清單
+    if (blk && String(blk.tagName || '').toUpperCase() === 'LI' && blk.parentNode && String(blk.parentNode.tagName || '').toUpperCase() === 'UL' && !blk.parentNode.classList?.contains('md-task-list')) {
+      const liText = String(blk.textContent || '').replace(/\u200B/g, '').replace(/\u00A0/g, ' ');
+      const taskInLi = liText.match(/^\[([ xX])\] /);
+      if (taskInLi) {
+        blk.parentNode.classList.add('md-task-list');
+        blk.classList.add('md-task-item');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        if (taskInLi[1].toLowerCase() === 'x') cb.checked = true;
+        const span = document.createElement('span');
+        const rest = liText.slice(taskInLi[0].length);
+        span.textContent = rest || '\u200B';
+        blk.innerHTML = '';
+        blk.appendChild(cb);
+        blk.appendChild(span);
+        moveCaretIntoElementEnd(editorEl, span);
+        return true;
+      }
+    }
+
+    // 3. 行內結束語法轉換 (**粗體**, *斜體*, ~~刪除線~~, `code`, [文字](網址), ![說明](網址))
+    if (startNode && startNode.nodeType === 3) {
+      return convertMatchedInlineSyntax(startNode, caretOffset, editorEl);
+    }
+    return false;
+  }
+
+  function handleWysiwygKeyDown(editorEl, e) {
+    if (!editorEl || !editorEl.classList || !editorEl.classList.contains('markdown-wysiwyg-editor')) return false;
+    if (e.isComposing || e.keyCode === 229 || isComposingEditor) return false;
+
+    const range = getEditorSelectionRange(editorEl);
+    if (!range) return false;
+
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = String(e.key || '').toLowerCase();
+      let fmt = null;
+      if (k === 'b') fmt = 'bold';
+      else if (k === 'i') fmt = 'italic';
+      else if (k === 'k') fmt = 'link';
+      if (fmt) {
+        e.preventDefault();
+        e.stopPropagation();
+        applyMarkdownFormatting(editorEl, fmt);
+        return true;
+      }
+    }
+
+    // Tab 於表格內切換儲存格（末格按 Tab 自動新增一列）
+    if (e.key === 'Tab') {
+      const cell = getAncestorTag(range.startContainer, editorEl, ['TD', 'TH']);
+      if (cell) {
+        e.preventDefault();
+        const table = getAncestorTag(cell, editorEl, ['TABLE']);
+        const cells = table ? Array.from(table.querySelectorAll('th, td')) : [];
+        const idx = cells.indexOf(cell);
+        if (idx !== -1) {
+          if (e.shiftKey && idx > 0) {
+            moveCaretIntoElementEnd(editorEl, cells[idx - 1]);
+          } else if (!e.shiftKey && idx < cells.length - 1) {
+            moveCaretIntoElementEnd(editorEl, cells[idx + 1]);
+          } else if (!e.shiftKey && idx === cells.length - 1 && table) {
+            const tbody = table.querySelector('tbody') || table;
+            const colCount = cell.parentNode ? cell.parentNode.children.length : 2;
+            const newRow = document.createElement('tr');
+            for (let c = 0; c < colCount; c++) {
+              const td = document.createElement('td');
+              td.appendChild(document.createTextNode('\u200B'));
+              newRow.appendChild(td);
+            }
+            tbody.appendChild(newRow);
+            const firstNewTd = newRow.querySelector('td');
+            if (firstNewTd) moveCaretIntoElementEnd(editorEl, firstNewTd);
+            syncEditorToModelAndUi(editorEl, true);
+          }
+        }
+        return true;
+      }
+    }
+
+    // Enter 處理：空白清單／引用項目跳出、待辦清單續行、程式碼塊檢查 ```
+    if (e.key === 'Enter' && !e.shiftKey) {
+      const blk = getCurrentBlockElement(range.startContainer, editorEl);
+      if (blk) {
+        const blkTag = String(blk.tagName || '').toUpperCase();
+        const cleanTxt = String(blk.textContent || '').replace(/\u200B/g, '').trim();
+
+        // 若輸入 ``` 按 Enter，轉為 <pre><code>
+        if (blkTag === 'P' && /^```[a-zA-Z0-9_-]*$/.test(cleanTxt)) {
+          e.preventDefault();
+          const pre = document.createElement('pre');
+          const codeEl = document.createElement('code');
+          const anchor = document.createTextNode('\u200B');
+          codeEl.appendChild(anchor);
+          pre.appendChild(codeEl);
+          blk.parentNode.replaceChild(pre, blk);
+          setEditorSelectionRange(editorEl, anchor, 1);
+          syncEditorToModelAndUi(editorEl, true);
+          return true;
+        }
+
+        // 清單項目按 Enter：空白項目跳出清單；待辦項目自動建立下一行未勾選待辦
+        const li = getAncestorTag(range.startContainer, editorEl, ['LI']);
+        if (li && li.parentNode && /^(UL|OL)$/.test(String(li.parentNode.tagName || '').toUpperCase())) {
+          const listEl = li.parentNode;
+          const liTxt = String(li.textContent || '').replace(/\u200B/g, '').trim();
+          if (!liTxt) {
+            e.preventDefault();
+            const p = document.createElement('p');
+            p.appendChild(document.createElement('br'));
+            if (listEl.children.length <= 1) {
+              listEl.parentNode.replaceChild(p, listEl);
+            } else {
+              listEl.removeChild(li);
+              listEl.parentNode.insertBefore(p, listEl.nextSibling);
+            }
+            setEditorSelectionRange(editorEl, p, 0);
+            syncEditorToModelAndUi(editorEl, true);
+            return true;
+          }
+          if (li.classList && li.classList.contains('md-task-item')) {
+            e.preventDefault();
+            const newLi = document.createElement('li');
+            newLi.className = 'md-task-item';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            const span = document.createElement('span');
+            const anchor = document.createTextNode('\u200B');
+            span.appendChild(anchor);
+            newLi.appendChild(cb);
+            newLi.appendChild(span);
+            if (li.nextSibling) listEl.insertBefore(newLi, li.nextSibling);
+            else listEl.appendChild(newLi);
+            setEditorSelectionRange(editorEl, anchor, 1);
+            syncEditorToModelAndUi(editorEl, true);
+            return true;
+          }
+        }
+
+        // 引用區塊末尾空行按 Enter 跳出引用
+        const bq = getAncestorTag(range.startContainer, editorEl, ['BLOCKQUOTE']);
+        if (bq && !cleanTxt) {
+          e.preventDefault();
+          const p = document.createElement('p');
+          p.appendChild(document.createElement('br'));
+          if (blk.parentNode === bq && bq.children.length > 1) {
+            bq.removeChild(blk);
+            bq.parentNode.insertBefore(p, bq.nextSibling);
+          } else {
+            bq.parentNode.insertBefore(p, bq.nextSibling);
+          }
+          setEditorSelectionRange(editorEl, p, 0);
+          syncEditorToModelAndUi(editorEl, true);
+          return true;
+        }
+      }
+    }
+
+    // Backspace 於空標題／空引用退回一般段落
+    if (e.key === 'Backspace' && range.collapsed && range.startOffset === 0) {
+      const h = getAncestorTag(range.startContainer, editorEl, ['H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+      if (h && (!h.firstChild || h.firstChild === range.startContainer || (range.startContainer.parentNode === h && range.startContainer === h.firstChild))) {
+        const cleanH = String(h.textContent || '').replace(/\u200B/g, '');
+        if (!cleanH) {
+          e.preventDefault();
+          const p = document.createElement('p');
+          p.appendChild(document.createElement('br'));
+          h.parentNode.replaceChild(p, h);
+          setEditorSelectionRange(editorEl, p, 0);
+          syncEditorToModelAndUi(editorEl, true);
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  // ==================== 2.6 全域獨立懸浮 Markdown 工具列控制 ====================
+  let isUserTouchingViewport = false;
+  let touchEndResetTimer = null;
+  let lastMobileToolbarGeoKey = '';
+  let mdToolbarRafId = null;
+
+  function getFloatingMdToolbarEl() {
+    return document.getElementById('floating-markdown-toolbar');
+  }
+
+  function closeMdColorPopover() {
+    const popover = document.getElementById('md-color-popover');
+    const triggerBtn = document.getElementById('md-color-trigger-btn');
+    if (popover) popover.hidden = true;
+    if (triggerBtn) triggerBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  let mdToolbarScrollSyncFn = null;
+
+  function clampToolbarPopoverPosition(popoverEl, anchorEl) {
+    const toolbar = getFloatingMdToolbarEl();
+    if (!popoverEl || !toolbar) return;
+    const vw = Math.min(
+      window.innerWidth || 0,
+      (document.documentElement && document.documentElement.clientWidth) || window.innerWidth || 1024
+    ) || 1024;
+    const vh = window.innerHeight || 768;
+    const tbRect = toolbar.getBoundingClientRect ? toolbar.getBoundingClientRect() : { left: 12, top: 0, bottom: 44 };
+    const popW = Math.min(popoverEl.offsetWidth || 260, vw - 24);
+    const isMobile = isMobileViewport() || toolbar.classList.contains('is-mobile-docked');
+
+    let desiredLeft = 0;
+    if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
+      const aRect = anchorEl.getBoundingClientRect();
+      desiredLeft = aRect.left - tbRect.left;
+    } else if (isMobile) {
+      desiredLeft = 0;
+    }
+    const minLocalLeft = 12 - tbRect.left;
+    const maxLocalLeft = vw - 12 - popW - tbRect.left;
+    const clampedLocalLeft = Math.max(minLocalLeft, Math.min(desiredLeft, maxLocalLeft));
+    popoverEl.style.left = `${Math.round(clampedLocalLeft)}px`;
+
+    if (isMobile) {
+      popoverEl.style.top = 'auto';
+      popoverEl.style.bottom = 'calc(100% + 8px)';
+    } else {
+      const spaceBelow = vh - (tbRect.bottom || 44) - 16;
+      const popH = popoverEl.offsetHeight || 220;
+      if (spaceBelow < popH && (tbRect.top || 0) > popH + 24) {
+        popoverEl.style.top = 'auto';
+        popoverEl.style.bottom = 'calc(100% + 8px)';
+      } else {
+        popoverEl.style.top = 'calc(100% + 8px)';
+        popoverEl.style.bottom = 'auto';
+      }
+    }
+  }
+
+  function clampMdToolbarPos(left, top) {
+    const toolbar = getFloatingMdToolbarEl();
+    if (!toolbar) return { left: 12, top: 68 };
+    const vw = Math.min(
+      window.innerWidth || 0,
+      (document.documentElement && document.documentElement.clientWidth) || window.innerWidth || 1024
+    ) || 1024;
+    const w = Math.min(toolbar.offsetWidth || 440, Math.max(240, vw - 24));
+    const h = toolbar.offsetHeight || 42;
+    const maxLeft = Math.max(12, vw - w - 12);
+    const maxTop = Math.max(68, (window.innerHeight || 768) - h - 16);
+    return {
+      left: Math.max(12, Math.min(left, maxLeft)),
+      top: Math.max(68, Math.min(top, maxTop)),
+    };
+  }
+
+  function ensureCaretVisibleAboveMobileToolbar(textarea, barHeight) {
+    // 使用者手指觸控滑動期間嚴禁自動捲動，徹底杜絕上下拉扯抖動
+    if (!textarea || !isMobileViewport() || isUserTouchingViewport) return;
+    const vv = window.visualViewport;
+    const viewportTop = vv ? (vv.offsetTop || 0) : 0;
+    const viewportHeight = vv ? vv.height : window.innerHeight;
+    const safeBottom = viewportTop + viewportHeight - barHeight - 18;
+
+    const taRect = textarea.getBoundingClientRect();
+    let caretScreenY = taRect.bottom;
+    if (textarea.classList && textarea.classList.contains('markdown-wysiwyg-editor')) {
+      const range = getEditorSelectionRange(textarea);
+      if (range && typeof range.getBoundingClientRect === 'function') {
+        const rRect = range.getBoundingClientRect();
+        if (rRect && (rRect.bottom > 0 || rRect.top > 0)) {
+          caretScreenY = rRect.bottom || rRect.top;
+        }
+      }
+    } else {
+      const val = textarea.value || '';
+      const caretPos = typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : val.length;
+      const linesBefore = val.slice(0, caretPos).split('\n').length;
+      const approxLineHeight = 24;
+      caretScreenY = taRect.top + 12 + (linesBefore * approxLineHeight) - (textarea.scrollTop || 0);
+    }
+
+    // 僅在游標被底部工具列／鍵盤遮擋時向下補齊，捲上去看上方內容時絕不強拉回去
+    if (caretScreenY > safeBottom) {
+      const delta = Math.round(caretScreenY - safeBottom);
+      if (delta > 2 && typeof window.scrollBy === 'function') {
+        window.scrollBy(0, delta);
+      }
+    }
+  }
+
+  function positionFloatingMdToolbar(options = {}) {
+    const toolbar = getFloatingMdToolbarEl();
+    if (!toolbar || toolbar.hidden || !activeMarkdownTextarea) return;
+    const shouldRevealCaret = Boolean(options && options.revealCaret);
+
+    if (isMobileViewport()) {
+      toolbar.classList.add('is-mobile-docked');
+      if (document.body) document.body.classList.add('is-md-editing-mobile');
+      const vv = window.visualViewport;
+      const layoutVw = (document.documentElement && document.documentElement.clientWidth) || window.innerWidth || 390;
+      const barH = toolbar.offsetHeight || 44;
+      const sideMargin = 12;
+      const bottomGap = 8;
+      const keyboardOpen = Boolean(vv && ((window.innerHeight || 0) - vv.height > 110));
+      toolbar.classList.toggle('is-keyboard-open', keyboardOpen);
+      if (document.documentElement && document.documentElement.style && typeof document.documentElement.style.setProperty === 'function') {
+        document.documentElement.style.setProperty('--md-mobile-bar-offset', `${Math.round(barH + bottomGap + 12)}px`);
+      }
+
+      if (vv) {
+        const availW = Math.min(Math.round(vv.width || layoutVw), layoutVw);
+        const clampedWidth = Math.max(220, availW - sideMargin * 2);
+        const clampedLeft = Math.max(
+          sideMargin,
+          Math.min(Math.round((vv.offsetLeft || 0) + sideMargin), Math.max(sideMargin, layoutVw - clampedWidth - sideMargin))
+        );
+        const top = Math.max(8, Math.round((vv.offsetTop || 0) + vv.height - barH - bottomGap));
+        const geoKey = `${top}:${clampedLeft}:${clampedWidth}:${keyboardOpen ? 1 : 0}`;
+        if (geoKey !== lastMobileToolbarGeoKey) {
+          lastMobileToolbarGeoKey = geoKey;
+          toolbar.style.top = `${top}px`;
+          toolbar.style.left = `${clampedLeft}px`;
+          toolbar.style.width = `${clampedWidth}px`;
+          toolbar.style.bottom = 'auto';
+        }
+      } else {
+        const fallbackWidth = Math.max(220, layoutVw - sideMargin * 2);
+        const geoKey = `bottom:${sideMargin}:${fallbackWidth}`;
+        if (geoKey !== lastMobileToolbarGeoKey) {
+          lastMobileToolbarGeoKey = geoKey;
+          toolbar.style.top = 'auto';
+          toolbar.style.bottom = 'calc(8px + env(safe-area-inset-bottom, 0px))';
+          toolbar.style.left = `${sideMargin}px`;
+          toolbar.style.width = `${fallbackWidth}px`;
+        }
+      }
+      if (typeof mdToolbarScrollSyncFn === 'function') {
+        mdToolbarScrollSyncFn();
+      }
+      if (shouldRevealCaret) {
+        ensureCaretVisibleAboveMobileToolbar(activeMarkdownTextarea, barH);
+      }
+      return;
+    }
+
+    lastMobileToolbarGeoKey = '';
+    toolbar.classList.remove('is-mobile-docked', 'is-keyboard-open');
+    if (document.body) document.body.classList.remove('is-md-editing-mobile');
+    toolbar.style.bottom = 'auto';
+    toolbar.style.width = '';
+
+    if (mdToolbarCustomPos) {
+      const clamped = clampMdToolbarPos(mdToolbarCustomPos.left, mdToolbarCustomPos.top);
+      mdToolbarCustomPos = clamped;
+      toolbar.style.left = `${Math.round(clamped.left)}px`;
+      toolbar.style.top = `${Math.round(clamped.top)}px`;
+      return;
+    }
+
+    // 預設出現在輸入位置上方，不遮蔽文字輸入區
+    const taRect = activeMarkdownTextarea.getBoundingClientRect();
+    const barW = toolbar.offsetWidth || 440;
+    const barH = toolbar.offsetHeight || 42;
+    const preferredTop = taRect.top - barH - 10;
+    const fallbackBelowTop = Math.min(window.innerHeight - barH - 16, taRect.bottom + 10);
+    const chosenTop = preferredTop >= 64 ? preferredTop : (taRect.top < 120 && fallbackBelowTop > taRect.bottom ? fallbackBelowTop : preferredTop);
+    const clamped = clampMdToolbarPos(taRect.left, chosenTop);
+    toolbar.style.left = `${Math.round(clamped.left)}px`;
+    toolbar.style.top = `${Math.round(clamped.top)}px`;
+  }
+
+  function schedulePositionFloatingMdToolbar(revealCaret = false) {
+    if (mdToolbarRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(mdToolbarRafId);
+      mdToolbarRafId = null;
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      mdToolbarRafId = requestAnimationFrame(() => {
+        mdToolbarRafId = null;
+        positionFloatingMdToolbar({ revealCaret: Boolean(revealCaret) });
+      });
+    } else {
+      positionFloatingMdToolbar({ revealCaret: Boolean(revealCaret) });
+    }
+  }
+
+  function showFloatingMdToolbar(textarea) {
+    if (!isOwner || !isEditing || !textarea) return;
+    const toolbar = getFloatingMdToolbarEl();
+    if (!toolbar) return;
+
+    const switchedTextarea = activeMarkdownTextarea !== textarea;
+    activeMarkdownTextarea = textarea;
+    if (textarea.classList && textarea.classList.contains('markdown-wysiwyg-editor')) {
+      saveEditorSelection(textarea);
+      updateToolbarActiveStates(textarea);
+    } else {
+      savedMarkdownSelection = {
+        start: typeof textarea.selectionStart === 'number' ? textarea.selectionStart : 0,
+        end: typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : 0,
+      };
+    }
+
+    if (switchedTextarea && toolbar.hidden) {
+      // 重新開啟時若未自訂拖曳則預設貼於輸入框上方
+      mdToolbarCustomPos = null;
+    }
+
+    lastMobileToolbarGeoKey = '';
+    toolbar.hidden = false;
+    positionFloatingMdToolbar({ revealCaret: false });
+  }
+
+  function hideFloatingMdToolbar() {
+    if (mdToolbarRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(mdToolbarRafId);
+      mdToolbarRafId = null;
+    }
+    lastMobileToolbarGeoKey = '';
+    const toolbar = getFloatingMdToolbarEl();
+    if (toolbar) {
+      toolbar.hidden = true;
+      toolbar.classList.remove('is-mobile-docked', 'is-keyboard-open');
+    }
+    if (document.body) {
+      document.body.classList.remove('is-md-editing-mobile');
+    }
+    closeMdColorPopover();
+    closeMdLinkPopover();
+    activeMarkdownTextarea = null;
+    savedEditorRange = null;
+  }
+
+  function setupFloatingMdToolbar() {
+    const toolbar = getFloatingMdToolbarEl();
+    if (!toolbar) return;
+
+    const dragHandle = document.getElementById('md-toolbar-drag-handle');
+    const colorTrigger = document.getElementById('md-color-trigger-btn');
+    const colorPopover = document.getElementById('md-color-popover');
+    const customColorInput = document.getElementById('md-custom-color-input');
+    const applyCustomBtn = document.getElementById('md-color-apply-custom');
+    const clearColorBtn = document.getElementById('md-color-clear-btn');
+    const linkPopover = document.getElementById('md-link-popover');
+    const linkTextInput = document.getElementById('md-link-text-input');
+    const linkUrlInput = document.getElementById('md-link-url-input');
+    const linkApplyBtn = document.getElementById('md-link-apply-btn');
+    const linkRemoveBtn = document.getElementById('md-link-remove-btn');
+    const linkCancelBtn = document.getElementById('md-link-cancel-btn');
+    const liveStatus = document.getElementById('md-toolbar-live-status');
+
+    // 防止工具列操作搶走編輯器選取範圍（允許顏色與連結彈窗原生輸入聚焦）
+    toolbar.addEventListener('mousedown', (e) => {
+      if (e.target.closest('.md-custom-color-input')) {
+        isInteractingWithColorPicker = true;
+        return;
+      }
+      if (e.target.closest('#md-link-popover')) {
+        isInteractingWithLinkPopover = true;
+        return;
+      }
+      e.preventDefault();
+    });
+
+    toolbar.addEventListener('click', (e) => {
+      const formatBtn = e.target.closest('.md-tool-btn[data-format]');
+      if (formatBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMdColorPopover();
+        const fmt = formatBtn.getAttribute('data-format');
+        if (fmt !== 'link' && fmt !== 'image') closeMdLinkPopover();
+        if (activeMarkdownTextarea && fmt) {
+          applyMarkdownFormatting(activeMarkdownTextarea, fmt);
+          positionFloatingMdToolbar({ revealCaret: true });
+        }
+        return;
+      }
+
+      const swatchBtn = e.target.closest('.md-color-swatch');
+      if (swatchBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const color = swatchBtn.getAttribute('data-color');
+        if (customColorInput && color) customColorInput.value = color;
+        if (activeMarkdownTextarea && color) {
+          applyMarkdownColor(activeMarkdownTextarea, color);
+        }
+        closeMdColorPopover();
+        return;
+      }
+    });
+
+    if (colorTrigger && colorPopover) {
+      colorTrigger.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMdLinkPopover();
+        const willOpen = colorPopover.hidden;
+        colorPopover.hidden = !willOpen;
+        colorTrigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        if (willOpen) clampToolbarPopoverPosition(colorPopover, colorTrigger);
+      });
+    }
+
+    if (linkPopover && linkApplyBtn && linkUrlInput) {
+      const submitLinkPopover = () => {
+        if (!activeMarkdownTextarea) { closeMdLinkPopover(); return; }
+        const textVal = linkTextInput ? linkTextInput.value : '';
+        const urlVal = linkUrlInput.value;
+        const mode = mdLinkPopoverMode;
+        const targetEd = activeMarkdownTextarea;
+        closeMdLinkPopover();
+        applyMarkdownFormatting(targetEd, mode, { text: textVal, url: urlVal });
+      };
+
+      linkApplyBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        submitLinkPopover();
+      });
+
+      if (linkRemoveBtn) {
+        linkRemoveBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (activeMarkdownTextarea) {
+            const targetEd = activeMarkdownTextarea;
+            applyMarkdownFormatting(targetEd, 'link', { remove: true });
+          }
+          closeMdLinkPopover();
+        });
+      }
+
+      if (linkCancelBtn) {
+        linkCancelBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          closeMdLinkPopover();
+          if (activeMarkdownTextarea) activeMarkdownTextarea.focus();
+        });
+      }
+
+      [linkTextInput, linkUrlInput].forEach((inp) => {
+        if (!inp) return;
+        inp.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            if (e.isComposing || e.keyCode === 229) return;
+            e.preventDefault();
+            submitLinkPopover();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            closeMdLinkPopover();
+            if (activeMarkdownTextarea) activeMarkdownTextarea.focus();
+          }
+        });
+      });
+    }
+
+    if (customColorInput) {
+      customColorInput.addEventListener('focus', () => {
+        isInteractingWithColorPicker = true;
+      });
+      customColorInput.addEventListener('blur', () => {
+        setTimeout(() => { isInteractingWithColorPicker = false; }, 180);
+      });
+      customColorInput.addEventListener('change', () => {
+        isInteractingWithColorPicker = false;
+        if (activeMarkdownTextarea) {
+          applyMarkdownColor(activeMarkdownTextarea, customColorInput.value);
+          const wItem = activeMarkdownTextarea.closest('.grid-stack-item');
+          const wId = wItem?.getAttribute('gs-id');
+          if (wId) debouncedAutoAdjustWidgetHeight(wId);
+        }
+      });
+    }
+
+    if (applyCustomBtn && customColorInput) {
+      applyCustomBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (activeMarkdownTextarea) {
+          applyMarkdownColor(activeMarkdownTextarea, customColorInput.value);
+          const wItem = activeMarkdownTextarea.closest('.grid-stack-item');
+          const wId = wItem?.getAttribute('gs-id');
+          if (wId) debouncedAutoAdjustWidgetHeight(wId);
+        }
+        closeMdColorPopover();
+      });
+    }
+
+    if (clearColorBtn) {
+      clearColorBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (activeMarkdownTextarea) {
+          applyMarkdownColor(activeMarkdownTextarea, null);
+          const wItem = activeMarkdownTextarea.closest('.grid-stack-item');
+          const wId = wItem?.getAttribute('gs-id');
+          if (wId) debouncedAutoAdjustWidgetHeight(wId);
+        }
+        closeMdColorPopover();
+      });
+    }
+
+    // 電腦端自由拖曳移動工具列 (setPointerCapture + 邊界夾限 + 鍵盤方向鍵移動)
+    if (dragHandle) {
+      let dragOffsetX = 0;
+      let dragOffsetY = 0;
+
+      dragHandle.addEventListener('pointerdown', (e) => {
+        if (isMobileViewport() || e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = toolbar.getBoundingClientRect();
+        dragOffsetX = e.clientX - rect.left;
+        dragOffsetY = e.clientY - rect.top;
+        isDraggingMdToolbar = true;
+        dragHandle.classList.add('is-dragging');
+        if (typeof dragHandle.setPointerCapture === 'function') {
+          try { dragHandle.setPointerCapture(e.pointerId); } catch (err) {}
+        }
+      });
+
+      dragHandle.addEventListener('pointermove', (e) => {
+        if (!isDraggingMdToolbar) return;
+        const clamped = clampMdToolbarPos(e.clientX - dragOffsetX, e.clientY - dragOffsetY);
+        mdToolbarCustomPos = clamped;
+        toolbar.style.left = `${Math.round(clamped.left)}px`;
+        toolbar.style.top = `${Math.round(clamped.top)}px`;
+      });
+
+      const endToolbarDrag = () => {
+        if (!isDraggingMdToolbar) return;
+        isDraggingMdToolbar = false;
+        dragHandle.classList.remove('is-dragging');
+        if (liveStatus) {
+          liveStatus.textContent = '工具列位置已更新';
+          setTimeout(() => { liveStatus.textContent = ''; }, 1000);
+        }
+        if (activeMarkdownTextarea) activeMarkdownTextarea.focus();
+      };
+
+      dragHandle.addEventListener('pointerup', endToolbarDrag);
+      dragHandle.addEventListener('pointercancel', endToolbarDrag);
+      dragHandle.addEventListener('lostpointercapture', endToolbarDrag);
+
+      dragHandle.addEventListener('dblclick', (e) => {
+        if (isMobileViewport()) return;
+        e.preventDefault();
+        mdToolbarCustomPos = null;
+        positionFloatingMdToolbar();
+        if (liveStatus) {
+          liveStatus.textContent = '已重設工具列至輸入框上方';
+          setTimeout(() => { liveStatus.textContent = ''; }, 1000);
+        }
+      });
+
+      dragHandle.addEventListener('keydown', (e) => {
+        if (isMobileViewport()) return;
+        const step = 16;
+        let dx = 0;
+        let dy = 0;
+        if (e.key === 'ArrowLeft') dx = -step;
+        else if (e.key === 'ArrowRight') dx = step;
+        else if (e.key === 'ArrowUp') dy = -step;
+        else if (e.key === 'ArrowDown') dy = step;
+        else return;
+        e.preventDefault();
+        const rect = toolbar.getBoundingClientRect();
+        const clamped = clampMdToolbarPos(rect.left + dx, rect.top + dy);
+        mdToolbarCustomPos = clamped;
+        toolbar.style.left = `${Math.round(clamped.left)}px`;
+        toolbar.style.top = `${Math.round(clamped.top)}px`;
+      });
+    }
+
+    // 鍵盤左右導覽工具列按鈕（支援 focusgroup 與舊瀏覽器 roving-tabindex 回退）
+    const roleBar = document.getElementById('floating-md-toolbar-role');
+    if (roleBar) {
+      // 不支援原生 scroll-driven animation 時，透過類別提供左右邊緣淡出捲動提示回退
+      const supportsScrollTimeline =
+        typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('animation-timeline', 'scroll()');
+      if (!supportsScrollTimeline) {
+        mdToolbarScrollSyncFn = () => {
+          const maxScroll = Math.max(0, (roleBar.scrollWidth || 0) - (roleBar.clientWidth || 0));
+          const left = roleBar.scrollLeft || 0;
+          roleBar.classList.toggle('more-start', maxScroll > 2 && left > 2);
+          roleBar.classList.toggle('more-end', maxScroll > 2 && left < maxScroll - 2);
+        };
+        roleBar.addEventListener('scroll', mdToolbarScrollSyncFn, { passive: true });
+      }
+    }
+    if (roleBar && !(typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype)) {
+      const toolItems = Array.from(roleBar.querySelectorAll('.md-tool-btn'));
+      toolItems.forEach((btn, idx) => { btn.tabIndex = idx === 0 ? 0 : -1; });
+      roleBar.addEventListener('focusin', (e) => {
+        const btn = e.target.closest('.md-tool-btn');
+        if (btn && toolItems.includes(btn)) {
+          toolItems.forEach((b) => { b.tabIndex = b === btn ? 0 : -1; });
+        }
+      });
+      roleBar.addEventListener('keydown', (e) => {
+        const toolBtn = e.target.closest('.md-tool-btn');
+        if (!toolBtn) return;
+        const items = Array.from(roleBar.querySelectorAll('.md-tool-btn'));
+        const idx = items.indexOf(toolBtn);
+        if (idx === -1) return;
+        const rtl = typeof getComputedStyle === 'function' && getComputedStyle(roleBar).direction === 'rtl';
+        let nextIdx = null;
+        if (e.key === 'ArrowRight') nextIdx = (idx + (rtl ? -1 : 1) + items.length) % items.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx + (rtl ? 1 : -1) + items.length) % items.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = items.length - 1;
+        if (nextIdx !== null) {
+          e.preventDefault();
+          items[nextIdx].focus();
+        }
+      });
+    }
+
+    // 追蹤手機觸控滑動狀態，滑動過程禁止主動 scrollBy 搶奪畫面
+    window.addEventListener('touchstart', () => {
+      isUserTouchingViewport = true;
+      if (touchEndResetTimer) {
+        clearTimeout(touchEndResetTimer);
+        touchEndResetTimer = null;
+      }
+    }, { passive: true });
+    ['touchend', 'touchcancel'].forEach((evName) => {
+      window.addEventListener(evName, () => {
+        if (touchEndResetTimer) clearTimeout(touchEndResetTimer);
+        touchEndResetTimer = setTimeout(() => {
+          isUserTouchingViewport = false;
+          touchEndResetTimer = null;
+        }, 120);
+      }, { passive: true });
+    });
+
+    // 手機與電腦視窗／軟鍵盤尺寸變動時同步定位（scroll 事件絕不觸發游標強制捲動）
+    if (window.visualViewport) {
+      let prevVvHeight = window.visualViewport.height || window.innerHeight || 0;
+      window.visualViewport.addEventListener('resize', () => {
+        const curVvHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+        const kbJustOpened = (prevVvHeight - curVvHeight) > 80;
+        prevVvHeight = curVvHeight;
+        schedulePositionFloatingMdToolbar(kbJustOpened);
+      });
+      window.visualViewport.addEventListener('scroll', () => {
+        schedulePositionFloatingMdToolbar(false);
+      });
+    }
+    window.addEventListener('scroll', () => {
+      if (!toolbar.hidden && !isDraggingMdToolbar && (!mdToolbarCustomPos || isMobileViewport())) {
+        schedulePositionFloatingMdToolbar(false);
+      }
+    }, { passive: true });
+    window.addEventListener('resize', () => {
+      schedulePositionFloatingMdToolbar(false);
+    });
+
+    document.addEventListener('mousedown', (e) => {
+      if (toolbar.hidden) return;
+      if (toolbar.contains(e.target)) return;
+      if (e.target && typeof e.target.closest === 'function' && e.target.closest('[data-markdown-input="true"]')) {
+        closeMdColorPopover();
+        closeMdLinkPopover();
+        return;
+      }
+      hideFloatingMdToolbar();
+    });
   }
 
   // ==================== 2.7 社群平台圖示庫 (支援 Threads, Spotify, GitHub, YouTube, Discord 等) ====================
@@ -480,19 +2655,19 @@
     }
   }
 
-  // 檢驗指定 Y 切點是否合法（切點絕不可切過任何卡片內部，且上下兩側均需有卡片）
-  function isValidHorizontalCut(cutY, widgetsList) {
-    if (cutY <= 0) return false;
+  // 檢驗指定 Y 切點是否仍可保留（切點絕不可切過任何卡片內部，且上下兩側均需有卡片）
+  function canKeepHorizontalSplit(cutY, widgetsList) {
+    if (!Number.isFinite(cutY) || cutY <= 0) return false;
     const slicesThrough = widgetsList.some((w) => {
       const wy = w.y !== undefined ? Number(w.y) : 0;
-      const wh = Number(w.h) || 2;
+      const wh = Number(w.h) || 8;
       return wy < cutY && (wy + wh) > cutY;
     });
     if (slicesThrough) return false;
 
     const hasAbove = widgetsList.some((w) => {
       const wy = w.y !== undefined ? Number(w.y) : 0;
-      const wh = Number(w.h) || 2;
+      const wh = Number(w.h) || 8;
       return (wy + wh) <= cutY;
     });
     const hasBelow = widgetsList.some((w) => {
@@ -503,12 +2678,142 @@
     return hasAbove && hasBelow;
   }
 
-  // 檢驗指定 X 切點是否合法（切點絕不可切過該範圍內任何卡片內部，且左右兩側均需有卡片）
-  function isValidVerticalCut(cutX, bandWidgets, minY = 0, maxY = 9999) {
-    if (cutX <= 0 || cutX >= 12) return false;
+  // 檢驗指定 Y 切點是否「同一水平線上的區塊上下邊界皆對齊」，僅在對齊時觸發水平裁切提示
+  // 回傳 { minCol, maxCol } 或 null
+  function isAlignedHorizontalCut(cutY, widgetsList, activeSplits = []) {
+    if (!canKeepHorizontalSplit(cutY, widgetsList)) return null;
+
+    const sortedSplits = Array.isArray(activeSplits)
+      ? activeSplits.map(Number).filter((s) => !isNaN(s) && s > 0).sort((a, b) => a - b)
+      : [];
+
+    let prevSplit = 0;
+    let nextSplit = Infinity;
+    for (let i = 0; i < sortedSplits.length; i++) {
+      const s = sortedSplits[i];
+      if (s < cutY) prevSplit = s;
+      else if (s > cutY) {
+        nextSplit = s;
+        break;
+      }
+    }
+
+    const above = widgetsList.filter((w) => {
+      const wy = w.y !== undefined ? Number(w.y) : 0;
+      const wh = Number(w.h) || 8;
+      return wy >= prevSplit && (wy + wh) <= cutY;
+    });
+    const below = widgetsList.filter((w) => {
+      const wy = w.y !== undefined ? Number(w.y) : 0;
+      return wy >= cutY && wy < nextSplit;
+    });
+
+    const touchingAbove = above.filter((w) => {
+      const wy = w.y !== undefined ? Number(w.y) : 0;
+      const wh = Number(w.h) || 8;
+      return (wy + wh) === cutY;
+    });
+    const touchingBelow = below.filter((w) => (w.y !== undefined ? Number(w.y) : 0) === cutY);
+
+    if (touchingAbove.length === 0 || touchingBelow.length === 0) return null;
+
+    // 1. 建立 cutY 上方 Y 軸重疊連通叢集，確保叢集內每個已佔用欄位的最底緣都精準對齊 cutY
+    const upperSet = new Set(touchingAbove);
+    let upperMinY = Math.min(...touchingAbove.map((w) => (w.y !== undefined ? Number(w.y) : 0)));
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      above.forEach((w) => {
+        if (upperSet.has(w)) return;
+        const wy = w.y !== undefined ? Number(w.y) : 0;
+        const wh = Number(w.h) || 8;
+        if ((wy + wh) > upperMinY) {
+          upperSet.add(w);
+          if (wy < upperMinY) {
+            upperMinY = wy;
+          }
+          expanded = true;
+        }
+      });
+    }
+
+    const upperColBottom = new Map();
+    upperSet.forEach((w) => {
+      const wx = Math.max(0, Math.min(11, Number(w.x) || 0));
+      const ww = Math.max(1, Math.min(12 - wx, Number(w.w) || 1));
+      const wy = w.y !== undefined ? Number(w.y) : 0;
+      const wh = Number(w.h) || 8;
+      const bottom = wy + wh;
+      for (let c = wx; c < wx + ww; c++) {
+        const prev = upperColBottom.get(c);
+        if (prev === undefined || bottom > prev) {
+          upperColBottom.set(c, bottom);
+        }
+      }
+    });
+    for (const bottom of upperColBottom.values()) {
+      if (bottom !== cutY) return null;
+    }
+
+    // 2. 建立 cutY 下方 Y 軸重疊連通叢集，確保叢集內每個已佔用欄位的最頂緣都精準對齊 cutY
+    const lowerSet = new Set(touchingBelow);
+    let lowerMaxY = Math.max(...touchingBelow.map((w) => (w.y !== undefined ? Number(w.y) : 0) + (Number(w.h) || 8)));
+    expanded = true;
+    while (expanded) {
+      expanded = false;
+      below.forEach((w) => {
+        if (lowerSet.has(w)) return;
+        const wy = w.y !== undefined ? Number(w.y) : 0;
+        const wh = Number(w.h) || 8;
+        if (wy < lowerMaxY) {
+          lowerSet.add(w);
+          if ((wy + wh) > lowerMaxY) {
+            lowerMaxY = wy + wh;
+          }
+          expanded = true;
+        }
+      });
+    }
+
+    const lowerColTop = new Map();
+    lowerSet.forEach((w) => {
+      const wx = Math.max(0, Math.min(11, Number(w.x) || 0));
+      const ww = Math.max(1, Math.min(12 - wx, Number(w.w) || 1));
+      const wy = w.y !== undefined ? Number(w.y) : 0;
+      for (let c = wx; c < wx + ww; c++) {
+        const prev = lowerColTop.get(c);
+        if (prev === undefined || wy < prev) {
+          lowerColTop.set(c, wy);
+        }
+      }
+    });
+    for (const top of lowerColTop.values()) {
+      if (top !== cutY) return null;
+    }
+
+    // 3. 上下對齊區塊必須至少共享一個垂直欄位
+    let hasSharedCol = false;
+    for (const col of upperColBottom.keys()) {
+      if (lowerColTop.has(col)) {
+        hasSharedCol = true;
+        break;
+      }
+    }
+    if (!hasSharedCol) return null;
+
+    const allCols = [...upperColBottom.keys(), ...lowerColTop.keys()];
+    return {
+      minCol: Math.min(...allCols),
+      maxCol: Math.max(...allCols) + 1,
+    };
+  }
+
+  // 檢驗指定 X 切點是否仍可保留（切點絕不可切過該區段內任何卡片內部，且左右兩側均需有卡片）
+  function canKeepVerticalSplit(cutX, bandWidgets, minY = 0, maxY = 9999) {
+    if (!Number.isFinite(cutX) || cutX <= 0 || cutX >= 12) return false;
     const relevantWidgets = bandWidgets.filter((w) => {
       const wy = w.y !== undefined ? Number(w.y) : 0;
-      const wh = Number(w.h) || 2;
+      const wh = Number(w.h) || 8;
       return wy < maxY && (wy + wh) > minY;
     });
     if (relevantWidgets.length < 2) return false;
@@ -533,6 +2838,77 @@
     return hasLeft && hasRight;
   }
 
+  // 檢驗指定 X 切點是否「同一垂直線上的左右區塊邊界皆對齊」，僅在對齊時觸發垂直裁切提示
+  function isAlignedVerticalCut(cutX, bandWidgets) {
+    if (!Array.isArray(bandWidgets) || bandWidgets.length < 2) return false;
+    if (!canKeepVerticalSplit(cutX, bandWidgets)) return false;
+
+    const bandMinY = Math.min(...bandWidgets.map((w) => (w.y !== undefined ? Number(w.y) : 0)));
+    const bandMaxY = Math.max(...bandWidgets.map((w) => (w.y !== undefined ? Number(w.y) : 0) + (Number(w.h) || 8)));
+    if (bandMaxY <= bandMinY) return false;
+
+    const leftWidgets = bandWidgets.filter((w) => ((w.x !== undefined ? Number(w.x) : 0) + (Number(w.w) || 1)) <= cutX);
+    const rightWidgets = bandWidgets.filter((w) => (w.x !== undefined ? Number(w.x) : 0) >= cutX);
+
+    if (leftWidgets.length === 0 || rightWidgets.length === 0) return false;
+
+    // 在區段每一列整數高度內，左右兩側都必須緊貼 cutX，不可有缺口、空行或寬度參差
+    for (let r = bandMinY; r < bandMaxY; r++) {
+      const lRow = leftWidgets.filter((w) => {
+        const wy = w.y !== undefined ? Number(w.y) : 0;
+        const wh = Number(w.h) || 8;
+        return wy <= r && (wy + wh) > r;
+      });
+      const rRow = rightWidgets.filter((w) => {
+        const wy = w.y !== undefined ? Number(w.y) : 0;
+        const wh = Number(w.h) || 8;
+        return wy <= r && (wy + wh) > r;
+      });
+      if (lRow.length === 0 || rRow.length === 0) return false;
+
+      const maxLeftRight = Math.max(...lRow.map((w) => (w.x !== undefined ? Number(w.x) : 0) + (Number(w.w) || 1)));
+      const minRightLeft = Math.min(...rRow.map((w) => (w.x !== undefined ? Number(w.x) : 0)));
+      if (maxLeftRight !== cutX || minRightLeft !== cutX) return false;
+    }
+
+    // 確認左右兩側各涵蓋欄位的頂邊與底邊亦完整對齊區段上下界，避免單側內部不齊造成錯切
+    const leftBounds = new Map();
+    leftWidgets.forEach((w) => {
+      const wx = Math.max(0, Math.min(11, Number(w.x) || 0));
+      const ww = Math.max(1, Math.min(12 - wx, Number(w.w) || 1));
+      const wy = w.y !== undefined ? Number(w.y) : 0;
+      const wh = Number(w.h) || 8;
+      for (let c = wx; c < wx + ww; c++) {
+        const cur = leftBounds.get(c) || { top: Infinity, bottom: -Infinity };
+        cur.top = Math.min(cur.top, wy);
+        cur.bottom = Math.max(cur.bottom, wy + wh);
+        leftBounds.set(c, cur);
+      }
+    });
+    for (const b of leftBounds.values()) {
+      if (b.top !== bandMinY || b.bottom !== bandMaxY) return false;
+    }
+
+    const rightBounds = new Map();
+    rightWidgets.forEach((w) => {
+      const wx = Math.max(0, Math.min(11, Number(w.x) || 0));
+      const ww = Math.max(1, Math.min(12 - wx, Number(w.w) || 1));
+      const wy = w.y !== undefined ? Number(w.y) : 0;
+      const wh = Number(w.h) || 8;
+      for (let c = wx; c < wx + ww; c++) {
+        const cur = rightBounds.get(c) || { top: Infinity, bottom: -Infinity };
+        cur.top = Math.min(cur.top, wy);
+        cur.bottom = Math.max(cur.bottom, wy + wh);
+        rightBounds.set(c, cur);
+      }
+    });
+    for (const b of rightBounds.values()) {
+      if (b.top !== bandMinY || b.bottom !== bandMaxY) return false;
+    }
+
+    return true;
+  }
+
   // 預覽/瀏覽模式：計算區塊內每張卡片的實際高度與因上方卡片留白而需上移的距離，消除卡片間與底部的無效空白
   let viewBottomById = {};
 
@@ -540,7 +2916,7 @@
     const px = {};
     const slack = {};
     inBand.forEach((w) => {
-      const wh = Number(w.h) || 2;
+      const wh = Number(w.h) || 8;
       let hPx = wh * cellHeight;
       if (isAutoHeightCard(w) && (!onlySocial || w.type === 'social_link')) {
         const nodeEl = document.querySelector('.grid-stack-item[gs-id="' + w.id + '"]');
@@ -628,34 +3004,25 @@
     const itemElMap = new Map();
     document.querySelectorAll('.grid-stack-item[gs-id]').forEach((el) => {
       el.style.height = '';
+      const contentEl = el.querySelector('.grid-stack-item-content');
+      if (contentEl) {
+        contentEl.style.left = '';
+        contentEl.style.right = '';
+      }
       itemElMap.set(el.getAttribute('gs-id'), el);
     });
 
-    // 編輯模式：社群連結卡片外框高度隨連結編輯區域縮放 (格位不變，僅外框貼合內容，不影響拖曳座標)
-    if (isEditing) {
-      activeWidgets.forEach((w) => {
-        if (w.type !== 'social_link') return;
-        const el = itemElMap.get(String(w.id));
-        if (!el) return;
-        const need = Math.ceil(getWidgetActualContentHeight(w, el) + 18 + 8);
-        if (need > 0 && need < (Number(w.h) || 2) * 95) {
-          el.style.height = need + 'px';
-        }
-      });
-    }
-
     viewBottomById = {};
-    const cellHeight = 95; // 緊湊型網格單元高度 (縮小空白區域)
-    const pad = 12; // 增加各區塊左右預留空間 (12px 呼吸感)
+    const cellHeight = GRID_CELL_HEIGHT; // 24px 精細垂直網格單元高度 (大幅減少留白)
     const sectionGap = 24; // 官網其他分頁標準區塊間距 (24px)
 
-    // 自動過濾任何穿透卡片內部的非法切點
+    // 自動過濾任何穿透卡片內部的非法切點 (保留已分離且仍合法的切點)
     if (!Array.isArray(themeConfig.section_splits)) {
       themeConfig.section_splits = [];
     }
     themeConfig.section_splits = themeConfig.section_splits
       .map(Number)
-      .filter((y) => !isNaN(y) && isValidHorizontalCut(y, activeWidgets));
+      .filter((y) => !isNaN(y) && canKeepHorizontalSplit(y, activeWidgets));
     themeConfig.section_splits.sort((a, b) => a - b);
 
     const splits = themeConfig.section_splits;
@@ -676,14 +3043,15 @@
       curY = splitY;
     });
 
-    const maxAllY = Math.max(...activeWidgets.map((w) => (w.y || 0) + (w.h || 2)), curY);
+    const maxAllY = Math.max(...activeWidgets.map((w) => (w.y || 0) + (w.h || 8)), curY);
     if (maxAllY > curY) {
       yBands.push({ startY: curY, endY: maxAllY + 1 });
     }
 
-    // 預覽與瀏覽模式：裁掉區塊底部因網格單位化而產生的無效空白 (自適應高度卡片依實際內容高度計算)
+    // 預覽與瀏覽模式：裁掉區塊底部因網格單位化而產生的無效空白；編輯模式嚴格鎖定網格座標，杜絕錯位
     let cumulativeTrimPx = 0;
     const bandTrimTotals = [];
+    const normalizedSplitsX = [];
     const backdropFrag = document.createDocumentFragment();
     let maxBackdropBottomPx = 0;
 
@@ -697,42 +3065,40 @@
       if (inBand.length === 0) return;
 
       const minY = Math.min(...inBand.map((w) => (w.y !== undefined ? w.y : 0)));
-      const maxY = Math.max(...inBand.map((w) => (w.y !== undefined ? w.y : 0) + (w.h || 2)));
+      const maxY = Math.max(...inBand.map((w) => (w.y !== undefined ? w.y : 0) + (w.h || 8)));
 
       // 背板上下高度精準貼合該區塊所有卡片，內部卡片透過 inset: 5px 自然形成 5px 內縮邊距，絕不超出背板
-      const bandShiftBefore = cumulativeTrimPx;
+      const bandShiftBefore = isEditing ? 0 : cumulativeTrimPx;
       const topPx = minY * cellHeight + (bandIdx * sectionGap) - bandShiftBefore;
-      let heightPx = Math.max(70, (maxY - minY) * cellHeight);
+      const rawBandHeightPx = Math.max(48, (maxY - minY) * cellHeight);
+      let heightPx = rawBandHeightPx;
       let bandTrim = 0;
       let bandLayout = null;
-      {
-        // 編輯模式僅社群連結卡片貼合內容；預覽/瀏覽模式所有自適應卡片貼合內容；卡片間空隙一律向上吸附
-        bandLayout = computeBandLayout(inBand, minY, cellHeight, isEditing);
-        const actualBandPx = bandLayout.bandPx;
-        if (actualBandPx > 0) {
-          bandTrim = heightPx - Math.max(70, actualBandPx);
-          heightPx -= bandTrim;
-        }
-      }
-      cumulativeTrimPx += bandTrim;
-      bandTrimTotals[bandIdx] = cumulativeTrimPx;
-      if (topPx + heightPx > maxBackdropBottomPx) {
-        maxBackdropBottomPx = topPx + heightPx;
-      }
 
       // 檢查此 Band 是否有啟用的左右向垂直分離 (X Splits)，並嚴格過濾不可切過卡片內部
       const bandActiveSplitsX = splitsX.filter((key) => {
-        const parts = key.split('_');
+        const parts = String(key).split('_');
         const cutY = parseInt(parts[1], 10);
         return !isNaN(cutY) && (cutY === band.startY || cutY === minY || (cutY >= band.startY && cutY < band.endY));
       });
-      const splitCols = bandActiveSplitsX
-        .map((k) => parseInt(k.split('_')[0], 10))
-        .filter((x) => !isNaN(x) && x > 0 && x < 12 && isValidVerticalCut(x, inBand, minY, maxY));
+      const splitCols = [...new Set(
+        bandActiveSplitsX
+          .map((k) => parseInt(String(k).split('_')[0], 10))
+          .filter((x) => !isNaN(x) && x > 0 && x < 12 && canKeepVerticalSplit(x, inBand, minY, maxY))
+      )].sort((a, b) => a - b);
+
+      splitCols.forEach((x) => {
+        const normKey = `${x}_${minY}`;
+        if (!normalizedSplitsX.includes(normKey)) {
+          normalizedSplitsX.push(normKey);
+        }
+      });
 
       if (splitCols.length > 0) {
         // 存在左右分離：切分為多個獨立玻璃背板，間隔 24px (官網規範)
-        const colCuts = [0, ...splitCols.sort((a, b) => a - b), 12];
+        const colCuts = [0, ...splitCols, 12];
+        let maxSubBandBottomPx = 0;
+
         for (let i = 0; i < colCuts.length - 1; i++) {
           const startCol = colCuts[i];
           const endCol = colCuts[i + 1];
@@ -745,6 +3111,24 @@
           // 背板寬度與位置精確對齊區塊內所有卡片實際涵蓋的欄位
           const minCol = Math.min(...widgetsInColBand.map((w) => (w.x !== undefined ? Number(w.x) : 0)));
           const maxCol = Math.max(...widgetsInColBand.map((w) => (w.x !== undefined ? Number(w.x) : 0) + (Number(w.w) || 1)));
+          const colMinY = Math.min(...widgetsInColBand.map((w) => (w.y !== undefined ? Number(w.y) : 0)));
+          const colMaxY = Math.max(...widgetsInColBand.map((w) => (w.y !== undefined ? Number(w.y) : 0) + (Number(w.h) || 8)));
+
+          const colTopPx = colMinY * cellHeight + (bandIdx * sectionGap) - bandShiftBefore;
+          let colHeightPx = Math.max(48, (colMaxY - colMinY) * cellHeight);
+          let colLayout = null;
+          if (!isEditing) {
+            colLayout = computeBandLayout(widgetsInColBand, colMinY, cellHeight, false);
+            if (colLayout.bandPx > 0) {
+              colHeightPx = Math.max(48, colLayout.bandPx);
+            }
+          }
+
+          const relBottom = (colMinY - minY) * cellHeight + colHeightPx;
+          if (relBottom > maxSubBandBottomPx) maxSubBandBottomPx = relBottom;
+          if (colTopPx + colHeightPx > maxBackdropBottomPx) {
+            maxBackdropBottomPx = colTopPx + colHeightPx;
+          }
 
           const leftPercent = (minCol / 12) * 100;
           const widthPercent = ((maxCol - minCol) / 12) * 100;
@@ -754,63 +3138,96 @@
 
           const backdrop = document.createElement('div');
           backdrop.className = 'grid-section-glass-backdrop';
-          backdrop.style.top = `${topPx}px`;
-          backdrop.style.height = `${heightPx}px`;
+          backdrop.style.top = `${colTopPx}px`;
+          backdrop.style.height = `${colHeightPx}px`;
           backdrop.style.left = `calc(${leftPercent}% + ${leftOffset}px)`;
           backdrop.style.width = `calc(${widthPercent}% - ${leftOffset + rightOffset}px)`;
           backdropFrag.appendChild(backdrop);
 
+          const subCols = Math.max(1, maxCol - minCol);
           widgetsInColBand.forEach((w) => {
             const itemEl = itemElMap.get(String(w.id));
             if (itemEl) {
-              const ty = (bandIdx > 0 ? bandIdx * sectionGap : 0) - bandShiftBefore - (bandLayout ? (bandLayout.shift[w.id] || 0) : 0);
-              if (bandLayout && bandLayout.px[w.id] < (Number(w.h) || 2) * cellHeight) itemEl.style.height = bandLayout.px[w.id] + 'px';
-              viewBottomById[w.id] = (Number(w.y) || 0) * cellHeight + ty + (bandLayout ? bandLayout.px[w.id] : (Number(w.h) || 2) * cellHeight);
-              const tx = (minCol > 0 && splitCols.includes(minCol)) ? 12 : ((maxCol < 12 && splitCols.includes(maxCol)) ? -12 : 0);
-              const transforms = [];
-              if (ty) transforms.push(`translateY(${ty}px)`);
-              if (tx) transforms.push(`translateX(${tx}px)`);
-              itemEl.style.transform = transforms.join(' ');
+              const ty = (bandIdx > 0 ? bandIdx * sectionGap : 0) - bandShiftBefore - (colLayout ? (colLayout.shift[w.id] || 0) : 0);
+              const wPxHeight = colLayout ? colLayout.px[w.id] : (Number(w.h) || 8) * cellHeight;
+              if (!isEditing && colLayout && colLayout.px[w.id] < (Number(w.h) || 8) * cellHeight) {
+                itemEl.style.height = colLayout.px[w.id] + 'px';
+              }
+              viewBottomById[w.id] = (Number(w.y) || 0) * cellHeight + ty + wPxHeight;
+              itemEl.style.transform = ty ? `translateY(${ty}px)` : '';
+
+              // 水平定位改用內容區 left/right 內縮偏移，維持背板 5px 邊距且絕不推出畫布外
+              const contentEl = itemEl.querySelector('.grid-stack-item-content');
+              if (contentEl && (leftOffset > 0 || rightOffset > 0)) {
+                const wx = w.x !== undefined ? Number(w.x) : 0;
+                const ww = Number(w.w) || 1;
+                const deltaStart = leftOffset + ((wx - minCol) / subCols) * (-leftOffset - rightOffset);
+                const deltaEnd = leftOffset + (((wx + ww) - minCol) / subCols) * (-leftOffset - rightOffset);
+                contentEl.style.left = `${5 + Math.round(deltaStart)}px`;
+                contentEl.style.right = `${5 - Math.round(deltaEnd)}px`;
+              }
             }
           });
         }
+
+        if (!isEditing && maxSubBandBottomPx > 0) {
+          bandTrim = rawBandHeightPx - Math.max(48, maxSubBandBottomPx);
+        }
+        cumulativeTrimPx += bandTrim;
+        bandTrimTotals[bandIdx] = cumulativeTrimPx;
       } else {
         // 未分離：連成單一液態玻璃無縫大背板，背板寬度精準對齊區塊內所有卡片實際涵蓋的欄位寬度
+        if (!isEditing) {
+          bandLayout = computeBandLayout(inBand, minY, cellHeight, false);
+          const actualBandPx = bandLayout.bandPx;
+          if (actualBandPx > 0) {
+            bandTrim = rawBandHeightPx - Math.max(48, actualBandPx);
+            heightPx -= bandTrim;
+          }
+        }
+        cumulativeTrimPx += bandTrim;
+        bandTrimTotals[bandIdx] = cumulativeTrimPx;
+        if (topPx + heightPx > maxBackdropBottomPx) {
+          maxBackdropBottomPx = topPx + heightPx;
+        }
+
         const minCol = Math.min(...inBand.map((w) => (w.x !== undefined ? Number(w.x) : 0)));
         const maxCol = Math.max(...inBand.map((w) => (w.x !== undefined ? Number(w.x) : 0) + (Number(w.w) || 1)));
 
         const leftPercent = (minCol / 12) * 100;
         const widthPercent = ((maxCol - minCol) / 12) * 100;
 
-        const leftOffset = 0;
-        const rightOffset = 0;
-
         const backdrop = document.createElement('div');
         backdrop.className = 'grid-section-glass-backdrop';
         backdrop.style.top = `${topPx}px`;
         backdrop.style.height = `${heightPx}px`;
-        backdrop.style.left = `calc(${leftPercent}% + ${leftOffset}px)`;
-        backdrop.style.width = `calc(${widthPercent}% - ${leftOffset + rightOffset}px)`;
+        backdrop.style.left = `${leftPercent}%`;
+        backdrop.style.width = `${widthPercent}%`;
         backdropFrag.appendChild(backdrop);
 
         inBand.forEach((w) => {
           const itemEl = itemElMap.get(String(w.id));
           if (itemEl) {
             const tyAll = (bandIdx > 0 ? bandIdx * sectionGap : 0) - bandShiftBefore - (bandLayout ? (bandLayout.shift[w.id] || 0) : 0);
-            if (bandLayout && bandLayout.px[w.id] < (Number(w.h) || 2) * cellHeight) itemEl.style.height = bandLayout.px[w.id] + 'px';
-            viewBottomById[w.id] = (Number(w.y) || 0) * cellHeight + tyAll + (bandLayout ? bandLayout.px[w.id] : (Number(w.h) || 2) * cellHeight);
+            const wPxHeight = bandLayout ? bandLayout.px[w.id] : (Number(w.h) || 8) * cellHeight;
+            if (!isEditing && bandLayout && bandLayout.px[w.id] < (Number(w.h) || 8) * cellHeight) {
+              itemEl.style.height = bandLayout.px[w.id] + 'px';
+            }
+            viewBottomById[w.id] = (Number(w.y) || 0) * cellHeight + tyAll + wPxHeight;
             itemEl.style.transform = tyAll ? `translateY(${tyAll}px)` : '';
           }
         });
       }
     });
 
+    themeConfig.section_splits_x = normalizedSplitsX;
+
     backdropContainer.appendChild(backdropFrag);
 
     // 動態確保網格與編輯容器高度完整包覆所有平移卡片，杜絕下方界線超出或裁切問題
     let maxContentBottomPx = maxBackdropBottomPx;
     activeWidgets.forEach((w) => {
-      const b = viewBottomById[w.id] !== undefined ? viewBottomById[w.id] : (((Number(w.y) || 0) + (Number(w.h) || 2)) * cellHeight);
+      const b = viewBottomById[w.id] !== undefined ? viewBottomById[w.id] : (((Number(w.y) || 0) + (Number(w.h) || 8)) * cellHeight);
       if (b > maxContentBottomPx) {
         maxContentBottomPx = b;
       }
@@ -846,45 +3263,63 @@
     const currentSplits = themeConfig.section_splits || [];
     const currentSplitsX = Array.isArray(themeConfig.section_splits_x) ? themeConfig.section_splits_x : [];
     const scissorFrag = document.createDocumentFragment();
+    const horizontalSeamCenters = [];
 
-    // 1. 渲染上下向（水平）剪刀按鈕 (僅在合法且不穿透卡片的邊界處渲染)
-    const possibleY = new Set();
+    // 1. 渲染上下向（水平）剪刀按鈕：
+    //    - 未分離處：僅在「同一水平線上的上下區塊邊界皆對齊」時觸發提示
+    //    - 已分離處：只要不穿透卡片即可保留「合併區塊」控制項
+    const horizontalCuts = new Map();
     activeWidgets.forEach((w) => {
-      const bottomY = (w.y !== undefined ? Number(w.y) : 0) + (Number(w.h) || 2);
-      if (isValidHorizontalCut(bottomY, activeWidgets)) {
-        possibleY.add(bottomY);
+      const bottomY = (w.y !== undefined ? Number(w.y) : 0) + (Number(w.h) || 8);
+      if (currentSplits.includes(bottomY)) {
+        if (canKeepHorizontalSplit(bottomY, activeWidgets)) {
+          horizontalCuts.set(bottomY, { minCol: 0, maxCol: 12 });
+        }
+      } else {
+        const aligned = isAlignedHorizontalCut(bottomY, activeWidgets, currentSplits);
+        if (aligned) {
+          horizontalCuts.set(bottomY, aligned);
+        }
       }
     });
     currentSplits.forEach((s) => {
-      if (isValidHorizontalCut(s, activeWidgets)) {
-        possibleY.add(s);
+      if (!horizontalCuts.has(s) && canKeepHorizontalSplit(s, activeWidgets)) {
+        horizontalCuts.set(s, { minCol: 0, maxCol: 12 });
       }
     });
 
-    possibleY.forEach((cutY) => {
-      const isSplit = currentSplits.includes(cutY);
-      const priorSplits = currentSplits.filter((s) => s < cutY).length;
-      let topPx = cutY * cellHeight + (priorSplits * sectionGap) - 12;
-      const touching = activeWidgets.filter((w) => (Number(w.y) || 0) + (Number(w.h) || 2) === cutY && viewBottomById[w.id] !== undefined);
-      if (touching.length > 0) {
-        topPx = Math.max(...touching.map((w) => viewBottomById[w.id])) - 12;
-      }
+    [...horizontalCuts.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .forEach(([cutY, range]) => {
+        const isSplit = currentSplits.includes(cutY);
+        const priorSplits = currentSplits.filter((s) => s < cutY).length;
+        const seamY = cutY * cellHeight + (priorSplits * sectionGap);
+        // 已分離時精準置於 24px 間距中央；未分離時置於上下區塊接縫正中央
+        const topPx = isSplit ? (seamY + (sectionGap / 2) - 12) : (seamY - 12);
+        horizontalSeamCenters.push(topPx + 12);
 
-      const bar = document.createElement('div');
-      bar.className = 'section-scissor-bar' + (isSplit ? ' is-split' : '');
-      bar.style.top = `${topPx}px`;
+        const leftPercent = (range.minCol / 12) * 100;
+        const widthPercent = ((range.maxCol - range.minCol) / 12) * 100;
 
-      bar.innerHTML = `
-        <button type="button" class="btn-scissor-split ${isSplit ? 'is-split' : ''}" data-cut-y="${cutY}" data-cut-dir="h" title="${isSplit ? '點擊合併上下區塊' : '點擊在此分離上下區塊 (官網 24px 間距)'}">
-          <svg viewBox="0 0 24 24" class="scissor-svg"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" y1="4" x2="8.12" y2="15.88"></line><line x1="14.47" y1="14.48" x2="20" y2="20"></line><line x1="8.12" y1="8.12" x2="12" y2="12"></line></svg>
-          <span>${isSplit ? '合併區塊' : '分離區塊'}</span>
-        </button>
-      `;
+        const bar = document.createElement('div');
+        bar.className = 'section-scissor-bar' + (isSplit ? ' is-split' : '');
+        bar.style.top = `${topPx}px`;
+        bar.style.left = `${leftPercent}%`;
+        bar.style.width = `${widthPercent}%`;
 
-      scissorFrag.appendChild(bar);
-    });
+        bar.innerHTML = `
+          <button type="button" class="btn-scissor-split ${isSplit ? 'is-split' : ''}" data-cut-y="${cutY}" data-cut-dir="h" aria-label="${isSplit ? '合併上下區塊' : '分離上下區塊'}" title="${isSplit ? '點擊合併上下區塊' : '點擊在此分離上下區塊 (24px 間距)'}">
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="scissor-svg"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" y1="4" x2="8.12" y2="15.88"></line><line x1="14.47" y1="14.48" x2="20" y2="20"></line><line x1="8.12" y1="8.12" x2="12" y2="12"></line></svg>
+            <span>${isSplit ? '合併區塊' : '分離區塊'}</span>
+          </button>
+        `;
 
-    // 2. 渲染左右向（垂直）剪刀按鈕 (文字直式排列)
+        scissorFrag.appendChild(bar);
+      });
+
+    // 2. 渲染左右向（垂直）剪刀按鈕（統一以 yBand 為單位，與背板切分完全一致）：
+    //    - 未分離處：僅在該區段內「同一垂直線上的左右區塊邊界皆對齊」且上下高度齊平時觸發提示
+    //    - 已分離處：只要不穿透該區段內卡片即可保留「合併」控制項
     yBands.forEach((band, bandIdx) => {
       const inBand = activeWidgets.filter((w) => {
         const wy = w.y !== undefined ? Number(w.y) : 0;
@@ -892,86 +3327,58 @@
       });
       if (inBand.length < 2) return;
 
-      // 按 Y 座標分組為列叢集 (Row Clusters)，讓不同列的卡片獨立判定左右切點，解決滿版名片卡阻擋下層垂直切點的問題
-      const rowClusters = [];
-      const sortedWidgets = [...inBand].sort((a, b) => (Number(a.y) || 0) - (Number(b.y) || 0));
+      const bandMinY = Math.min(...inBand.map((w) => (w.y !== undefined ? Number(w.y) : 0)));
+      const bandMaxY = Math.max(...inBand.map((w) => (w.y !== undefined ? Number(w.y) : 0) + (Number(w.h) || 8)));
+      const topPx = bandMinY * cellHeight + (bandIdx * sectionGap);
+      const heightPx = (bandMaxY - bandMinY) * cellHeight;
+      const midY = topPx + heightPx / 2;
 
-      sortedWidgets.forEach((w) => {
-        const wy = Number(w.y) || 0;
-        const wh = Number(w.h) || 2;
-        let cluster = rowClusters.find((c) => wy < c.maxY && (wy + wh) > c.minY);
-        if (cluster) {
-          cluster.widgets.push(w);
-          cluster.minY = Math.min(cluster.minY, wy);
-          cluster.maxY = Math.max(cluster.maxY, wy + wh);
-        } else {
-          rowClusters.push({
-            minY: wy,
-            maxY: wy + wh,
-            widgets: [w],
-          });
+      const possibleX = new Set();
+      inBand.forEach((wA) => {
+        const rightEdge = (Number(wA.x) || 0) + (Number(wA.w) || 1);
+        if (rightEdge > 0 && rightEdge < 12 && isAlignedVerticalCut(rightEdge, inBand)) {
+          possibleX.add(rightEdge);
         }
       });
 
-      rowClusters.forEach((cluster) => {
-        if (cluster.widgets.length < 2) return;
-
-        const clusterMinY = cluster.minY;
-        const clusterMaxY = cluster.maxY;
-
-        // 核心約束：垂直分離僅在上下皆無直接連接區塊時出現，避免分離邏輯衝突！
-        // 1. 上方條件：為網格頂端 (y=0)、或上方存在水平分隔線、或上方無任何實體卡片直接貼合
-        const hasNoTopConnection =
-          clusterMinY === 0 ||
-          currentSplits.includes(clusterMinY) ||
-          !activeWidgets.some((w) => (Number(w.y) || 0) + (Number(w.h) || 2) === clusterMinY);
-
-        // 2. 下方條件：下方存在水平分隔線、或下方無任何實體卡片直接貼合
-        const hasNoBottomConnection =
-          currentSplits.includes(clusterMaxY) ||
-          !activeWidgets.some((w) => (Number(w.y) || 0) === clusterMaxY);
-
-        if (!hasNoTopConnection || !hasNoBottomConnection) {
-          // 上下有直接相連之區塊，必須先進行水平分離後方可左右分離，避免幾何衝突！
-          return;
+      const activeBandSplitCols = new Set();
+      currentSplitsX.forEach((k) => {
+        const parts = String(k).split('_');
+        const cutX = parseInt(parts[0], 10);
+        const cutY = parseInt(parts[1], 10);
+        if (!isNaN(cutX) && !isNaN(cutY) && (cutY === bandMinY || (cutY >= band.startY && cutY < band.endY))) {
+          if (canKeepVerticalSplit(cutX, inBand, bandMinY, bandMaxY)) {
+            possibleX.add(cutX);
+            activeBandSplitCols.add(cutX);
+          }
         }
+      });
 
-        const topPx = clusterMinY * cellHeight + (bandIdx * sectionGap);
-        const heightPx = (clusterMaxY - clusterMinY) * cellHeight;
+      // 若垂直按鈕中心點與任一水平剪刀列中心點接近（例如 2×2 對稱網格），自動偏移垂直按鈕位置以防重疊
+      const collidesWithHorizontal = horizontalSeamCenters.some((hCenter) => Math.abs(hCenter - midY) < 36);
+      let vBtnOffsetPx = null;
+      if (collidesWithHorizontal && heightPx >= 120) {
+        vBtnOffsetPx = Math.max(36, Math.round(heightPx * 0.25));
+      }
 
-        // 找出左右相鄰欄位合法交界處
-        const possibleX = new Set();
-        cluster.widgets.forEach((wA) => {
-          const rightEdge = (Number(wA.x) || 0) + (Number(wA.w) || 1);
-          if (isValidVerticalCut(rightEdge, inBand, clusterMinY, clusterMaxY)) {
-            possibleX.add(rightEdge);
-          }
-        });
-
-        currentSplitsX.forEach((k) => {
-          const parts = k.split('_');
-          const cutX = parseInt(parts[0], 10);
-          const cutY = parseInt(parts[1], 10);
-          if (cutY === clusterMinY || (cutY >= clusterMinY && cutY < clusterMaxY)) {
-            if (isValidVerticalCut(cutX, inBand, clusterMinY, clusterMaxY)) {
-              possibleX.add(cutX);
-            }
-          }
-        });
-
-        possibleX.forEach((cutX) => {
-          const cutKey = `${cutX}_${clusterMinY}`;
-          const isSplit = currentSplitsX.includes(cutKey);
+      [...possibleX]
+        .sort((a, b) => a - b)
+        .forEach((cutX) => {
+          const cutKey = `${cutX}_${bandMinY}`;
+          const isSplit = activeBandSplitCols.has(cutX);
 
           const vBar = document.createElement('div');
           vBar.className = 'section-scissor-bar is-vertical' + (isSplit ? ' is-split' : '');
           vBar.style.left = `calc(${(cutX / 12) * 100}% - 12px)`;
           vBar.style.top = `${topPx}px`;
           vBar.style.height = `${heightPx}px`;
+          if (vBtnOffsetPx !== null) {
+            vBar.style.setProperty('--v-btn-top', `${vBtnOffsetPx}px`);
+          }
 
           vBar.innerHTML = `
-            <button type="button" class="btn-scissor-split is-vertical ${isSplit ? 'is-split' : ''}" data-cut-key="${cutKey}" data-cut-dir="v" title="${isSplit ? '點擊合併左右兩區塊' : '點擊在此分離左右兩區塊 (官網 24px 間距)'}">
-              <svg viewBox="0 0 24 24" class="scissor-svg"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" y1="4" x2="8.12" y2="15.88"></line><line x1="14.47" y1="14.48" x2="20" y2="20"></line><line x1="8.12" y1="8.12" x2="12" y2="12"></line></svg>
+            <button type="button" class="btn-scissor-split is-vertical ${isSplit ? 'is-split' : ''}" data-cut-key="${cutKey}" data-cut-dir="v" aria-label="${isSplit ? '合併左右區塊' : '分離左右區塊'}" title="${isSplit ? '點擊合併左右兩區塊' : '點擊在此分離左右兩區塊 (24px 間距)'}">
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="scissor-svg"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" y1="4" x2="8.12" y2="15.88"></line><line x1="14.47" y1="14.48" x2="20" y2="20"></line><line x1="8.12" y1="8.12" x2="12" y2="12"></line></svg>
               <span class="scissor-v-txt">
                 ${isSplit ? '<span>合</span><span>併</span>' : '<span>分</span><span>離</span>'}
               </span>
@@ -980,7 +3387,6 @@
 
           scissorFrag.appendChild(vBar);
         });
-      });
     });
 
     gridEl.appendChild(scissorFrag);
@@ -1035,7 +3441,7 @@
         // 若區間內有實體分隔線卡片，納入邊界
         widgets.filter((w) => w.type === 'divider').forEach((d) => {
           const dy = Number(d.y) || 0;
-          const dh = Number(d.h) || 1;
+          const dh = Number(d.h) || 2;
           const dx = Number(d.x) || 0;
           const dw = Number(d.w) || 12;
           if (dy >= rawMinYBound && dy < rawMaxYBound) {
@@ -1063,7 +3469,7 @@
                 gridInstance.update(nodeEl, { y: 0, noMove: true });
               }
             }
-            const cardH = Number(w.h) || 2;
+            const cardH = Number(w.h) || 8;
             for (let c = wx; c < wx + ww; c++) {
               colMaxY[c] = Math.max(colMaxY[c], cardH);
             }
@@ -1091,7 +3497,7 @@
           }
 
           // 更新此卡片佔用的欄位高度
-          const cardH = Number(w.h) || 2;
+          const cardH = Number(w.h) || 8;
           for (let c = wx; c < wx + ww; c++) {
             colMaxY[c] = Math.max(colMaxY[c], (w.y || 0) + cardH);
           }
@@ -1456,19 +3862,30 @@
       `;
     } else if (type === 'bot_economy') {
       const title = escapeHtml(content.title || '經濟數據');
-      const balance = Number(economyData.balance || 0).toLocaleString();
-      const streak = Number(economyData.daily_streak || 0);
-      const earned = Number(economyData.total_earned || 0).toLocaleString();
-      const rawRank = isBotOwnerProfile() ? '不參與排行' : (economyData.gold_rank || '未上榜');
+      const hasEconomyData =
+        economyData.has_data !== undefined
+          ? Boolean(economyData.has_data)
+          : Boolean(
+              Number(economyData.balance || 0) > 0 ||
+              Number(economyData.daily_streak || 0) > 0 ||
+              Number(economyData.total_earned || 0) > 0
+            );
+      const balance = hasEconomyData ? Number(economyData.balance || 0).toLocaleString() : '0';
+      const streak = hasEconomyData ? Number(economyData.daily_streak || 0) : 0;
+      const earned = hasEconomyData ? Number(economyData.total_earned || 0).toLocaleString() : '0';
+      const fallbackEmptyRank = isBotOwnerProfile() ? '不參與排行' : '暫無排名';
+      const rawRank = isBotOwnerProfile()
+        ? '不參與排行'
+        : (hasEconomyData ? (economyData.gold_rank || '未上榜') : (economyData.gold_rank || fallbackEmptyRank));
       const goldRank = escapeHtml(String(rawRank));
 
       html = `
         ${dragHandleHtml}
         ${controlsHtml}
-        <div class="widget-bot-economy">
+        <div class="widget-bot-economy${hasEconomyData ? '' : ' is-empty-economy'}">
           <div class="economy-header">
             <h3 class="economy-title">${title}</h3>
-            <span class="economy-tag">即時連動</span>
+            <span class="economy-tag${hasEconomyData ? '' : ' is-empty'}">${hasEconomyData ? '即時連動' : '尚無紀錄'}</span>
           </div>
           <div class="economy-stats-grid">
             <div class="economy-stat-item">
@@ -1494,16 +3911,16 @@
       const rawBody = content.body || '### 歡迎來到我的個人空間\n點此直接編輯內容，支援 **粗體**、*斜體*、清單與 Markdown 語法。';
 
       if (isEditing) {
+        const isEmptyBody = !String(content.body || '').trim();
         html = `
           ${dragHandleHtml}
           ${controlsHtml}
           <div class="widget-text-card is-editing-markdown">
             <div class="markdown-card-topbar" style="padding-left: 36px; padding-right: 120px;">
-              <span class="markdown-card-tag">MARKDOWN 文字區塊</span>
+              <span class="markdown-card-tag">MARKDOWN 即時編輯</span>
             </div>
-            ${renderMarkdownToolbarHtml(widget.id)}
             <div class="markdown-pane-container">
-              <textarea class="markdown-textarea-input" data-widget-id="${escapeHtml(widget.id)}" placeholder="在此輸入 Markdown 內容...">${escapeHtml(rawBody)}</textarea>
+              <div class="markdown-wysiwyg-editor markdown-body${isEmptyBody ? ' is-empty' : ''}" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Markdown 富文本編輯區" data-markdown-input="true" data-widget-id="${escapeHtml(widget.id)}" data-placeholder="在此直接輸入文字或 Markdown 語法...">${renderEditableMarkdownHtml(rawBody)}</div>
             </div>
           </div>
         `;
@@ -1668,7 +4085,7 @@
           ${dragHandleHtml}
           ${controlsHtml}
           <div class="widget-media-embed" data-aspect-ratio="16 / 9" style="--img-ratio: 16 / 9;">
-            <iframe width="100%" height="100%" src="https://www.youtube.com/embed/${videoId}" frameborder="0" allowfullscreen style="border:0; border-radius:18px;"></iframe>
+            <iframe width="100%" height="100%" title="${title || 'YouTube 嵌入影片'}" src="https://www.youtube.com/embed/${videoId}" frameborder="0" allowfullscreen style="border:0; border-radius:18px;"></iframe>
           </div>
         `;
       } else {
@@ -1742,34 +4159,35 @@
       const isEditingMode = nodeEl.querySelector('.is-editing-markdown');
       if (isEditingMode) {
         const topbar = nodeEl.querySelector('.markdown-card-topbar');
-        const toolbarWrap = nodeEl.querySelector('.markdown-quick-toolbar-wrap');
-
         const topbarH = topbar ? topbar.offsetHeight : 34;
-        const toolbarH = toolbarWrap ? toolbarWrap.offsetHeight : 40;
-        const textarea = nodeEl.querySelector('.markdown-textarea-input');
+        const editorEl = nodeEl.querySelector('.markdown-wysiwyg-editor, .markdown-textarea-input');
 
-        let textH = 60;
-        if (textarea) {
-          // 精準測量文字本身的真實未拉伸高度，重設 flex、height 與 minHeight
-          const prevFlex = textarea.style.flex;
-          const prevH = textarea.style.height;
-          const prevMinH = textarea.style.minHeight;
-          textarea.style.flex = 'none';
-          textarea.style.height = '0px';
-          textarea.style.minHeight = '0px';
-          textH = textarea.scrollHeight;
-
-          const val = textarea.value || '';
-          const trailingNewlines = (val.match(/\n+$/) || [''])[0].length;
-          if (trailingNewlines > 0) {
-            textH += trailingNewlines * 22;
+        let textH = 42;
+        if (editorEl) {
+          // 精準測量文字本身的真實未拉伸高度
+          const prevFlex = editorEl.style.flex;
+          const prevH = editorEl.style.height;
+          const prevMinH = editorEl.style.minHeight;
+          editorEl.style.flex = 'none';
+          editorEl.style.minHeight = '0px';
+          if (editorEl.classList && editorEl.classList.contains('markdown-wysiwyg-editor')) {
+            editorEl.style.height = 'auto';
+            textH = Math.max(38, editorEl.scrollHeight || editorEl.offsetHeight || 42);
+          } else {
+            editorEl.style.height = '0px';
+            textH = editorEl.scrollHeight;
+            const val = editorEl.value || '';
+            const trailingNewlines = (val.match(/\n+$/) || [''])[0].length;
+            if (trailingNewlines > 0) {
+              textH += trailingNewlines * 22;
+            }
           }
 
-          textarea.style.flex = prevFlex;
-          textarea.style.height = prevH;
-          textarea.style.minHeight = prevMinH;
+          editorEl.style.flex = prevFlex;
+          editorEl.style.height = prevH;
+          editorEl.style.minHeight = prevMinH;
         }
-        return topbarH + toolbarH + textH + 24;
+        return topbarH + 5 + textH;
       } else {
         // 預覽效果或訪客實際瀏覽模式：精確測量渲染後 Markdown 的文字總高度 (切除頂部編輯工具列佔據的空間)
         const rendered = nodeEl.querySelector('.markdown-rendered-content');
@@ -1813,7 +4231,7 @@
           });
           btnsH = Math.max(32, Math.ceil(maxBottom));
         } else {
-          btnsH = Math.max(32, btns.scrollHeight);
+          btnsH = Math.max(32, btns.scrollHeight || 0);
         }
       }
 
@@ -1823,20 +4241,20 @@
 
     if (widget.type === 'profile_header') {
       const headerEl = nodeEl.querySelector('.widget-profile-header');
-      return headerEl ? headerEl.scrollHeight + 16 : 140;
+      return headerEl ? (headerEl.scrollHeight || 0) + 16 : 140;
     }
 
     if (widget.type === 'bot_economy') {
       const ecoEl = nodeEl.querySelector('.widget-bot-economy');
-      return ecoEl ? ecoEl.scrollHeight + 16 : 140;
+      return ecoEl ? (ecoEl.scrollHeight || 0) + 16 : 140;
     }
 
     if (widget.type === 'media_embed') {
       const mediaEl = nodeEl.querySelector('.widget-media-embed');
-      return mediaEl ? mediaEl.scrollHeight + 16 : 140;
+      return mediaEl ? (mediaEl.scrollHeight || 0) + 16 : 140;
     }
 
-    return contentEl.scrollHeight;
+    return contentEl.scrollHeight || 0;
   }
 
   const adjustingWidgets = new Set();
@@ -1848,7 +4266,7 @@
     }
     adjustHeightTimers[widgetId] = setTimeout(() => {
       delete adjustHeightTimers[widgetId];
-      const changed = autoAdjustWidgetHeight(widgetId, isManualResize);
+      const changed = autoAdjustWidgetHeight(widgetId, isManualResize, !isManualResize);
       if (changed) {
         compactWidgetsWithDividerBounds();
         syncWidgetCoordinatesFromGrid();
@@ -1869,21 +4287,19 @@
     const contentEl = nodeEl.querySelector('.grid-stack-item-content');
     if (!contentEl) return false;
 
-    const cellHeight = 95;
+    const cellHeight = GRID_CELL_HEIGHT;
     const limits = getWidgetSizeLimits(widget.type);
     const actualPx = getWidgetActualContentHeight(widget, nodeEl);
+    if (!Number.isFinite(actualPx)) return false; // 防護：量測失敗時不改動高度，避免 widget.h 變成 NaN
 
     // 核心計算：
-    // 在編輯模式下：text_card 最小高度為 3 以容納頂部編輯工具列與輸入框，其餘保持 limits.minH
-    // 在預覽或瀏覽模式下：編輯工具列完全移除，高度直接貼合實際內容，精準切除編輯工具列所佔高度，最小高度降為 limits.minH (1)
-    const minHForEdit = widget.type === 'text_card' ? 3 : limits.minH;
-    const effectiveMinH = isEditing ? minHForEdit : limits.minH;
+    // 工具列已抽離為獨立懸浮元件，編輯與預覽模式下均可依真實內容最小收縮至 24px 精細網格下限 limits.minH
+    const effectiveMinH = limits.minH;
 
     // 安全邊距緩衝：
-    // 預覽與瀏覽模式下外層 padding 與 inset 緊湊 (約 22px-30px)，設定緩衝為 14px 即可完全杜絕跳列並精確切除多餘留白；
-    // 編輯模式下設定為 28px 確保打字換行有充裕空間
-    // 社群連結：設定緩衝為 18px，確保單列社群連結 (約 68px) 精準收納於 1 格 (95px) 內，不產生多餘第 2 格留白
-    const safetyBuffer = widget.type === 'social_link' ? 18 : (isEditing ? 28 : 14);
+    // 編輯模式下緊縮包覆實際內容並避免裁切圓角框；
+    // 預覽與瀏覽模式下保持 18px (社群) / 14px (Markdown) 緊湊貼合
+    const safetyBuffer = isEditing ? (widget.type === 'social_link' ? 30 : 32) : (widget.type === 'social_link' ? 18 : 14);
     const requiredH = Math.min(limits.maxH, Math.max(effectiveMinH, Math.ceil((actualPx + safetyBuffer) / cellHeight)));
     const currentH = Number(nodeEl.getAttribute('gs-h')) || widget.h || effectiveMinH;
 
@@ -1948,6 +4364,7 @@
     const gridEl = document.getElementById('profile-grid');
     if (!gridEl) return;
 
+    migrateLegacyGridUnits(themeConfig, widgets);
     healMobileCorruptedLayout();
     snapshotDesktopGeometry();
     sortWidgetsForMobileOrder();
@@ -1957,14 +4374,14 @@
     gridInstance = GridStack.init(
       {
         column: 12,
-        cellHeight: 95,
+        cellHeight: GRID_CELL_HEIGHT,
         margin: 0,
         animate: true,
         float: true,
         staticGrid: !isOwner,
-        minRow: 2,
+        minRow: 8,
         draggable: {
-          cancel: 'input, textarea, button, select, option, [contenteditable="true"], [data-inline-edit], .card-controls, .card-control-btn, .social-btn-item, .social-btn-wrap, .btn-remove-social-btn, .btn-sub-action, .btn-scissor-split, .markdown-quick-toolbar, .md-tool-btn, .markdown-textarea-input, .md-view-btn, .social-md-textarea, .social-md-preview-pane, .social-md-mode-btn, .btn-toggle-social-md',
+          cancel: 'input, textarea, button, select, option, [contenteditable="true"], [data-inline-edit], .card-controls, .card-control-btn, .social-btn-item, .social-btn-wrap, .btn-remove-social-btn, .btn-sub-action, .btn-scissor-split, .markdown-quick-toolbar, .md-tool-btn, .markdown-textarea-input, .markdown-wysiwyg-editor, .md-view-btn, .social-md-textarea, .social-md-preview-pane, .social-md-mode-btn, .btn-toggle-social-md',
         },
       },
       gridEl
@@ -1984,7 +4401,7 @@
       nodeEl.setAttribute('gs-x', String(w.x !== undefined ? w.x : 0));
       nodeEl.setAttribute('gs-y', String(isHeader ? 0 : (w.y !== undefined ? w.y : 0)));
       nodeEl.setAttribute('gs-w', String(w.w !== undefined ? w.w : 4));
-      nodeEl.setAttribute('gs-h', String(w.h !== undefined ? w.h : 2));
+      nodeEl.setAttribute('gs-h', String(w.h !== undefined ? w.h : 8));
 
       nodeEl.setAttribute('gs-min-w', String(limits.minW));
       nodeEl.setAttribute('gs-max-w', String(limits.maxW));
@@ -2049,7 +4466,7 @@
               const wObj = widgets.find((w) => String(w.id) === String(n.id));
               return wObj && wObj.type === 'profile_header';
             });
-            const minTopY = headerNode ? (Number(headerNode.h) || 2) : 0;
+            const minTopY = headerNode ? (Number(headerNode.h) || 8) : 0;
             if (targetY < minTopY) targetY = minTopY;
 
             // 2. 針對目標欄位同欄卡片進行中線交換判定，杜絕往下拖曳不斷推擠下方卡片或剛移動時其他卡片自動亂跳
@@ -2162,6 +4579,7 @@
 
     gridInstance.on('dragstart', function (event, el) {
       isGridDragging = true;
+      if (gridEl) gridEl.classList.add('is-manipulating-grid');
       draggedNodeId = el ? el.getAttribute('gs-id') : null;
       dragStartPositions.clear();
       if (gridInstance && gridInstance.engine && Array.isArray(gridInstance.engine.nodes)) {
@@ -2170,7 +4588,7 @@
             x: Number(n.x) || 0,
             y: Number(n.y) || 0,
             w: Number(n.w) || 1,
-            h: Number(n.h) || 2,
+            h: Number(n.h) || 8,
           });
         });
       }
@@ -2182,6 +4600,7 @@
 
     gridInstance.on('resizestart', function (event, el) {
       isGridResizing = true;
+      if (gridEl) gridEl.classList.add('is-manipulating-grid');
       if (el) {
         el.style.transform = '';
       }
@@ -2190,6 +4609,7 @@
     // 手動縮放結束：同步座標、補正最小高度防裁切，並執行上下區塊自動吸附 (分隔線除外)
     gridInstance.on('resizestop', function (event, el) {
       isGridResizing = false;
+      if (gridEl) gridEl.classList.remove('is-manipulating-grid');
       syncWidgetCoordinatesFromGrid();
       if (el) {
         const id = el.getAttribute('gs-id');
@@ -2201,10 +4621,13 @@
       compactWidgetsWithDividerBounds(true);
       syncWidgetCoordinatesFromGrid();
       updateGlassSections();
+      markUnsavedState();
+      pushHistory();
     });
 
     gridInstance.on('dragstop', function () {
       isGridDragging = false;
+      if (gridEl) gridEl.classList.remove('is-manipulating-grid');
       draggedNodeId = null;
       dragStartPositions.clear();
       syncWidgetCoordinatesFromGrid();
@@ -2212,6 +4635,8 @@
       syncWidgetCoordinatesFromGrid();
       updateGlassSections();
       observeSocialBlocks();
+      markUnsavedState();
+      pushHistory();
     });
 
     ['added', 'removed'].forEach((evName) => {
@@ -2275,70 +4700,45 @@
     const gridEl = document.getElementById('profile-grid');
     if (!gridEl) return;
 
-    // 1. 攔截 pointerdown 與 mousedown 冒泡，防止 GridStack 拖曳機制搶奪文字編輯與工具列點擊
-    gridEl.addEventListener(
-      'pointerdown',
-      function (e) {
-        const isExcluded =
-          e.target.closest('[data-inline-edit]') ||
-          e.target.closest('.header-hashtags-list') ||
-          e.target.closest('.btn-add-hashtag') ||
-          e.target.closest('.btn-remove-tag') ||
-          e.target.closest('.social-btn-item') ||
-          e.target.closest('.btn-remove-social-btn') ||
-          e.target.closest('.btn-sub-action') ||
-          e.target.closest('.btn-scissor-split') ||
-          e.target.closest('.markdown-card-topbar') ||
-          e.target.closest('.markdown-quick-toolbar-wrap') ||
-          e.target.closest('.markdown-quick-toolbar') ||
-          e.target.closest('.md-tool-btn') ||
-          e.target.closest('.md-tool-group') ||
-          e.target.closest('.markdown-textarea-input') ||
-          e.target.closest('.md-view-btn') ||
-          e.target.closest('.social-markdown-wrapper') ||
-          e.target.closest('.social-md-textarea') ||
-          e.target.closest('.social-md-preview-pane') ||
-          e.target.closest('.social-md-mode-btn') ||
-          e.target.closest('.btn-toggle-social-md') ||
-          e.target.closest('.card-controls');
-        if (isExcluded && isEditing) {
-          e.stopPropagation();
-        }
-      },
-      true
-    );
+    // 1. 攔截 pointerdown、mousedown 與 touchstart 冒泡，防止 GridStack 拖曳機制搶奪文字編輯與工具列點擊
+    //    手機端關鍵：GridStack 觸控外掛會在卡片內容的 touchstart 呼叫 preventDefault()，
+    //    導致富文本編輯區點了無法取得焦點、叫不出鍵盤，因此必須於捕獲階段先行攔截 touchstart。
+    const inlineEditExcludeSelector = [
+      '[data-inline-edit]',
+      '.header-hashtags-list',
+      '.btn-add-hashtag',
+      '.btn-remove-tag',
+      '.social-btn-item',
+      '.btn-remove-social-btn',
+      '.btn-sub-action',
+      '.btn-scissor-split',
+      '.markdown-card-topbar',
+      '.markdown-quick-toolbar-wrap',
+      '.markdown-quick-toolbar',
+      '.md-tool-btn',
+      '.md-tool-group',
+      '.markdown-textarea-input',
+      '.markdown-wysiwyg-editor',
+      '.md-view-btn',
+      '.social-markdown-wrapper',
+      '.social-md-textarea',
+      '.social-md-preview-pane',
+      '.social-md-mode-btn',
+      '.btn-toggle-social-md',
+      '.card-controls',
+    ].join(', ');
 
-    gridEl.addEventListener(
-      'mousedown',
-      function (e) {
-        const isExcluded =
-          e.target.closest('[data-inline-edit]') ||
-          e.target.closest('.header-hashtags-list') ||
-          e.target.closest('.btn-add-hashtag') ||
-          e.target.closest('.btn-remove-tag') ||
-          e.target.closest('.social-btn-item') ||
-          e.target.closest('.btn-remove-social-btn') ||
-          e.target.closest('.btn-sub-action') ||
-          e.target.closest('.btn-scissor-split') ||
-          e.target.closest('.markdown-card-topbar') ||
-          e.target.closest('.markdown-quick-toolbar-wrap') ||
-          e.target.closest('.markdown-quick-toolbar') ||
-          e.target.closest('.md-tool-btn') ||
-          e.target.closest('.md-tool-group') ||
-          e.target.closest('.markdown-textarea-input') ||
-          e.target.closest('.md-view-btn') ||
-          e.target.closest('.social-markdown-wrapper') ||
-          e.target.closest('.social-md-textarea') ||
-          e.target.closest('.social-md-preview-pane') ||
-          e.target.closest('.social-md-mode-btn') ||
-          e.target.closest('.btn-toggle-social-md') ||
-          e.target.closest('.card-controls');
-        if (isExcluded && isEditing) {
-          e.stopPropagation();
-        }
-      },
-      true
-    );
+    const stopGridDragForEditableTarget = function (e) {
+      if (!isEditing || !e.target || typeof e.target.closest !== 'function') return;
+      if (e.target.closest(inlineEditExcludeSelector)) {
+        e.stopPropagation();
+      }
+    };
+
+    gridEl.addEventListener('pointerdown', stopGridDragForEditableTarget, true);
+    gridEl.addEventListener('mousedown', stopGridDragForEditableTarget, true);
+    // 刻意不呼叫 preventDefault，保留瀏覽器原生點擊定位游標與叫出虛擬鍵盤
+    gridEl.addEventListener('touchstart', stopGridDragForEditableTarget, { capture: true, passive: true });
 
     // 2. 點擊直接獲得焦點與輸入游標
     gridEl.addEventListener(
@@ -2348,6 +4748,12 @@
         if (editable && isEditing) {
           e.stopPropagation();
           editable.focus();
+          return;
+        }
+        // 手機瀏覽器保險：輕觸富文本編輯區卻未取得焦點時，主動聚焦（已聚焦則保留原生游標位置）
+        const wysiwygEl = e.target.closest('.markdown-wysiwyg-editor');
+        if (wysiwygEl && isEditing && document.activeElement !== wysiwygEl && !wysiwygEl.contains(document.activeElement)) {
+          wysiwygEl.focus();
         }
       },
       true
@@ -2396,9 +4802,11 @@
           target.innerText = cleanTag;
         }
       }
+      markUnsavedState();
+      pushHistory();
     }, true);
 
-    // 5. 單行標題與標籤按 Enter 自動完成編輯 (失焦)
+    // 5. 單行標題與標籤按 Enter 自動完成編輯 (IME 組字安全)
     gridEl.addEventListener('keydown', function (e) {
       const target = e.target;
       if (!target || !target.hasAttribute('data-inline-edit')) return;
@@ -2406,6 +4814,7 @@
       const field = target.getAttribute('data-inline-edit');
       if (field === 'display_name' || field === 'badge' || field === 'title' || field === 'platform' || field === 'hashtag') {
         if (e.key === 'Enter') {
+          if (e.isComposing || e.keyCode === 229) return;
           e.preventDefault();
           target.blur();
         }
@@ -2455,15 +4864,16 @@
         if (btnEdit) btnEdit.classList.add('active');
         if (btnPreview) btnPreview.classList.remove('active');
 
-        // 狀態欄呈現「編輯中...」
+        // 狀態欄呈現「編輯中...」或未儲存變更提示
         if (statusPill) {
-          statusPill.className = 'dev-status-pill status-editing';
+          statusPill.className = 'dev-status-pill status-editing' + (hasUnsavedChanges ? ' is-unsaved' : '');
         }
         if (statusLabel) {
-          statusLabel.textContent = '編輯中...';
+          statusLabel.textContent = hasUnsavedChanges ? '編輯中 · 尚未儲存' : '編輯中...';
         }
       } else {
         // 2. 切換至「預覽效果」
+        hideFloatingMdToolbar();
         if (gridEl) {
           gridEl.classList.remove('is-editing');
           gridEl.classList.remove('drag-target-active');
@@ -2478,20 +4888,20 @@
 
         // 狀態欄呈現「正在預覽...」
         if (statusPill) {
-          statusPill.className = 'dev-status-pill status-previewing';
+          statusPill.className = 'dev-status-pill status-previewing' + (hasUnsavedChanges ? ' is-unsaved' : '');
         }
         if (statusLabel) {
-          statusLabel.textContent = '正在預覽...';
+          statusLabel.textContent = hasUnsavedChanges ? '正在預覽 (有未儲存變更)' : '正在預覽...';
         }
       }
 
-      // 切換模式前，先將當前正在編輯之 Textarea 內容即時同步至資料模型
-      document.querySelectorAll('.markdown-textarea-input').forEach((ta) => {
-        const wId = ta.getAttribute('data-widget-id');
+      // 切換模式前，先將當前正在編輯之編輯區內容即時同步至資料模型
+      document.querySelectorAll('.markdown-wysiwyg-editor, .markdown-textarea-input').forEach((ed) => {
+        const wId = ed.getAttribute('data-widget-id');
         const target = widgets.find((w) => w.id === wId);
         if (target) {
           if (!target.content) target.content = {};
-          target.content.body = ta.value;
+          target.content.body = getMarkdownInputValue(ed);
         }
       });
 
@@ -2747,7 +5157,7 @@
     container.innerHTML = `
       <div class="form-group">
         <label class="form-label" for="edit-link-url">連結網址 (URL) <span style="color: var(--danger, #f87171);">*</span></label>
-        <input type="url" class="form-input" id="edit-link-url" value="${escapeHtml(curUrl)}" placeholder="貼上網址，例如 https://github.com/yourname" autofocus />
+        <input type="url" class="form-input" id="edit-link-url" autocomplete="off" value="${escapeHtml(curUrl)}" placeholder="貼上網址，例如 https://github.com/yourname" autofocus />
         <span class="modal-description" style="font-size: 11px; margin-top: 4px; display: block; color: var(--muted, #94a3b8);">
           支援自動偵測平台、用戶名稱與頭像
         </span>
@@ -2781,13 +5191,13 @@
 
       <div class="form-group" style="margin-top: 14px;">
         <label class="form-label" for="edit-link-username">用戶名 / 顯示名稱 <span style="color: var(--muted, #94a3b8); font-weight: normal;">(非必填)</span></label>
-        <input type="text" class="form-input" id="edit-link-username" value="${escapeHtml(curUsername)}" placeholder="留空將自動偵測並帶入用戶名" />
+        <input type="text" class="form-input" id="edit-link-username" autocomplete="off" value="${escapeHtml(curUsername)}" placeholder="留空將自動偵測並帶入用戶名" />
       </div>
 
       <div class="form-group" id="edit-link-avatar-wrap" style="margin-top: 14px; ${curStyle === 'avatar' ? '' : 'display: none;'}">
         <label class="form-label" for="edit-link-avatar-url">頭像網址 <span style="color: var(--muted, #94a3b8); font-weight: normal;">(若未設定頭像預設使用該平台圖標)</span></label>
         <div style="display: flex; gap: 8px; align-items: center;">
-          <input type="url" class="form-input" id="edit-link-avatar-url" value="${escapeHtml(curAvatar)}" placeholder="留空預設使用社群平台官方圖標" style="flex: 1;" ${curUsePlatformIcon ? 'disabled' : ''} />
+          <input type="url" class="form-input" id="edit-link-avatar-url" autocomplete="off" value="${escapeHtml(curAvatar)}" placeholder="留空預設使用社群平台官方圖標" style="flex: 1;" ${curUsePlatformIcon ? 'disabled' : ''} />
           <div id="edit-link-avatar-preview" style="width: 36px; height: 36px; border-radius: 50%; overflow: hidden; background: rgba(15,23,42,0.75); display: flex; align-items: center; justify-content: center; flex-shrink: 0; border: 1px solid rgba(255,255,255,0.18);">
             <img id="edit-link-avatar-img" src="${escapeHtml(curAvatar)}" alt="" style="width: 100%; height: 100%; object-fit: cover; ${curUsePlatformIcon || !curAvatar ? 'display: none;' : ''}" onerror="this.style.display='none'; const fb = document.getElementById('edit-link-avatar-fallback-icon'); if (fb) fb.style.display='inline-flex';" />
             <span id="edit-link-avatar-fallback-icon" class="social-avatar-svg" style="width: 20px; height: 20px; display: ${curUsePlatformIcon || !curAvatar ? 'inline-flex' : 'none'}; align-items: center; justify-content: center; color: var(--theme-glow, #7dd3fc);">
@@ -2968,7 +5378,7 @@
         </div>
         <div class="form-group">
           <label class="form-label" for="edit-media-url">媒體網址 (必須以 https:// 開頭)</label>
-          <input type="url" class="form-input" id="edit-media-url" value="${escapeHtml(mediaUrl)}" placeholder="https://" />
+          <input type="url" class="form-input" id="edit-media-url" autocomplete="off" value="${escapeHtml(mediaUrl)}" placeholder="https://" />
         </div>
 
         <div id="image-crop-options-panel" style="${mType === 'image' ? '' : 'display: none;'}">
@@ -3076,11 +5486,11 @@
           <div id="media-text-inputs-wrap" style="${showCaption ? '' : 'display: none;'}">
             <div class="form-group">
               <label class="form-label" for="edit-media-title">標題文字</label>
-              <input type="text" class="form-input" id="edit-media-title" value="${escapeHtml(cardTitle)}" placeholder="輸入標題..." />
+              <input type="text" class="form-input" id="edit-media-title" autocomplete="off" value="${escapeHtml(cardTitle)}" placeholder="輸入標題..." />
             </div>
             <div class="form-group">
               <label class="form-label" for="edit-media-caption">說明文字</label>
-              <input type="text" class="form-input" id="edit-media-caption" value="${escapeHtml(cardCaption)}" placeholder="輸入說明文字..." />
+              <input type="text" class="form-input" id="edit-media-caption" autocomplete="off" value="${escapeHtml(cardCaption)}" placeholder="輸入說明文字..." />
             </div>
           </div>
         </div>
@@ -3313,6 +5723,8 @@
       refreshCardContent(targetCardId);
       debouncedAutoAdjustWidgetHeight(targetCardId);
       updateGlassSections();
+      markUnsavedState();
+      pushHistory();
       closeModal('modal-edit-card');
       showToast('社群連結已更新 (請記得點擊「儲存變更」寫入資料庫)', 'info');
       return;
@@ -3398,6 +5810,8 @@
 
     refreshCardContent(editingCardId);
     updateGlassSections();
+    markUnsavedState();
+    pushHistory();
     closeModal('modal-edit-card');
     showToast('卡片設定已更新 (請記得點擊「儲存變更」寫入資料庫)', 'info');
   }
@@ -3422,6 +5836,8 @@
     compactWidgetsWithDividerBounds();
     updateAddCardPaletteState();
     updateGlassSections();
+    markUnsavedState();
+    pushHistory();
     showToast('已自畫布移除卡片', 'info');
   }
 
@@ -3438,28 +5854,30 @@
     if (gridInstance && nodeEl) {
       if (newOrientation === 'vertical') {
         widget.w = 1;
-        widget.h = Math.max(3, Number(widget.h) || 3);
+        widget.h = Math.max(12, Number(widget.h) || 12);
         gridInstance.update(nodeEl, { w: 1, h: widget.h, minW: 1, maxW: 1 });
       } else {
         widget.w = 12;
-        widget.h = 1;
-        gridInstance.update(nodeEl, { w: 12, h: 1, minW: 4, maxW: 12 });
+        widget.h = 2;
+        gridInstance.update(nodeEl, { w: 12, h: 2, minW: 4, maxW: 12 });
       }
     }
 
     refreshCardContent(widgetId);
     updateGlassSections();
+    markUnsavedState();
+    pushHistory();
     showToast(`分隔線已切換為${newOrientation === 'vertical' ? '垂直' : '水平'}方向`, 'info');
   }
 
   function addNewWidget(type, dropX, dropY) {
-    if (widgets.length >= 20) {
-      showToast('卡片總數上限為 20 張，無法再新增', 'error');
+    if (widgets.length >= 30) {
+      showToast('卡片總數上限為 30 張，無法再新增', 'error');
       return;
     }
 
-    // 嚴格卡片類型上限限制 (文字區塊、社群連結、圖片或YouTube嵌入上限 5 個；經濟面板與名片上限 1 個)
-    const maxLimit = CARD_LIMITS[type] || 20;
+    // 嚴格卡片類型上限限制 (文字區塊與圖片或YouTube嵌入上限 10 個；社群連結上限 5 個；經濟面板與名片上限 1 個)
+    const maxLimit = CARD_LIMITS[type] || 30;
     const currentCount = widgets.filter((w) => w.type === type).length;
     if (currentCount >= maxLimit) {
       const typeName = CARD_TYPE_NAMES[type] || '卡片';
@@ -3472,7 +5890,7 @@
     const limits = getWidgetSizeLimits(type);
 
     const xPos = dropX !== undefined ? dropX : 0;
-    const yPos = dropY !== undefined ? dropY : 12;
+    const yPos = dropY !== undefined ? dropY : 48;
 
     if (type === 'text_card') {
       newWidget = {
@@ -3481,7 +5899,7 @@
         x: xPos,
         y: yPos,
         w: 6,
-        h: 3,
+        h: 6,
         content: {
           body: '### 歡迎來到我的個人空間\n點此直接編輯內容，支援 **粗體**、*斜體*、清單與 Markdown 語法。',
         },
@@ -3493,7 +5911,7 @@
         x: xPos,
         y: yPos,
         w: 6,
-        h: 2,
+        h: 4,
         content: {
           title: '社群連結',
           links: [],
@@ -3506,7 +5924,7 @@
         x: xPos,
         y: yPos,
         w: 6,
-        h: 3,
+        h: 12,
         content: {
           media_type: 'image',
           title: '精選視覺',
@@ -3526,7 +5944,7 @@
         x: 0,
         y: yPos,
         w: 12,
-        h: 1,
+        h: 2,
         content: {
           orientation: 'horizontal',
         },
@@ -3538,7 +5956,7 @@
         x: xPos,
         y: yPos,
         w: 6,
-        h: 2,
+        h: 8,
         content: {
           title: '經濟數據',
         },
@@ -3598,8 +6016,13 @@
     closeModal('modal-add-card');
     updateAddCardPaletteState();
     updateGlassSections();
+    markUnsavedState();
+    pushHistory();
     showToast('已新增卡片至畫布', 'success');
     updateInlineEditableState();
+    if (isMarkdownCard(newWidget)) {
+      debouncedAutoAdjustWidgetHeight(newWidget.id);
+    }
 
     if (type === 'media_embed') {
       setTimeout(() => {
@@ -3615,7 +6038,7 @@
     cardItems.forEach((item) => {
       const type = item.getAttribute('data-type');
       if (!type) return;
-      const maxLimit = CARD_LIMITS[type] || 20;
+      const maxLimit = CARD_LIMITS[type] || 30;
       const currentCount = widgets.filter((w) => w.type === type).length;
       const typeName = CARD_TYPE_NAMES[type] || '卡片';
       const actionEl = item.querySelector('.palette-card-action');
@@ -3730,7 +6153,7 @@
       if (gridEl) {
         const rect = gridEl.getBoundingClientRect();
         const cellWidth = rect.width / 12;
-        const cellHeight = 95;
+        const cellHeight = GRID_CELL_HEIGHT;
         const mouseX = e.clientX;
         const mouseY = e.clientY;
 
@@ -3758,35 +6181,106 @@
     }
   }
 
-  // ==================== 10. 外觀主題樣式套用 (修復預覽畫面生效) ====================
+  // ==================== 10. 外觀主題樣式套用 (修復預覽畫面生效與動態字型載入) ====================
+
+  function ensure851FontLoaded(options = {}) {
+    const badgeEl = document.getElementById('font-851-status-badge');
+    if (font851LoadedOk) {
+      if (badgeEl) badgeEl.textContent = '手寫筆觸';
+      return Promise.resolve(true);
+    }
+    if (typeof window.FontFace !== 'function' || !document.fonts || typeof document.fonts.add !== 'function') {
+      return Promise.resolve(false);
+    }
+
+    if (!font851LoadPromise) {
+      if (badgeEl) badgeEl.textContent = '載入字型中...';
+      const fontUrl = profileData.font_851_url || '/api/profile/font/851';
+      const fontFmt = profileData.font_851_format || 'truetype';
+      font851LoadPromise = (async () => {
+        try {
+          const face = new window.FontFace(
+            '851TegakiZatsu',
+            `url("${fontUrl}") format("${fontFmt}")`,
+            // 單一字重字型須宣告 400，且以 unicodeRange 排除 Emoji 區段交由系統原生彩色 Emoji 渲染
+            {
+              weight: '400',
+              style: 'normal',
+              display: 'swap',
+              unicodeRange: 'U+0000-25FF, U+27C0-FDFF, U+FE10-1EFFF, U+1FB00-10FFFF',
+            }
+          );
+          const loadedFace = await face.load();
+          document.fonts.add(loadedFace);
+          font851LoadedOk = true;
+          const latestBadge = document.getElementById('font-851-status-badge');
+          if (latestBadge) latestBadge.textContent = '手寫筆觸';
+          try {
+            checkMarkdownCardsAutoHeight(true);
+            updateGlassSections();
+          } catch (layoutErr) {}
+          return true;
+        } catch (err) {
+          font851LoadPromise = null;
+          const latestBadge = document.getElementById('font-851-status-badge');
+          if (latestBadge) latestBadge.textContent = '字型未就緒';
+          return false;
+        }
+      })();
+    }
+
+    return font851LoadPromise.then((ok) => {
+      if (!ok && options.notifyOnError) {
+        showToast('⚠️ 851 字體載入失敗，請確認伺服器已上傳字體檔後重新整理', 'warning');
+      }
+      return ok;
+    });
+  }
 
   function applyThemeStyles() {
     const glow = themeConfig.glow_color || '#7dd3fc';
     const radius = themeConfig.card_radius || '24px';
+    const fontFamily = themeConfig.font_family === '851' ? '851' : 'default';
 
     document.documentElement.style.setProperty('--theme-glow', glow);
     document.body.style.setProperty('--theme-glow', glow);
     document.body.style.setProperty('--card-radius', radius);
-
-    // 同步動態更新背景鮮活流體光球
-    const orb = document.querySelector('.ambient-orb-1');
-    if (orb) {
-      orb.style.background = `radial-gradient(circle, ${glow} 0%, transparent 70%)`;
+    document.body.classList.toggle('profile-font-851', fontFamily === '851');
+    if (fontFamily === '851') {
+      ensure851FontLoaded({ notifyOnError: false });
     }
   }
 
-  // ==================== 11. Modal 彈窗控制 (防選取文字拉到視窗外放開時閃退) ====================
+  // ==================== 11. Modal 彈窗控制 (防選取文字拉到視窗外放開時閃退 + 焦點管理) ====================
 
   function openModal(id) {
+    hideFloatingMdToolbar();
     const el = document.getElementById(id);
-    if (el) el.classList.add('active');
+    if (!el) return;
+    if (!lastFocusedBeforeModal && document.activeElement && document.activeElement !== document.body) {
+      lastFocusedBeforeModal = document.activeElement;
+    }
+    el.classList.add('active');
+    el.setAttribute('aria-hidden', 'false');
+    requestAnimationFrame(() => {
+      const focusTarget = el.querySelector('[autofocus], input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])');
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        focusTarget.focus();
+      }
+    });
   }
 
   function closeModal(id) {
     const el = document.getElementById(id);
-    if (el) el.classList.remove('active');
+    if (el) {
+      el.classList.remove('active');
+      el.setAttribute('aria-hidden', 'true');
+    }
     if (id === 'modal-confirm') {
       pendingConfirmCallback = null;
+    }
+    if (id === 'modal-theme') {
+      applyThemeStyles();
     }
     if (id === 'modal-edit-card') {
       editingCardId = null;
@@ -3794,6 +6288,294 @@
       const dialogEl = document.querySelector('#modal-edit-card .modal-dialog');
       if (dialogEl) dialogEl.classList.remove('modal-dialog-media');
     }
+    const anyOpen = document.querySelector('.modal-overlay.active');
+    if (!anyOpen && lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === 'function' && document.body.contains(lastFocusedBeforeModal)) {
+      try {
+        lastFocusedBeforeModal.focus();
+      } catch (e) {}
+      lastFocusedBeforeModal = null;
+    }
+  }
+
+  // ==================== 11.5 未儲存變更偵測與狀態提示 ====================
+  function getProfileStateSnapshot() {
+    return JSON.stringify({
+      display_name: profileData.display_name || '',
+      bio: profileData.bio || '',
+      theme_config: themeConfig,
+      widgets: widgets,
+    });
+  }
+
+  function updateSaveStateIndicator() {
+    if (!isOwner) return;
+    const statusPill = document.getElementById('status-pill-text');
+    const statusLabel = document.getElementById('status-label');
+    const saveBtn = document.getElementById('btn-save-profile');
+
+    if (statusPill) {
+      statusPill.className = 'dev-status-pill ' + (isEditing ? 'status-editing' : 'status-previewing') + (hasUnsavedChanges ? ' is-unsaved' : '');
+    }
+    if (statusLabel) {
+      if (isEditing) {
+        statusLabel.textContent = hasUnsavedChanges ? '編輯中 · 尚未儲存' : '編輯中...';
+      } else {
+        statusLabel.textContent = hasUnsavedChanges ? '正在預覽 (有未儲存變更)' : '正在預覽...';
+      }
+    }
+    if (saveBtn) {
+      saveBtn.classList.toggle('has-unsaved-changes', hasUnsavedChanges);
+      if (!saveBtn.disabled) {
+        saveBtn.textContent = hasUnsavedChanges ? '儲存變更 *' : '儲存變更';
+      }
+    }
+  }
+
+  function resetSavedSnapshot() {
+    savedSnapshotJson = getProfileStateSnapshot();
+    hasUnsavedChanges = false;
+    updateSaveStateIndicator();
+  }
+
+  function markUnsavedState() {
+    if (!isOwner || !savedSnapshotJson) return;
+    hasUnsavedChanges = getProfileStateSnapshot() !== savedSnapshotJson;
+    updateSaveStateIndicator();
+  }
+
+  // ==================== 11.6 Ctrl+Z 撤回與 Ctrl+Shift+Z 取消撤回歷史引擎 ====================
+  function captureHistoryPayload() {
+    let activeFocus = null;
+    if (activeMarkdownTextarea && document.activeElement === activeMarkdownTextarea) {
+      activeFocus = {
+        widgetId: activeMarkdownTextarea.getAttribute('data-widget-id') || '',
+        start: typeof activeMarkdownTextarea.selectionStart === 'number' ? activeMarkdownTextarea.selectionStart : 0,
+        end: typeof activeMarkdownTextarea.selectionEnd === 'number' ? activeMarkdownTextarea.selectionEnd : 0,
+      };
+    }
+    const snapshotObj = {
+      display_name: profileData.display_name || '',
+      bio: profileData.bio || '',
+      theme_config: JSON.parse(JSON.stringify(themeConfig)),
+      widgets: JSON.parse(JSON.stringify(widgets)),
+    };
+    return {
+      sig: JSON.stringify(snapshotObj),
+      data: snapshotObj,
+      activeFocus,
+    };
+  }
+
+  function initHistory() {
+    if (!isOwner) return;
+    historyStack = [captureHistoryPayload()];
+    historyIndex = 0;
+  }
+
+  function pushHistory(force = false) {
+    if (!isOwner || isRestoringHistory) return;
+    if (textUndoDebounceTimer) {
+      clearTimeout(textUndoDebounceTimer);
+      textUndoDebounceTimer = null;
+    }
+    const entry = captureHistoryPayload();
+    if (historyIndex >= 0 && historyStack[historyIndex] && historyStack[historyIndex].sig === entry.sig) {
+      if (!force) return;
+      historyStack[historyIndex] = entry;
+      return;
+    }
+    if (historyIndex < historyStack.length - 1) {
+      historyStack = historyStack.slice(0, historyIndex + 1);
+    }
+    historyStack.push(entry);
+    if (historyStack.length > MAX_HISTORY_ENTRIES) {
+      historyStack.shift();
+    }
+    historyIndex = historyStack.length - 1;
+  }
+
+  function scheduleTextHistoryPush() {
+    if (!isOwner || isRestoringHistory) return;
+    if (textUndoDebounceTimer) {
+      clearTimeout(textUndoDebounceTimer);
+    }
+    textUndoDebounceTimer = setTimeout(() => {
+      textUndoDebounceTimer = null;
+      pushHistory();
+    }, 350);
+  }
+
+  function flushPendingTextHistory() {
+    if (!isOwner || isRestoringHistory) return;
+    if (textUndoDebounceTimer) {
+      clearTimeout(textUndoDebounceTimer);
+      textUndoDebounceTimer = null;
+    }
+    // 確保輸入框文字已同步進 widgets
+    document.querySelectorAll('.markdown-wysiwyg-editor, .markdown-textarea-input').forEach((ed) => {
+      const wId = ed.getAttribute('data-widget-id');
+      const target = widgets.find((w) => w.id === wId);
+      if (target) {
+        if (!target.content) target.content = {};
+        target.content.body = getMarkdownInputValue(ed);
+      }
+    });
+    pushHistory();
+  }
+
+  function canPatchTextInPlace(targetData) {
+    if (!targetData || !Array.isArray(targetData.widgets)) return false;
+    if (targetData.widgets.length !== widgets.length) return false;
+    if ((profileData.display_name || '') !== (targetData.display_name || '')) return false;
+    if ((profileData.bio || '') !== (targetData.bio || '')) return false;
+    if (JSON.stringify(themeConfig) !== JSON.stringify(targetData.theme_config)) return false;
+
+    for (let i = 0; i < widgets.length; i++) {
+      const cur = widgets[i];
+      const nxt = targetData.widgets[i];
+      if (!cur || !nxt) return false;
+      if (cur.id !== nxt.id || cur.type !== nxt.type) return false;
+      if ((Number(cur.x) || 0) !== (Number(nxt.x) || 0) || (Number(cur.y) || 0) !== (Number(nxt.y) || 0) || (Number(cur.w) || 1) !== (Number(nxt.w) || 1) || (Number(cur.h) || 2) !== (Number(nxt.h) || 2)) return false;
+      if (cur.type !== 'text_card') {
+        if (JSON.stringify(cur.content || {}) !== JSON.stringify(nxt.content || {})) return false;
+      }
+    }
+    return true;
+  }
+
+  function applyHistorySnapshot(entry) {
+    if (!entry || !entry.data) return;
+    const targetData = JSON.parse(JSON.stringify(entry.data));
+    isRestoringHistory = true;
+    try {
+      if (isEditing && canPatchTextInPlace(targetData)) {
+        const changedIds = [];
+        for (let i = 0; i < widgets.length; i++) {
+          const curBody = (widgets[i].content && widgets[i].content.body) || '';
+          const nxtBody = (targetData.widgets[i].content && targetData.widgets[i].content.body) || '';
+          if (curBody !== nxtBody) {
+            if (!widgets[i].content) widgets[i].content = {};
+            widgets[i].content.body = nxtBody;
+            changedIds.push(widgets[i].id);
+            const ed = document.querySelector(`.markdown-wysiwyg-editor[data-widget-id="${widgets[i].id}"], .markdown-textarea-input[data-widget-id="${widgets[i].id}"]`);
+            if (ed) {
+              if (ed.classList && ed.classList.contains('markdown-wysiwyg-editor')) {
+                if (getMarkdownInputValue(ed) !== nxtBody) {
+                  ed.innerHTML = renderEditableMarkdownHtml(nxtBody);
+                  updateEditorEmptyState(ed);
+                }
+              } else if (ed.value !== nxtBody) {
+                ed.value = nxtBody;
+              }
+            }
+          }
+        }
+        changedIds.forEach((wId) => {
+          autoAdjustWidgetHeight(wId, false, true);
+        });
+        if (entry.activeFocus && entry.activeFocus.widgetId) {
+          const focusTa = document.querySelector(`.markdown-wysiwyg-editor[data-widget-id="${entry.activeFocus.widgetId}"], .markdown-textarea-input[data-widget-id="${entry.activeFocus.widgetId}"]`);
+          if (focusTa) {
+            focusTa.focus();
+            if (focusTa.classList && focusTa.classList.contains('markdown-wysiwyg-editor')) {
+              const targetBlock = focusTa.lastElementChild || focusTa;
+              moveCaretIntoElementEnd(focusTa, targetBlock);
+              saveEditorSelection(focusTa);
+            } else if (typeof focusTa.setSelectionRange === 'function') {
+              const len = (focusTa.value || '').length;
+              const s = Math.max(0, Math.min(len, entry.activeFocus.start || 0));
+              const e = Math.max(s, Math.min(len, entry.activeFocus.end || s));
+              focusTa.setSelectionRange(s, e);
+              savedMarkdownSelection = { start: s, end: e };
+            }
+            showFloatingMdToolbar(focusTa);
+          }
+        }
+        compactWidgetsWithDividerBounds();
+        syncWidgetCoordinatesFromGrid();
+        updateGlassSections();
+        markUnsavedState();
+        return;
+      }
+
+      // 結構或非 text_card 狀態還原：完整同步模型並重建 GridStack
+      widgets = targetData.widgets;
+      themeConfig = Object.assign(
+        {
+          theme_id: 'sky',
+          glow_color: '#7dd3fc',
+          card_radius: '24px',
+          bg_style: 'default',
+          font_family: 'default',
+        },
+        targetData.theme_config || {}
+      );
+      profileData.display_name = targetData.display_name || '';
+      profileData.bio = targetData.bio || '';
+
+      hideFloatingMdToolbar();
+      applyThemeStyles();
+      if (gridInstance && typeof gridInstance.destroy === 'function') {
+        try { gridInstance.destroy(false); } catch (e) {}
+        gridInstance = null;
+      }
+      initGrid();
+      updateAddCardPaletteState();
+
+      if (isEditing && entry.activeFocus && entry.activeFocus.widgetId) {
+        const focusTa = document.querySelector(`.markdown-wysiwyg-editor[data-widget-id="${entry.activeFocus.widgetId}"], .markdown-textarea-input[data-widget-id="${entry.activeFocus.widgetId}"]`);
+        if (focusTa) {
+          focusTa.focus();
+          if (focusTa.classList && focusTa.classList.contains('markdown-wysiwyg-editor')) {
+            const targetBlock = focusTa.lastElementChild || focusTa;
+            moveCaretIntoElementEnd(focusTa, targetBlock);
+            saveEditorSelection(focusTa);
+          } else if (typeof focusTa.setSelectionRange === 'function') {
+            const len = (focusTa.value || '').length;
+            const s = Math.max(0, Math.min(len, entry.activeFocus.start || 0));
+            const e = Math.max(s, Math.min(len, entry.activeFocus.end || s));
+            focusTa.setSelectionRange(s, e);
+            savedMarkdownSelection = { start: s, end: e };
+          }
+          showFloatingMdToolbar(focusTa);
+        }
+      }
+      markUnsavedState();
+    } finally {
+      isRestoringHistory = false;
+    }
+  }
+
+  function undoHistory() {
+    if (!isOwner || historyIndex < 0) return false;
+    flushPendingTextHistory();
+    if (historyIndex <= 0) {
+      showToast('已是最早操作紀錄', 'info', 1600);
+      return false;
+    }
+    historyIndex -= 1;
+    applyHistorySnapshot(historyStack[historyIndex]);
+    showToast('已撤回變更', 'info', 1400);
+    return true;
+  }
+
+  function redoHistory() {
+    if (!isOwner || historyIndex < 0) return false;
+    if (historyIndex >= historyStack.length - 1) {
+      showToast('已是最新操作紀錄', 'info', 1600);
+      return false;
+    }
+    historyIndex += 1;
+    applyHistorySnapshot(historyStack[historyIndex]);
+    showToast('已取消撤回', 'info', 1400);
+    return true;
+  }
+
+  function getHistoryState() {
+    return {
+      index: historyIndex,
+      length: historyStack.length,
+    };
   }
 
   // ==================== 12. 分享彈窗與 QR Code ====================
@@ -3831,13 +6613,13 @@
       document.activeElement.blur();
     }
 
-    // 同步所有 Markdown Textarea 當前輸入至資料結構
-    document.querySelectorAll('.markdown-textarea-input').forEach((ta) => {
-      const widgetId = ta.getAttribute('data-widget-id');
+    // 同步所有 Markdown 編輯區當前輸入至資料結構
+    document.querySelectorAll('.markdown-wysiwyg-editor, .markdown-textarea-input').forEach((ed) => {
+      const widgetId = ed.getAttribute('data-widget-id');
       const target = widgets.find((w) => w.id === widgetId);
       if (target) {
         if (!target.content) target.content = {};
-        target.content.body = ta.value;
+        target.content.body = getMarkdownInputValue(ed);
       }
     });
 
@@ -3890,6 +6672,8 @@
       }
     });
 
+    themeConfig.grid_cell_height = GRID_CELL_HEIGHT;
+
     const payload = {
       username: profileData.username,
       layout_widgets: widgets,
@@ -3919,6 +6703,7 @@
         return data;
       })
       .then((data) => {
+        resetSavedSnapshot();
         showToast(data.message || '個人檔案排版已成功儲存！', 'success');
       })
       .catch((err) => {
@@ -3926,8 +6711,8 @@
       })
       .finally(() => {
         if (saveBtn) {
-          saveBtn.textContent = '儲存變更';
           saveBtn.disabled = false;
+          updateSaveStateIndicator();
         }
       });
   }
@@ -3937,25 +6722,26 @@
 
   // ==================== 2.9 手機版排版正規化至電腦端 (智慧雙欄 Bento Grid 緊湊對齊，杜絕無效空白與圖片裁切) ====================
   function getRecommendedDesktopHeight(w, colWidth = 6) {
-    if (!w) return 2;
-    if (w.type === 'profile_header') return Math.max(2, Number(w.h) || 2);
-    if (w.type === 'divider') return 1;
-    if (w.type === 'bot_economy') return 2;
+    if (!w) return 8;
+    if (w.type === 'profile_header') return Math.max(8, Number(w.h) || 8);
+    if (w.type === 'divider') return 2;
+    if (w.type === 'bot_economy') return 8;
     if (w.type === 'media_embed') {
       if (w.content && w.content.aspect_ratio && (w.content.media_type || 'image') === 'image') {
         return getMediaGridHeightForRatio(w.content.aspect_ratio, colWidth);
       }
-      // 6 欄寬 (約 540px) 時 h=3 (285px) 為標準 16:9 黃金比例，完整呈現圖片不裁切；若為 12 欄全寬則需 h=5
-      return colWidth >= 10 ? Math.max(5, Number(w.h) || 5) : 3;
+      // 6 欄寬 (約 540px) 時 h=12 (288px) 為標準 16:9 黃金比例，完整呈現圖片不裁切；若為 12 欄全寬則需 h=20
+      return colWidth >= 10 ? Math.max(20, Number(w.h) || 20) : 12;
     }
     if (w.type === 'social_link') {
-      return 2;
+      const linkCount = Array.isArray(w.content?.links) ? w.content.links.length : 0;
+      return linkCount > 3 ? 8 : 4;
     }
     if (w.type === 'text_card') {
-      const rawH = Number(w.h) || 5;
-      return Math.max(3, Math.min(8, rawH));
+      const rawH = Number(w.h) || 12;
+      return Math.max(6, Math.min(32, rawH));
     }
-    return Math.max(2, Number(w.h) || 2);
+    return Math.max(8, Number(w.h) || 8);
   }
 
   function packSegmentIntoTwoColumns(segment, startY) {
@@ -4021,7 +6807,7 @@
       headerWidget.x = 0;
       headerWidget.y = 0;
       headerWidget.w = 12;
-      headerWidget.h = Math.max(2, Number(headerWidget.h) || 2);
+      headerWidget.h = Math.max(8, Number(headerWidget.h) || 8);
       curY = headerWidget.h;
     }
 
@@ -4035,9 +6821,9 @@
         }
         w.x = 0;
         w.w = 12;
-        w.h = 1;
+        w.h = 2;
         w.y = curY;
-        curY += 1;
+        curY += 2;
       } else {
         currentSegment.push(w);
       }
@@ -4047,7 +6833,7 @@
     }
 
     // 同步清理並對齊分隔切點：保留名片下方預設分隔線 (y = header.h)，移除舊單欄造成的殘留無效切點
-    const headerBottom = headerWidget ? (Number(headerWidget.h) || 2) : 2;
+    const headerBottom = headerWidget ? (Number(headerWidget.h) || 8) : 8;
     themeConfig.section_splits = nonHeader.length > 0 ? [headerBottom] : [];
     themeConfig.section_splits_x = [];
 
@@ -4081,7 +6867,7 @@
       nonHeader.forEach((w) => {
         if (w.type === 'media_embed' && w.content && w.content.aspect_ratio && (w.content.media_type || 'image') === 'image') {
           const ratio = String(w.content.aspect_ratio).trim();
-          if ((ratio === '3 / 4' || ratio === '1 / 1') && (Number(w.h) || 3) <= 3) {
+          if ((ratio === '3 / 4' || ratio === '1 / 1') && (Number(w.h) || 12) <= 12) {
             w.h = getMediaGridHeightForRatio(ratio, Number(w.w) || 6);
           }
         }
@@ -4129,6 +6915,8 @@
     mobileOrderChanged = true;
     normalizeMobileLayoutToDesktop();
     updateGlassSections();
+    markUnsavedState();
+    pushHistory();
     showToast('已調整卡片順序', 'info');
   }
 
@@ -4239,6 +7027,8 @@
       mobileOrderChanged = true;
       normalizeMobileLayoutToDesktop();
       updateGlassSections();
+      markUnsavedState();
+      pushHistory();
       showToast('已更新卡片順序', 'info');
     };
 
@@ -4315,6 +7105,8 @@
             }
             widget.content.hashtags.push('新標籤');
             refreshCardContent(widgetId);
+            markUnsavedState();
+            pushHistory();
             setTimeout(() => {
               const cardEl = document.querySelector(`.grid-stack-item[gs-id="${widgetId}"]`);
               const tagTexts = cardEl?.querySelectorAll('.header-hashtags-list .hashtag-text');
@@ -4342,6 +7134,8 @@
           if (widget && Array.isArray(widget.content?.hashtags)) {
             widget.content.hashtags.splice(tagIdx, 1);
             refreshCardContent(widgetId);
+            markUnsavedState();
+            pushHistory();
           }
           return;
         }
@@ -4357,15 +7151,51 @@
             if (!Array.isArray(themeConfig.section_splits_x)) {
               themeConfig.section_splits_x = [];
             }
-            const idx = themeConfig.section_splits_x.indexOf(cutKey);
-            if (idx !== -1) {
-              themeConfig.section_splits_x.splice(idx, 1);
+            const parts = String(cutKey || '').split('_');
+            const targetCutX = parseInt(parts[0], 10);
+            const activeWidgets = widgets.filter((w) => w.type !== 'divider');
+            const splits = Array.isArray(themeConfig.section_splits) ? themeConfig.section_splits : [];
+            const targetBandIdx = parts.length === 2 ? parseInt(parts[1], 10) : NaN;
+            // 移除與目標區段重疊之任何相同 X 切點鍵值
+            let matchedBandStart = 0;
+            let matchedBandEnd = 999999;
+            if (!isNaN(targetBandIdx)) {
+              const sortedSplits = [...splits].map(Number).filter((s) => !isNaN(s) && s > 0).sort((a, b) => a - b);
+              for (const s of sortedSplits) {
+                if (s <= targetBandIdx) matchedBandStart = s;
+                else { matchedBandEnd = s; break; }
+              }
+            }
+            const existingIdx = themeConfig.section_splits_x.findIndex((k) => {
+              if (k === cutKey) return true;
+              const kp = String(k).split('_');
+              const kx = parseInt(kp[0], 10);
+              const ky = parseInt(kp[1], 10);
+              return kx === targetCutX && !isNaN(ky) && ky >= matchedBandStart && ky < matchedBandEnd;
+            });
+            if (existingIdx !== -1) {
+              themeConfig.section_splits_x = themeConfig.section_splits_x.filter((k) => {
+                const kp = String(k).split('_');
+                const kx = parseInt(kp[0], 10);
+                const ky = parseInt(kp[1], 10);
+                return !(kx === targetCutX && !isNaN(ky) && ky >= matchedBandStart && ky < matchedBandEnd);
+              });
               showToast('已合併左右區塊', 'info');
-            } else {
+            } else if (!isNaN(targetCutX)) {
+              const bandWidgets = activeWidgets.filter((w) => {
+                const wy = w.y !== undefined ? Number(w.y) : 0;
+                return wy >= matchedBandStart && wy < matchedBandEnd;
+              });
+              if (!isAlignedVerticalCut(targetCutX, bandWidgets)) {
+                showToast('請先對齊同一垂直線上的區塊邊界再分離', 'warning');
+                return;
+              }
               themeConfig.section_splits_x.push(cutKey);
               showToast('已分離左右區塊 (官網標準 24px 間距)', 'success');
             }
             updateGlassSections();
+            markUnsavedState();
+            pushHistory();
           } else {
             const cutY = parseInt(scissorBtn.getAttribute('data-cut-y'), 10);
             if (!isNaN(cutY)) {
@@ -4377,11 +7207,50 @@
                 themeConfig.section_splits.splice(idx, 1);
                 showToast('已合併上下區塊', 'info');
               } else {
+                const activeWidgets = widgets.filter((w) => w.type !== 'divider');
+                if (!isAlignedHorizontalCut(cutY, activeWidgets, themeConfig.section_splits)) {
+                  showToast('請先對齊同一水平線上的區塊邊界再分離', 'warning');
+                  return;
+                }
+                // 若原先所屬區段已啟用垂直分離，水平分離後為下半區段自動繼承合法之垂直分離
+                const sortedPrev = [...themeConfig.section_splits].sort((a, b) => a - b);
+                let prevSplit = 0;
+                let nextSplit = 999999;
+                for (const s of sortedPrev) {
+                  if (s < cutY) prevSplit = s;
+                  else if (s > cutY) { nextSplit = s; break; }
+                }
+                const lowerWidgets = activeWidgets.filter((w) => {
+                  const wy = w.y !== undefined ? Number(w.y) : 0;
+                  return wy >= cutY && wy < nextSplit;
+                });
+                const inheritedKeys = [];
+                if (Array.isArray(themeConfig.section_splits_x)) {
+                  themeConfig.section_splits_x.forEach((k) => {
+                    const kp = String(k).split('_');
+                    const kx = parseInt(kp[0], 10);
+                    const ky = parseInt(kp[1], 10);
+                    if (!isNaN(kx) && !isNaN(ky) && ky >= prevSplit && ky < cutY) {
+                      if (canKeepVerticalSplit(kx, lowerWidgets, cutY, nextSplit)) {
+                        inheritedKeys.push(`${kx}_${cutY}`);
+                      }
+                    }
+                  });
+                }
+
                 themeConfig.section_splits.push(cutY);
                 themeConfig.section_splits.sort((a, b) => a - b);
+                if (inheritedKeys.length > 0) {
+                  if (!Array.isArray(themeConfig.section_splits_x)) themeConfig.section_splits_x = [];
+                  inheritedKeys.forEach((nk) => {
+                    if (!themeConfig.section_splits_x.includes(nk)) themeConfig.section_splits_x.push(nk);
+                  });
+                }
                 showToast('已分離上下區塊 (官網標準 24px 間距)', 'success');
               }
               updateGlassSections();
+              markUnsavedState();
+              pushHistory();
             }
           }
           return;
@@ -4445,6 +7314,8 @@
                   latestWidget.content.links.splice(lIdx, 1);
                   refreshCardContent(wId);
                   debouncedAutoAdjustWidgetHeight(wId);
+                  markUnsavedState();
+                  pushHistory();
                   showToast('已移除社群連結', 'info');
                 }
               }
@@ -4525,39 +7396,163 @@
           if (id) rotateDivider(id);
           return;
         }
-
-        // 4.4 HackMD 快捷格式工具列點按 (支援獨立 Markdown 卡片與社群嵌入 Markdown 編輯器)
-        const toolBtn = e.target.closest('.md-tool-btn');
-        if (toolBtn) {
-          e.preventDefault();
-          e.stopPropagation();
-          const format = toolBtn.getAttribute('data-format');
-          const cardEl = toolBtn.closest('.widget-text-card, .widget-social-link');
-          const textarea = cardEl?.querySelector('.markdown-textarea-input');
-          if (textarea && format) {
-            applyMarkdownFormatting(textarea, format);
-            const wItem = cardEl.closest('.grid-stack-item');
-            const wId = wItem?.getAttribute('gs-id');
-            if (wId) {
-              debouncedAutoAdjustWidgetHeight(wId);
-            }
-          }
-          return;
-        }
-
-
       });
 
-      // 監聽 Markdown Textarea 即時輸入，即時更新資料模型並自動根據文字長度調整高度
+      // 4.4.5 獨立懸浮 Markdown 工具列：僅在編輯支援 Markdown 的文字時跳出，失焦自動收合
+      const syncSelectionFromEditor = (ed) => {
+        if (!ed || ed !== activeMarkdownTextarea) return;
+        if (ed.classList && ed.classList.contains('markdown-wysiwyg-editor')) {
+          saveEditorSelection(ed);
+          updateToolbarActiveStates(ed);
+        } else {
+          savedMarkdownSelection = {
+            start: typeof ed.selectionStart === 'number' ? ed.selectionStart : 0,
+            end: typeof ed.selectionEnd === 'number' ? ed.selectionEnd : 0,
+          };
+        }
+      };
+
+      gridEl.addEventListener('focusin', function (e) {
+        const mdInput = e.target.closest('[data-markdown-input="true"]');
+        if (mdInput && isEditing) {
+          showFloatingMdToolbar(mdInput);
+        }
+      });
+
+      gridEl.addEventListener('focusout', function (e) {
+        const mdInput = e.target.closest('[data-markdown-input="true"]');
+        if (!mdInput) return;
+        setTimeout(() => {
+          if (isDraggingMdToolbar || isInteractingWithColorPicker || isInteractingWithLinkPopover) return;
+          const toolbar = getFloatingMdToolbarEl();
+          const activeEl = document.activeElement;
+          const stayedInMdInput = activeEl && typeof activeEl.closest === 'function' && activeEl.closest('[data-markdown-input="true"]');
+          const stayedInToolbar = toolbar && activeEl && typeof toolbar.contains === 'function' && toolbar.contains(activeEl);
+          if (!stayedInMdInput && !stayedInToolbar) {
+            hideFloatingMdToolbar();
+          }
+        }, 80);
+      });
+
+      ['select', 'keyup', 'mouseup'].forEach((evName) => {
+        gridEl.addEventListener(evName, function (e) {
+          const mdInput = e.target.closest('[data-markdown-input="true"]');
+          if (mdInput) {
+            syncSelectionFromEditor(mdInput);
+            if (isMobileViewport()) {
+              positionFloatingMdToolbar({ revealCaret: false });
+            }
+          }
+        });
+      });
+
+      gridEl.addEventListener('compositionstart', function (e) {
+        if (e.target && e.target.closest && e.target.closest('.markdown-wysiwyg-editor')) {
+          isComposingEditor = true;
+        }
+      });
+
+      gridEl.addEventListener('compositionend', function (e) {
+        const editor = e.target && e.target.closest ? e.target.closest('.markdown-wysiwyg-editor') : null;
+        if (!editor) return;
+        isComposingEditor = false;
+        handleEditorLiveMarkdownInput(editor, e);
+        syncEditorToModelAndUi(editor, false, { revealCaret: true });
+        scheduleTextHistoryPush();
+      });
+
+      // 即時待辦清單核取方塊勾選同步
+      gridEl.addEventListener('change', function (e) {
+        const target = e.target;
+        if (target && target.tagName === 'INPUT' && target.type === 'checkbox') {
+          const editor = target.closest('.markdown-wysiwyg-editor');
+          if (editor) {
+            if (target.checked) target.setAttribute('checked', '');
+            else target.removeAttribute('checked');
+            syncEditorToModelAndUi(editor, true);
+          }
+        }
+      });
+
+      // 攔截外部剪貼簿貼上：保留純文字與 Markdown 語法轉換，過濾外部污染樣式
+      gridEl.addEventListener('paste', function (e) {
+        const editor = e.target && e.target.closest ? e.target.closest('.markdown-wysiwyg-editor') : null;
+        if (!editor || !isEditing || !e.clipboardData) return;
+        e.preventDefault();
+        const plain = e.clipboardData.getData('text/plain') || '';
+        const range = restoreEditorSelection(editor) || getEditorSelectionRange(editor);
+        if (!range) return;
+        range.deleteContents();
+        const looksMarkdown = /(^#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s|\*\*[^*]+\*\*|~~[^~]+~~|\[[^\]]+\]\([^)]+\))/m.test(plain);
+        if (looksMarkdown) {
+          const tmp = document.createElement('div');
+          tmp.innerHTML = renderEditableMarkdownHtml(plain);
+          const frag = document.createDocumentFragment();
+          let lastInserted = null;
+          while (tmp.firstChild) {
+            lastInserted = tmp.firstChild;
+            frag.appendChild(tmp.firstChild);
+          }
+          range.insertNode(frag);
+          if (lastInserted) moveCaretIntoElementEnd(editor, lastInserted);
+        } else {
+          const txtNode = document.createTextNode(plain);
+          range.insertNode(txtNode);
+          setEditorSelectionRange(editor, txtNode, txtNode.nodeValue.length);
+        }
+        syncEditorToModelAndUi(editor, true);
+      });
+
+      // 監聽富文本編輯器輸入：即時自動渲染 Markdown 語法並同步至資料模型
       gridEl.addEventListener('input', function (e) {
         const target = e.target;
+        const wysiwyg = target && target.closest ? target.closest('.markdown-wysiwyg-editor') : null;
+        if (wysiwyg) {
+          if (!isComposingEditor && !e.isComposing) {
+            handleEditorLiveMarkdownInput(wysiwyg, e);
+          }
+          syncEditorToModelAndUi(wysiwyg, false, { revealCaret: true });
+          scheduleTextHistoryPush();
+          return;
+        }
         if (target && target.classList.contains('markdown-textarea-input')) {
           const widgetId = target.getAttribute('data-widget-id');
           const widget = widgets.find((w) => w.id === widgetId);
           if (widget) {
             if (!widget.content) widget.content = {};
             widget.content.body = target.value;
+            syncSelectionFromEditor(target);
             debouncedAutoAdjustWidgetHeight(widgetId);
+            markUnsavedState();
+            scheduleTextHistoryPush();
+            positionFloatingMdToolbar({ revealCaret: true });
+          }
+        }
+      });
+
+      // 支援 Markdown 編輯區快捷鍵 (Ctrl/Cmd + B 粗體, I 斜體, K 超連結) 與清單/表格鍵盤手感
+      gridEl.addEventListener('keydown', function (e) {
+        const wysiwyg = e.target && e.target.closest ? e.target.closest('.markdown-wysiwyg-editor') : null;
+        if (wysiwyg) {
+          handleWysiwygKeyDown(wysiwyg, e);
+          return;
+        }
+        const ta = e.target.closest('.markdown-textarea-input');
+        if (ta && (e.ctrlKey || e.metaKey) && !e.altKey) {
+          const k = String(e.key || '').toLowerCase();
+          let fmt = null;
+          if (k === 'b') fmt = 'bold';
+          else if (k === 'i') fmt = 'italic';
+          else if (k === 'k') fmt = 'link';
+          if (fmt) {
+            e.preventDefault();
+            e.stopPropagation();
+            applyMarkdownFormatting(ta, fmt);
+            const wItem = ta.closest('.grid-stack-item');
+            const wId = wItem?.getAttribute('gs-id');
+            if (wId) debouncedAutoAdjustWidgetHeight(wId);
+            markUnsavedState();
+            return;
           }
         }
       });
@@ -4635,6 +7630,8 @@
                 const idxB = reorderedIds.indexOf(b.id);
                 return (idxA === -1 ? 999 : idxA) - (idxB === -1 ? 999 : idxB);
               });
+              markUnsavedState();
+              pushHistory();
             }
           }
           draggedSocialBtn = null;
@@ -4667,7 +7664,7 @@
       btnConfirmEdit.addEventListener('click', saveCardFromModal);
     }
 
-    // 8. 外觀主題 Modal 與色盤切換
+    // 8. 外觀主題 Modal、色盤與字型預覽選擇切換
     const btnThemeModal = document.getElementById('btn-theme-modal');
     if (btnThemeModal) {
       btnThemeModal.addEventListener('click', function () {
@@ -4680,6 +7677,14 @@
         });
         const radiusSelect = document.getElementById('theme-radius-select');
         if (radiusSelect) radiusSelect.value = themeConfig.card_radius || '24px';
+
+        const curFont = themeConfig.font_family === '851' ? '851' : 'default';
+        document.querySelectorAll('#theme-font-group .font-option-card').forEach((card) => {
+          const matched = card.getAttribute('data-font') === curFont;
+          card.classList.toggle('active', matched);
+          card.setAttribute('aria-checked', matched ? 'true' : 'false');
+        });
+        ensure851FontLoaded({ notifyOnError: false });
         openModal('modal-theme');
       });
     }
@@ -4688,6 +7693,22 @@
       swatch.addEventListener('click', function () {
         document.querySelectorAll('.color-swatch').forEach((s) => s.classList.remove('active'));
         this.classList.add('active');
+      });
+    });
+
+    document.querySelectorAll('#theme-font-group .font-option-card').forEach((card) => {
+      card.addEventListener('click', function () {
+        document.querySelectorAll('#theme-font-group .font-option-card').forEach((c) => {
+          c.classList.remove('active');
+          c.setAttribute('aria-checked', 'false');
+        });
+        this.classList.add('active');
+        this.setAttribute('aria-checked', 'true');
+        const chosen = this.getAttribute('data-font') === '851' ? '851' : 'default';
+        document.body.classList.toggle('profile-font-851', chosen === '851');
+        if (chosen === '851') {
+          ensure851FontLoaded({ notifyOnError: true });
+        }
       });
     });
 
@@ -4702,9 +7723,18 @@
         if (radiusSelect) {
           themeConfig.card_radius = radiusSelect.value;
         }
+        const activeFontCard = document.querySelector('#theme-font-group .font-option-card.active');
+        if (activeFontCard) {
+          const chosenFont = activeFontCard.getAttribute('data-font');
+          themeConfig.font_family = chosenFont === '851' ? '851' : 'default';
+        }
         applyThemeStyles();
+        checkMarkdownCardsAutoHeight();
+        updateGlassSections();
+        markUnsavedState();
+        pushHistory();
         closeModal('modal-theme');
-        showToast('已套用外觀主題 (請記得儲存變更)', 'success');
+        showToast('已套用外觀主題與字型設定 (請記得儲存變更)', 'success');
       });
     }
 
@@ -4781,6 +7811,74 @@
         }
         isMouseDownOnBackdrop = false;
       });
+    });
+
+    // 14. 編輯彈窗單行輸入框按 Enter 確認送出 (嚴格 IME 組字安全檢查)
+    const editCardFormContainer = document.getElementById('edit-card-form-container');
+    if (editCardFormContainer) {
+      editCardFormContainer.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter') return;
+        const target = e.target;
+        if (!target || target.tagName !== 'INPUT' || target.type === 'checkbox') return;
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        saveCardFromModal();
+      });
+    }
+
+    // 15. 全域鍵盤快捷鍵：Esc 關閉彈窗、Ctrl/Cmd + S 快速儲存、Ctrl/Cmd + Z 撤回、Ctrl/Cmd + Shift + Z 取消撤回
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !isTourActive) {
+        const linkPopover = document.getElementById('md-link-popover');
+        if (linkPopover && !linkPopover.hidden) {
+          e.preventDefault();
+          closeMdLinkPopover();
+          return;
+        }
+        const colorPopover = document.getElementById('md-color-popover');
+        if (colorPopover && !colorPopover.hidden) {
+          e.preventDefault();
+          closeMdColorPopover();
+          return;
+        }
+        const activeModals = Array.from(document.querySelectorAll('.modal-overlay.active'));
+        if (activeModals.length > 0) {
+          e.preventDefault();
+          closeModal(activeModals[activeModals.length - 1].id);
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const keyLower = String(e.key || '').toLowerCase();
+        if (keyLower === 's') {
+          if (isOwner) {
+            e.preventDefault();
+            saveProfileToBackend();
+          }
+          return;
+        }
+
+        if (keyLower === 'z' && isOwner && !isTourActive) {
+          const activeModals = document.querySelectorAll('.modal-overlay.active');
+          if (activeModals.length > 0) return; // 彈窗表單內維持原生輸入行為
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.shiftKey) {
+            redoHistory();
+          } else {
+            undoHistory();
+          }
+        }
+      }
+    });
+
+    // 16. 防止未儲存變更時誤關分頁或重整遺失排版
+    window.addEventListener('beforeunload', function (e) {
+      if (isOwner && hasUnsavedChanges) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
     });
   }
 
@@ -5027,16 +8125,60 @@
 
   window.jihuiStartTour = () => startSpotlightTour(true);
 
+  // 匯出無狀態純幾何與編輯輔助函式供離線測試腳本驗證
+  window.__PROFILE_LAYOUT_UTILS__ = {
+    CARD_LIMITS,
+    GRID_CELL_HEIGHT,
+    migrateLegacyGridUnits,
+    canKeepHorizontalSplit,
+    isAlignedHorizontalCut,
+    canKeepVerticalSplit,
+    isAlignedVerticalCut,
+    computeBandLayout,
+    getRecommendedDesktopHeight,
+    autoAdjustWidgetHeight,
+    applyMarkdownColor,
+    applyMarkdownFormatting,
+    handleEditorLiveMarkdownInput,
+    serializeWysiwygToMarkdown,
+    renderEditableMarkdownHtml,
+    sanitizeRenderedMarkdownHtml,
+    renderMarkdown,
+    pushHistory,
+    undoHistory,
+    redoHistory,
+    getHistoryState,
+    positionFloatingMdToolbar,
+    showFloatingMdToolbar,
+    hideFloatingMdToolbar,
+  };
+
   // ==================== 15. 啟動入口 ====================
   document.addEventListener('DOMContentLoaded', function () {
     applyThemeStyles();
     initGrid();
     setupInlineEditListeners();
+    setupFloatingMdToolbar();
     setupEvents();
     setupSpotlightTourEvents();
     setupGlobalSpecularTracking();
     setupMobileTouchDrag();
+    if (isOwner) {
+      initHistory();
+      resetSavedSnapshot();
+      setTimeout(() => {
+        resetSavedSnapshot();
+        if (historyStack.length <= 1) {
+          initHistory();
+        }
+      }, 100);
+    }
     window.addEventListener('resize', updateGlassSections);
+    if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+      document.fonts.ready.then(() => {
+        checkMarkdownCardsAutoHeight(true);
+      });
+    }
     setTimeout(() => {
       startSpotlightTour();
     }, 600);
