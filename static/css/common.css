@@ -714,16 +714,22 @@ code:hover {
   gap: 8px;
 }
 
-/* 皇冠 emoji 位於頭像左方 */
+/* 皇冠圖示位於頭像左方 (全站統一金色 SVG 皇冠) */
 .topbar-owner-crown {
-  font-size: 1.15rem;
-  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  color: #fbbf24;
+  line-height: 1;
   cursor: default;
-  filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.6));
+  filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.55));
   animation: crownGentleFloat 3s ease-in-out infinite;
+}
+
+.crown-icon,
+.crown-icon-sm {
+  display: block;
+  flex-shrink: 0;
 }
 
 @keyframes crownGentleFloat {
@@ -822,6 +828,9 @@ code:hover {
 }
 
 .dropdown-user-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 0.72rem;
   color: #fbbf24;
   font-weight: 800;
