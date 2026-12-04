@@ -2169,6 +2169,7 @@ def test_manage_module_panel_integration():
         fake_guild = SimpleNamespace(
             id=int(guild_id),
             name='測試伺服器',
+            owner_id=888888888888888888,
             default_role=fake_default_role,
             text_channels=[ch_logs, ch_general],
             roles=[fake_default_role],
