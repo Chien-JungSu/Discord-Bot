@@ -7,6 +7,7 @@ import re
 import struct
 import tempfile
 import threading
+import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -693,6 +694,33 @@ def support_page():
     )
 
 
+# ==============================================================================
+# 記憶體內滑動視窗速率限制（單一行程；重啟後歸零，作為濫用防護的第一道防線）
+# ==============================================================================
+_rate_limit_lock = threading.Lock()
+_rate_limit_hits: Dict[str, List[float]] = {}
+
+SUPPORT_TICKET_CATEGORIES = ('profile_request', 'feature_request', 'bug_report', 'other')
+
+
+def _rate_limited(bucket: str, key: str, limit: int, window_seconds: float) -> bool:
+    """記錄一次請求並回傳是否超過「window_seconds 秒內最多 limit 次」的限制。"""
+    now = time.monotonic()
+    full_key = f'{bucket}:{key}'
+    with _rate_limit_lock:
+        hits = [t for t in _rate_limit_hits.get(full_key, []) if now - t < window_seconds]
+        if len(hits) >= limit:
+            _rate_limit_hits[full_key] = hits
+            return True
+        hits.append(now)
+        _rate_limit_hits[full_key] = hits
+        # 偶爾清理過期鍵，避免字典無限成長
+        if len(_rate_limit_hits) > 5000:
+            for k in [k for k, v in _rate_limit_hits.items() if not v or now - v[-1] >= window_seconds]:
+                _rate_limit_hits.pop(k, None)
+        return False
+
+
 @profile_bp.route('/api/support/submit', methods=['POST'])
 def submit_support_ticket():
     """提交服務支援或個人檔案申請 API。"""
@@ -710,6 +738,8 @@ def submit_support_ticket():
 
     category = str(data.get('category', 'profile_request')).strip()
     reason = str(data.get('reason', '')).strip()
+    if category not in SUPPORT_TICKET_CATEGORIES:
+        return jsonify({"success": False, "error": "❌ 不支援的問題分類，請重新選擇。"}), 400
 
     user_id = str(user.get('id', ''))
     username = str(user.get('username', ''))
@@ -735,6 +765,11 @@ def submit_support_ticket():
         return jsonify({"success": False, "error": "請至少填寫 10 個字元之說明理由。"}), 400
     if len(reason) > 3000:
         return jsonify({"success": False, "error": "內容長度超出限制 (上限 3000 字)。"}), 400
+
+    # 一般支援單據：每位用戶 10 分鐘內最多 3 張、24 小時內最多 10 張，避免洗版擁有者私訊
+    if category != 'profile_request':
+        if _rate_limited('support_10m', user_id, 3, 600) or _rate_limited('support_24h', user_id, 10, 86400):
+            return jsonify({"success": False, "error": "⚠️ 您提交單據的頻率過高，請稍後再試。"}), 429
 
     # 個人檔案申請限制每 30 天僅能申請一次
     if category == 'profile_request':
@@ -795,6 +830,11 @@ def profile_image_proxy():
     raw_url = request.args.get('url', '').strip()
     if not raw_url or len(raw_url) > 2048:
         return jsonify({"error": "缺少或不合法的 url 參數"}), 400
+
+    # 每個來源 IP 每分鐘最多 300 次代理請求，避免被當作免費頻寬或對外掃描跳板
+    # （部署於反向代理後方時所有訪客可能共用同一來源 IP，故上限保守放寬）
+    if _rate_limited('image_proxy', request.remote_addr or 'unknown', 300, 60):
+        return jsonify({"error": "請求過於頻繁，請稍後再試"}), 429
 
     parsed = urllib.parse.urlparse(raw_url)
     if parsed.scheme not in ('http', 'https') or not parsed.netloc:

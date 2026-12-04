@@ -4132,3 +4132,29 @@ def test_reaction_role_validation_blocks_privilege_escalation():
         loop.call_soon_threadsafe(loop.stop)
         thread.join(timeout=5)
         restore()
+
+
+def test_support_ticket_category_whitelist_and_rate_limit():
+    from unittest.mock import patch
+    import cogs.profile_bp as profile_bp_mod
+
+    _tmp, restore = _phase2_temp_db()
+    try:
+        profile_bp_mod._rate_limit_hits.clear()
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess['user'] = {'id': '555555555555555555', 'username': 'tester', 'global_name': 'Tester'}
+
+        res = client.post('/api/support/submit', json={'category': 'spam_category', 'reason': '這是一段足夠長度的說明文字'})
+        assert res.status_code == 400
+
+        with patch.object(profile_bp_mod, 'send_support_dm_to_owner'):
+            codes = [
+                client.post('/api/support/submit', json={'category': 'bug_report', 'reason': f'第 {i} 次回報的詳細說明文字'}).status_code
+                for i in range(4)
+            ]
+        assert codes[:3] == [200, 200, 200]
+        assert codes[3] == 429
+    finally:
+        profile_bp_mod._rate_limit_hits.clear()
+        restore()
