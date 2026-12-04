@@ -4196,6 +4196,14 @@ def test_panel_form_rules_autocomplete_and_danger():
         assert f'id="{bid}" class="btn btn-clear-setting danger"' in html, bid
 
 
+def test_panel_js_session_expiry_and_unsaved_leave_guards():
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    js = open(_os.path.join(base, 'static', 'js', 'panel.js'), encoding='utf-8').read()
+    assert 'function handleSessionExpired()' in js
+    assert 'res.status === 401' in js
+    assert "window.addEventListener('beforeunload'" in js
+
+
 def test_bot_default_ai_ranges_match_guild_ranges():
     import cogs.database as db
     base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))

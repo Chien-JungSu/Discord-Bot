@@ -5,6 +5,29 @@
 (function () {
   'use strict';
 
+  // ---------- 共用 fetch 包裝：登入狀態逾時處理 ----------
+  // 以同名區域函式覆蓋本檔內所有 fetch 呼叫：API 回傳 401（Session 已失效）時，
+  // 僅提示一次並導向重新登入（登入後回到目前頁面），原回應仍交由呼叫端照常處理。
+  let sessionExpiredNotified = false;
+  function handleSessionExpired() {
+    // 未登入狀態渲染的頁面（無頭像選單）不自動導向，避免造成重新導向迴圈
+    if (sessionExpiredNotified || !document.getElementById('topbar-user-btn')) return;
+    sessionExpiredNotified = true;
+    try {
+      showToast('⚠️ 登入狀態已逾時，即將導向重新登入...', 'warning', { persistent: true });
+    } catch (_) { /* Toast 容器不存在時略過 */ }
+    const loc = window.location || {};
+    const nextTarget = encodeURIComponent(`${loc.pathname || '/panel'}${loc.search || ''}${loc.hash || ''}`);
+    setTimeout(() => {
+      window.location.href = `/login?next=${nextTarget}`;
+    }, 1800);
+  }
+  const fetch = async (...args) => {
+    const res = await globalThis.fetch(...args);
+    if (res && res.status === 401) handleSessionExpired();
+    return res;
+  };
+
   // 全域變數
   let currentGuildId = null;
   let currentGuildName = '';
@@ -294,6 +317,16 @@
         el.checked = Boolean(val);
       } else {
         el.value = String(val ?? '');
+      }
+    });
+  }
+
+  // 尚有未儲存變更時離開或重新整理頁面，交由瀏覽器原生確認對話框攔截
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeunload', (e) => {
+      if (unsavedBar && unsavedBar.classList.contains('is-visible')) {
+        e.preventDefault();
+        e.returnValue = '';
       }
     });
   }
