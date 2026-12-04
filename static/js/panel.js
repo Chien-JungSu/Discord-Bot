@@ -205,6 +205,15 @@
     return { element: toast, dismiss };
   }
 
+  // 顯示持久化「處理中」載入 Toast；一律回傳可安全呼叫 dismiss() 的物件（無 Toast 容器時為空操作）
+  function showLoadingToast(message) {
+    const handle = showToast(message, 'info', { persistent: true, loading: true, silentAria: true });
+    return {
+      element: handle ? handle.element : null,
+      dismiss: () => { if (handle) handle.dismiss(true); },
+    };
+  }
+
   // ---------- 尚未儲存變更底部懸浮提示列 (Unsaved Changes Bar) ----------
   const unsavedBar = document.getElementById('unsaved-changes-bar');
   const btnUnsavedSave = document.getElementById('btn-unsaved-save');
