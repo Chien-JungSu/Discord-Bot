@@ -4181,6 +4181,21 @@ def test_support_confirm_modal_layering_and_limits():
     assert "e.key === 'Escape'" in src
 
 
+def test_panel_form_rules_autocomplete_and_danger():
+    import re
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    html = open(_os.path.join(base, 'templates', 'panel.html'), encoding='utf-8').read()
+    skip = {'hidden', 'checkbox', 'radio', 'color', 'range', 'file', 'submit', 'button'}
+    for m in re.finditer(r'<(input|textarea)\b[^>]*>', html):
+        tag = m.group(0)
+        t = re.search(r'type="([^"]+)"', tag)
+        if (t.group(1) if t else 'text') in skip:
+            continue
+        assert 'autocomplete="off"' in tag, f'缺少 autocomplete="off"：{tag[:80]}'
+    for bid in ['btn-clear-welcome', 'btn-clear-music', 'btn-reset-ai', 'btn-clear-manage-msg-history']:
+        assert f'id="{bid}" class="btn btn-clear-setting danger"' in html, bid
+
+
 def test_web_server_loads_dotenv_before_reading_secret_key():
     """main.py 於 import web_server 之後才載入 .env，web_server 須自行先載入，否則密鑰會被誤判為未設定。"""
     base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))

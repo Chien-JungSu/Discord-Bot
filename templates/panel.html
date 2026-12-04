@@ -497,7 +497,7 @@
               <button type="submit" class="btn btn-save-setting">
                 <span>儲存設定</span>
               </button>
-              <button type="button" id="btn-clear-welcome" class="btn btn-clear-setting">
+              <button type="button" id="btn-clear-welcome" class="btn btn-clear-setting danger">
                 <span>清除設定</span>
               </button>
             </div>
@@ -523,7 +523,7 @@
               <button type="submit" class="btn btn-save-setting">
                 <span>儲存設定</span>
               </button>
-              <button type="button" id="btn-clear-music" class="btn btn-clear-setting">
+              <button type="button" id="btn-clear-music" class="btn btn-clear-setting danger">
                 <span>清除設定</span>
               </button>
             </div>
@@ -630,17 +630,17 @@
 
             <div class="form-group">
               <label for="ai-instruction">AI 人設指令 (System Instruction)</label>
-              <textarea id="ai-instruction" class="form-control" rows="4" placeholder="設定 AI 的角色設定、說話語氣、知識背景或回答規範..."></textarea>
+              <textarea autocomplete="off" id="ai-instruction" class="form-control" rows="4" placeholder="設定 AI 的角色設定、說話語氣、知識背景或回答規範..."></textarea>
             </div>
 
             <div class="form-row-2">
               <div class="form-group">
                 <label for="ai-temperature">創意度 / 隨機度 (Temperature: 0.0 ~ 1.0)</label>
-                <input type="number" step="0.05" min="0" max="1" id="ai-temperature" class="form-control" value="0.7" />
+                <input autocomplete="off" type="number" step="0.05" min="0" max="1" id="ai-temperature" class="form-control" value="0.7" />
               </div>
               <div class="form-group">
                 <label for="ai-max-tokens">最大回覆字數限制 (Max Tokens: 100 ~ 4000)</label>
-                <input type="number" min="100" max="4000" id="ai-max-tokens" class="form-control" value="3000" />
+                <input autocomplete="off" type="number" min="100" max="4000" id="ai-max-tokens" class="form-control" value="3000" />
               </div>
             </div>
 
@@ -648,7 +648,7 @@
               <button type="submit" class="btn btn-save-setting">
                 <span>儲存設定</span>
               </button>
-              <button type="button" id="btn-reset-ai" class="btn btn-clear-setting">
+              <button type="button" id="btn-reset-ai" class="btn btn-clear-setting danger">
                 <span>重設為預設值</span>
               </button>
             </div>
@@ -701,7 +701,7 @@
                   <button type="submit" class="btn btn-save-setting">
                     <span>儲存設定</span>
                   </button>
-                  <button type="button" id="btn-clear-manage-msg-history" class="btn btn-clear-setting">
+                  <button type="button" id="btn-clear-manage-msg-history" class="btn btn-clear-setting danger">
                     <span>停用紀錄</span>
                   </button>
                 </div>
@@ -1134,7 +1134,7 @@
           </div>
 
           <div class="commands-search-row">
-            <input type="text" id="command-search-input" class="form-control" placeholder="🔍 搜尋指令名稱或說明..." />
+            <input autocomplete="off" type="text" id="command-search-input" class="form-control" placeholder="🔍 搜尋指令名稱或說明..." />
           </div>
 
           <div id="commands-table-container" class="commands-table-wrapper">
@@ -1158,26 +1158,26 @@
               <div class="form-row-2">
                 <div class="form-group">
                   <label>貨幣名稱</label>
-                  <input type="text" id="econ-currency_name" class="form-control" required />
+                  <input autocomplete="off" type="text" id="econ-currency_name" class="form-control" required />
                 </div>
                 <div class="form-group">
                   <label>貨幣圖示 (Emoji)</label>
-                  <input type="text" id="econ-currency_emoji" class="form-control" required />
+                  <input autocomplete="off" type="text" id="econ-currency_emoji" class="form-control" required />
                 </div>
               </div>
 
               <div class="form-row-3">
                 <div class="form-group">
                   <label>初始金幣 (新帳戶)</label>
-                  <input type="number" id="econ-initial_balance" class="form-control" min="0" required />
+                  <input autocomplete="off" type="number" id="econ-initial_balance" class="form-control" min="0" required />
                 </div>
                 <div class="form-group">
                   <label>轉帳手續費率 (%)</label>
-                  <input type="number" id="econ-transfer_tax_percent" class="form-control" min="0" max="100" required />
+                  <input autocomplete="off" type="number" id="econ-transfer_tax_percent" class="form-control" min="0" max="100" required />
                 </div>
                 <div class="form-group">
                   <label>最低轉帳金額</label>
-                  <input type="number" id="econ-transfer_min" class="form-control" min="1" required />
+                  <input autocomplete="off" type="number" id="econ-transfer_min" class="form-control" min="1" required />
                 </div>
               </div>
 
@@ -1192,33 +1192,33 @@
               <div class="form-row-2">
                 <div class="form-group">
                   <label>每日簽到金額下限</label>
-                  <input type="number" id="econ-daily_min" class="form-control" min="1" required />
+                  <input autocomplete="off" type="number" id="econ-daily_min" class="form-control" min="1" required />
                 </div>
                 <div class="form-group">
                   <label>每日簽到金額上限</label>
-                  <input type="number" id="econ-daily_max" class="form-control" min="1" required />
+                  <input autocomplete="off" type="number" id="econ-daily_max" class="form-control" min="1" required />
                 </div>
               </div>
 
               <div class="form-row-2">
                 <div class="form-group">
                   <label>連簽每日額外加乘</label>
-                  <input type="number" id="econ-daily_streak_bonus" class="form-control" min="0" required />
+                  <input autocomplete="off" type="number" id="econ-daily_streak_bonus" class="form-control" min="0" required />
                 </div>
                 <div class="form-group">
                   <label>連簽加乘最高上限</label>
-                  <input type="number" id="econ-daily_streak_max" class="form-control" min="0" required />
+                  <input autocomplete="off" type="number" id="econ-daily_streak_max" class="form-control" min="0" required />
                 </div>
               </div>
 
               <div class="form-row-2">
                 <div class="form-group">
                   <label>每小時簽到金額下限</label>
-                  <input type="number" id="econ-hourly_min" class="form-control" min="1" required />
+                  <input autocomplete="off" type="number" id="econ-hourly_min" class="form-control" min="1" required />
                 </div>
                 <div class="form-group">
                   <label>每小時簽到金額上限</label>
-                  <input type="number" id="econ-hourly_max" class="form-control" min="1" required />
+                  <input autocomplete="off" type="number" id="econ-hourly_max" class="form-control" min="1" required />
                 </div>
               </div>
 
@@ -1235,41 +1235,41 @@
               <div class="form-row-2">
                 <div class="form-group">
                   <label>最低下注限制</label>
-                  <input type="number" id="econ-bet_min" class="form-control" min="1" required />
+                  <input autocomplete="off" type="number" id="econ-bet_min" class="form-control" min="1" required />
                 </div>
                 <div class="form-group">
                   <label>最高下注上限</label>
-                  <input type="number" id="econ-bet_max" class="form-control" min="1" required />
+                  <input autocomplete="off" type="number" id="econ-bet_max" class="form-control" min="1" required />
                 </div>
               </div>
 
               <div class="form-row-3">
                 <div class="form-group">
                   <label>擲硬幣勝率倍率</label>
-                  <input type="number" step="0.1" id="econ-coinflip_multiplier" class="form-control" required />
+                  <input autocomplete="off" type="number" step="0.1" id="econ-coinflip_multiplier" class="form-control" required />
                 </div>
                 <div class="form-group">
                   <label>骰子比大小倍率</label>
-                  <input type="number" step="0.1" id="econ-dice_multiplier" class="form-control" required />
+                  <input autocomplete="off" type="number" step="0.1" id="econ-dice_multiplier" class="form-control" required />
                 </div>
                 <div class="form-group">
                   <label>21點普勝倍率</label>
-                  <input type="number" step="0.1" id="econ-blackjack_multiplier" class="form-control" required />
+                  <input autocomplete="off" type="number" step="0.1" id="econ-blackjack_multiplier" class="form-control" required />
                 </div>
               </div>
 
               <div class="form-row-3">
                 <div class="form-group">
                   <label>21點天生黑傑克倍率</label>
-                  <input type="number" step="0.1" id="econ-blackjack_natural_multiplier" class="form-control" required />
+                  <input autocomplete="off" type="number" step="0.1" id="econ-blackjack_natural_multiplier" class="form-control" required />
                 </div>
                 <div class="form-group">
                   <label>拉霸機頭獎倍率 (777)</label>
-                  <input type="number" step="0.1" id="econ-slots_jackpot_multiplier" class="form-control" required />
+                  <input autocomplete="off" type="number" step="0.1" id="econ-slots_jackpot_multiplier" class="form-control" required />
                 </div>
                 <div class="form-group">
                   <label>刮刮樂單張成本</label>
-                  <input type="number" id="econ-scratch_cost" class="form-control" required />
+                  <input autocomplete="off" type="number" id="econ-scratch_cost" class="form-control" required />
                 </div>
               </div>
 
@@ -1286,7 +1286,7 @@
             <div class="user-manage-box">
               <h4 class="subpane-group-title">查詢 Discord 玩家金幣帳戶</h4>
               <div class="search-user-row">
-                <input type="text" id="manage-user-id" class="form-control" placeholder="輸入 Discord User ID" />
+                <input autocomplete="off" type="text" id="manage-user-id" class="form-control" placeholder="輸入 Discord User ID" />
                 <button id="btn-fetch-user-balance" class="btn primary" type="button">
                   <span>查詢帳戶</span>
                 </button>
@@ -1315,7 +1315,7 @@
                 <div class="user-modify-actions">
                   <h5 style="margin: 16px 0 8px;">修改金幣餘額：</h5>
                   <div class="modify-row">
-                    <input type="number" id="modify-amount-input" class="form-control" placeholder="輸入金幣金額" />
+                    <input autocomplete="off" type="number" id="modify-amount-input" class="form-control" placeholder="輸入金幣金額" />
                     <button id="btn-set-balance" class="btn secondary" type="button">
                       <span>覆寫設定為此金額</span>
                     </button>
@@ -1406,7 +1406,7 @@
             </div>
 
             <div class="commands-search-row" style="margin-top: 16px;">
-              <input type="text" id="ai-guild-search-input" class="form-control" placeholder="搜尋伺服器名稱或 ID..." />
+              <input autocomplete="off" type="text" id="ai-guild-search-input" class="form-control" placeholder="搜尋伺服器名稱或 ID..." />
             </div>
 
             <div id="owner-ai-guilds-list" class="owner-ai-guilds-list" style="margin-top: 16px;">
@@ -1458,7 +1458,7 @@
 
                 <div class="form-group" style="margin-top: 16px;">
                   <label>預設系統提示詞 / AI 人設指令 (System Instruction)</label>
-                  <textarea id="bot-default-ai-instruction" class="form-control" rows="5" placeholder="輸入預設的系統提示詞..."></textarea>
+                  <textarea autocomplete="off" id="bot-default-ai-instruction" class="form-control" rows="5" placeholder="輸入預設的系統提示詞..."></textarea>
                 </div>
 
                 <div class="form-actions" style="margin-top: 24px; display: flex; gap: 14px; flex-wrap: wrap;">
@@ -2019,11 +2019,11 @@
           <input type="hidden" id="modal-rule-id" value="" />
           <div class="form-group">
             <label>規則名稱 (管理用)</label>
-            <input type="text" id="modal-rule-name" class="form-control" maxlength="40" placeholder="例如：打招呼、社群連結" required />
+            <input autocomplete="off" type="text" id="modal-rule-name" class="form-control" maxlength="40" placeholder="例如：打招呼、社群連結" required />
           </div>
           <div class="form-group">
             <label>觸發關鍵字 (多個請用逗號隔開)</label>
-            <input type="text" id="modal-rule-keywords" class="form-control" placeholder="例如：你好, 早安, hello" required />
+            <input autocomplete="off" type="text" id="modal-rule-keywords" class="form-control" placeholder="例如：你好, 早安, hello" required />
           </div>
           <div class="form-group">
             <div class="reply-blocks-header">
@@ -2089,7 +2089,7 @@
           <div class="rr-add-pair-box">
             <label class="rr-add-pair-title">➕ 新增表符配對</label>
             <div class="rr-add-pair-controls">
-              <input type="text" id="modal-rr-new-emoji" class="form-control rr-emoji-input" placeholder="輸入表情符號 (如 🎉) 或點選下方表符" />
+              <input autocomplete="off" type="text" id="modal-rr-new-emoji" class="form-control rr-emoji-input" placeholder="輸入表情符號 (如 🎉) 或點選下方表符" />
               <select id="modal-rr-new-role" class="form-control rr-role-select">
                 <option value="">-- 選擇對應身分組 --</option>
               </select>
@@ -2104,7 +2104,7 @@
 
           <div class="form-group">
             <label id="modal-rr-content-label">📝 領取訊息文字 (可選填同步更新 Discord 訊息內文)</label>
-            <textarea id="modal-rr-content" class="form-control" rows="3" placeholder="留空則保持原 Discord 訊息文字不變；或勾選下方自動排版"></textarea>
+            <textarea autocomplete="off" id="modal-rr-content" class="form-control" rows="3" placeholder="留空則保持原 Discord 訊息文字不變；或勾選下方自動排版"></textarea>
             <label class="custom-checkbox-label" style="margin-top: 4px;">
               <input type="checkbox" id="modal-rr-auto-sync-text" />
               <span>✨ 儲存時依上方配對清單自動排版 Discord 訊息文字</span>
