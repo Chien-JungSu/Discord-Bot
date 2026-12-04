@@ -690,15 +690,27 @@ code:hover {
 }
 
 .topbar-login-btn:hover,
-.topbar-login-link:hover,
-.topbar-login-btn:hover *,
-.topbar-login-link:hover * {
+.topbar-login-link:hover {
   background: rgba(125, 211, 252, 0.22);
   border-color: rgba(125, 211, 252, 0.55);
   color: #ffffff !important;
   text-decoration: none !important;
   transform: translateY(-1px);
   box-shadow: 0 4px 14px rgba(125, 211, 252, 0.25);
+}
+
+/* 懸停時子元素僅繼承文字顏色，不重複套用背景、陰影與位移（避免內層 span 出現第二層色塊） */
+.topbar-login-btn:hover *,
+.topbar-login-link:hover * {
+  color: inherit !important;
+  text-decoration: none !important;
+}
+
+/* 鍵盤操作焦點指示（滑鼠點擊不顯示） */
+.topbar-login-btn:focus-visible,
+.topbar-login-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .topbar-login-btn:active,
