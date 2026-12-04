@@ -29,6 +29,7 @@ main {
   left: 0;
   width: 18px;
   height: 100vh;
+  height: 100dvh;
   z-index: 90;
   pointer-events: auto;
 }
