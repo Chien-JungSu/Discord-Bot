@@ -3732,6 +3732,24 @@
     return '#';
   }
 
+  // 供 CSS url('...') 使用：先以安全協定過濾，再將引號、括號、反斜線與換行百分比編碼，避免跳脫 url() 注入其他 CSS
+  function cssUrlValue(url) {
+    const safe = sanitizeUrl(url);
+    if (safe === '#') return '';
+    return safe.replace(/['"()\\\s]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
+  }
+
+  // 圖片呈現模式僅允許白名單值，避免伺服器回傳之任意字串注入 class / style 屬性
+  function normalizeFitMode(mode) {
+    return ['cover', 'contain', 'fill'].includes(mode) ? mode : 'cover';
+  }
+
+  // YouTube 影片 ID 僅允許 11 碼英數、底線與連字號
+  function normalizeYoutubeId(id) {
+    const clean = String(id || '').trim();
+    return /^[A-Za-z0-9_-]{11}$/.test(clean) ? clean : '';
+  }
+
   window.handleMediaImageError = function (img) {
     if (!img) return;
     const stage = parseInt(img.dataset.errStage || '0', 10);
@@ -3929,7 +3947,7 @@
         <div class="widget-profile-header">
           <div class="header-main-row">
             <div class="header-avatar-wrap">
-              <img class="header-avatar-img" src="${avatarUrl}" alt="${displayName}" referrerpolicy="no-referrer" onerror="this.onerror=null; this.src='/static/logo.png';" />
+              <img class="header-avatar-img" src="${escapeHtml(avatarUrl)}" alt="${displayName}" referrerpolicy="no-referrer" onerror="this.onerror=null; this.src='/static/logo.png';" />
             </div>
             <div class="header-info">
               <div class="header-title-row">
@@ -4090,14 +4108,15 @@
             const linkUrl = sanitizeUrl(link.url || '#');
             const style = link.style || 'inline';
             const usePlatformIcon = Boolean(link.use_platform_icon);
-            const avatarUrl = usePlatformIcon ? '' : (link.avatar_url || '');
+            const safeLinkAvatar = link.avatar_url ? sanitizeUrl(link.avatar_url) : '';
+            const avatarUrl = usePlatformIcon || safeLinkAvatar === '#' ? '' : safeLinkAvatar;
 
             if (style === 'avatar') {
               return `
                 <div class="social-btn-wrap" data-link-id="${escapeHtml(link.id)}" data-widget-id="${escapeHtml(widget.id)}" draggable="${isEditing ? 'true' : 'false'}" style="position: relative; display: inline-flex;">
-                  <a href="${linkUrl}" target="_blank" rel="noopener noreferrer" draggable="false" class="social-btn-item social-btn-avatar platform-${escapeHtml(platform)}" title="${isEditing ? '點擊編輯此連結 (可拖曳排序)' : escapeHtml(platform) + ': ' + escapeHtml(displayUName)}">
+                  <a href="${escapeHtml(linkUrl)}" target="_blank" rel="noopener noreferrer" draggable="false" class="social-btn-item social-btn-avatar platform-${escapeHtml(platform)}" title="${isEditing ? '點擊編輯此連結 (可拖曳排序)' : escapeHtml(platform) + ': ' + escapeHtml(displayUName)}">
                     <div class="social-avatar-circle">
-                      ${avatarUrl ? `<img src="${avatarUrl}" alt="${escapeHtml(displayUName)}" referrerpolicy="no-referrer" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='inline-flex';" /><span class="social-avatar-svg" style="display:none;">${getPlatformSvg(platform)}</span>` : `<span class="social-avatar-svg">${getPlatformSvg(platform)}</span>`}
+                      ${avatarUrl ? `<img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(displayUName)}" referrerpolicy="no-referrer" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='inline-flex';" /><span class="social-avatar-svg" style="display:none;">${getPlatformSvg(platform)}</span>` : `<span class="social-avatar-svg">${getPlatformSvg(platform)}</span>`}
                     </div>
                     <span class="social-avatar-name">${escapeHtml(displayUName)}</span>
                   </a>
@@ -4107,7 +4126,7 @@
             } else {
               return `
                 <div class="social-btn-wrap" data-link-id="${escapeHtml(link.id)}" data-widget-id="${escapeHtml(widget.id)}" draggable="${isEditing ? 'true' : 'false'}" style="position: relative; display: inline-flex;">
-                  <a href="${linkUrl}" target="_blank" rel="noopener noreferrer" draggable="false" class="social-btn-item social-btn-inline platform-${escapeHtml(platform)}" title="${isEditing ? '點擊編輯此連結 (可拖曳排序)' : escapeHtml(platform) + ': ' + escapeHtml(displayUName)}">
+                  <a href="${escapeHtml(linkUrl)}" target="_blank" rel="noopener noreferrer" draggable="false" class="social-btn-item social-btn-inline platform-${escapeHtml(platform)}" title="${isEditing ? '點擊編輯此連結 (可拖曳排序)' : escapeHtml(platform) + ': ' + escapeHtml(displayUName)}">
                     <span class="social-btn-icon">${getPlatformSvg(platform)}</span>
                     <span class="social-btn-username">${escapeHtml(displayUName)}</span>
                   </a>
@@ -4142,7 +4161,7 @@
       }
       const normalizedUrl = normalizeMediaUrl(rawMediaUrl);
       const mediaUrl = sanitizeUrl(normalizedUrl);
-      const fitMode = content.fit_mode || 'cover';
+      const fitMode = normalizeFitMode(content.fit_mode);
       const aspectRatio = content.aspect_ratio || '16 / 9';
       const posX = content.pos_x !== undefined ? Number(content.pos_x) : 50;
       const posY = content.pos_y !== undefined ? Number(content.pos_y) : 50;
@@ -4167,7 +4186,7 @@
           ${dragHandleHtml}
           ${controlsHtml}
           <div class="widget-media-embed" data-aspect-ratio="16 / 9" style="--img-ratio: 16 / 9;">
-            <iframe width="100%" height="100%" title="${title || 'YouTube 嵌入影片'}" src="https://www.youtube.com/embed/${videoId}" frameborder="0" allowfullscreen style="border:0; border-radius:18px;"></iframe>
+            <iframe width="100%" height="100%" title="${title || 'YouTube 嵌入影片'}" src="https://www.youtube.com/embed/${normalizeYoutubeId(videoId)}" frameborder="0" allowfullscreen style="border:0; border-radius:18px;"></iframe>
           </div>
         `;
       } else {
@@ -4176,7 +4195,7 @@
           ${controlsHtml}
           <div class="widget-media-embed mode-${fitMode}" data-aspect-ratio="${escapeHtml(aspectRatio)}" style="--img-fit: ${fitMode}; --img-pos: ${posX}% ${posY}%; --img-zoom: ${zoom}; --img-ratio: ${escapeHtml(aspectRatio)};">
             <div class="media-image-holder">
-              ${fitMode === 'contain' ? `<div class="media-ambient-blur" style="background-image: url('${escapeHtml(mediaUrl)}');"></div>` : ''}
+              ${fitMode === 'contain' ? `<div class="media-ambient-blur" style="background-image: url('${escapeHtml(cssUrlValue(mediaUrl))}');"></div>` : ''}
               <img src="${escapeHtml(mediaUrl)}" alt="${title}" class="media-main-img" data-original-src="${escapeHtml(mediaUrl)}" onerror="handleMediaImageError(this);" />
             </div>
             ${showCaption ? `
@@ -5440,8 +5459,8 @@
       const mType = content.media_type || 'image';
       if (titleEl) titleEl.textContent = mType === 'image' ? '設定圖片裁切與呈現' : '設定 YouTube 影片嵌入';
 
-      const mediaUrl = content.media_url || 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=800&q=80';
-      const fitMode = content.fit_mode || 'cover';
+      const mediaUrl = sanitizeUrl(content.media_url || 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=800&q=80');
+      const fitMode = normalizeFitMode(content.fit_mode);
       const aspectRatio = content.aspect_ratio || '16 / 9';
       const posX = content.pos_x !== undefined ? Number(content.pos_x) : 50;
       const posY = content.pos_y !== undefined ? Number(content.pos_y) : 50;
@@ -5478,7 +5497,7 @@
             </div>
 
             <div class="crop-preview-box" id="crop-preview-box" data-ratio="${escapeHtml(aspectRatio)}" style="aspect-ratio: ${escapeHtml(aspectRatio)};">
-              <div class="crop-preview-ambient" id="crop-preview-ambient" style="background-image: url('${mediaUrl}'); display: ${fitMode === 'contain' ? 'block' : 'none'};"></div>
+              <div class="crop-preview-ambient" id="crop-preview-ambient" style="background-image: url('${escapeHtml(cssUrlValue(mediaUrl))}'); display: ${fitMode === 'contain' ? 'block' : 'none'};"></div>
               <img src="${escapeHtml(mediaUrl)}" id="crop-preview-img" class="crop-preview-img" data-original-src="${escapeHtml(mediaUrl)}" style="object-fit: ${fitMode}; object-position: ${posX}% ${posY}%; transform: scale(${zoom}); transform-origin: ${posX}% ${posY}%;" onerror="handleMediaImageError(this);" />
               <div class="crop-preview-overlay" id="crop-preview-overlay" style="${showCaption ? '' : 'display: none;'}">
                 <h5 id="crop-preview-title" class="crop-overlay-title">${escapeHtml(cardTitle)}</h5>
@@ -5653,7 +5672,7 @@
           if (oldPh) oldPh.remove();
         }
         if (norm && previewAmbient) {
-          previewAmbient.style.backgroundImage = `url('${norm}')`;
+          previewAmbient.style.backgroundImage = `url('${cssUrlValue(norm)}')`;
         }
       });
 
