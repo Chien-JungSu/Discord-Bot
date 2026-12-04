@@ -3967,6 +3967,25 @@ def _phase2_temp_db():
     return tmpdir, _restore
 
 
+def test_oauth_callback_requires_matching_state():
+    """OAuth 回呼缺少 Session state 或 state 不符時必須拒絕（防登入 CSRF），且不得建立登入 Session。"""
+    client = app.test_client()
+    res = client.get('/api/auth?code=fake_code&state=attacker_state')
+    assert res.status_code == 200
+    assert 'CSRF' in res.data.decode('utf-8')
+    with client.session_transaction() as sess:
+        assert 'user' not in sess
+
+    with client.session_transaction() as sess:
+        sess['oauth_state'] = 'expected_state'
+    res_bad = client.get('/api/auth?code=fake_code&state=wrong_state')
+    assert 'CSRF' in res_bad.data.decode('utf-8')
+    with client.session_transaction() as sess:
+        # state 為一次性，驗證後即移除
+        assert 'oauth_state' not in sess
+        assert 'user' not in sess
+
+
 def test_reaction_role_validation_blocks_privilege_escalation():
     """表符身分組不可設定 @everyone、整合身分組，或位階不低於機器人／操作者最高身分組的身分組；
     且頻道查詢不得取得其他伺服器的頻道。"""

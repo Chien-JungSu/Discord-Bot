@@ -311,8 +311,9 @@ def oauth_callback():
             client_id=DISCORD_CLIENT_ID,
         )
 
-    expected_state = session.get('oauth_state')
-    if expected_state and state != expected_state:
+    # 一次性 state：取出後立即自 Session 移除；缺少或不相符一律拒絕，防止登入 CSRF（強迫登入他人帳號）
+    expected_state = session.pop('oauth_state', None)
+    if not expected_state or not state or not secrets.compare_digest(str(state), str(expected_state)):
         return render_template(
             'login_error.html',
             title='CSRF 驗證失敗',
