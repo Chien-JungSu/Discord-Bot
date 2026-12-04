@@ -4170,6 +4170,17 @@ def test_support_ticket_category_whitelist_and_rate_limit():
         restore()
 
 
+def test_support_confirm_modal_layering_and_limits():
+    tpl = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), 'templates', 'support.html')
+    src = open(tpl, encoding='utf-8').read()
+    # 彈窗須高於頂部導覽列 (z-index 215) 與下拉選單 (220)
+    assert 'z-index: 300; display: none;' in src
+    assert 'role="dialog" aria-modal="true" aria-labelledby="modal-confirm-submit-title"' in src
+    assert 'maxlength="3000"' in src and 'maxlength="2000"' not in src
+    assert 'submitBtnOriginalHtml' in src
+    assert "e.key === 'Escape'" in src
+
+
 def test_web_server_loads_dotenv_before_reading_secret_key():
     """main.py 於 import web_server 之後才載入 .env，web_server 須自行先載入，否則密鑰會被誤判為未設定。"""
     base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
