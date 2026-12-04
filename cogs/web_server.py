@@ -6,6 +6,7 @@ import math
 import mimetypes
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -61,7 +62,11 @@ app.config['TEMPLATES_AUTO_RELOAD'] = os.environ.get('TEMPLATES_AUTO_RELOAD', 't
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 86400
 
 # Session 密鑰與 Cookie 安全設定（供控制面板 OAuth2 登入與權限管理使用）
-app.secret_key = os.getenv('FLASK_SECRET_KEY') or os.getenv('SECRET_KEY') or 'ji-robot-control-panel-secret-key-2026'
+# 未設定密鑰時改用每次啟動隨機產生之密鑰（重啟後需重新登入），絕不使用寫死於原始碼的固定值，避免 Session 遭偽造
+_configured_secret = (os.getenv('FLASK_SECRET_KEY') or os.getenv('SECRET_KEY') or '').strip()
+if not _configured_secret:
+    print('⚠️ [WebServer] 未設定 FLASK_SECRET_KEY，已改用隨機產生的暫時密鑰；重新啟動後所有登入狀態將失效，請於 .env 設定固定密鑰。')
+app.secret_key = _configured_secret or secrets.token_hex(32)
 app.config['SESSION_COOKIE_NAME'] = 'ji_robot_session'
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
