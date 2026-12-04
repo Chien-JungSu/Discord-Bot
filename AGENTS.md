@@ -26,21 +26,30 @@
 ```text
 自主學習/
 ├── main.py                     # 機器人啟動入口、全域事件監聽、Cog 載入與全域錯誤分派
-├── bot_database.db             # 核心 SQLite 資料庫檔案（WAL 模式）
+├── bot_database.db             # 核心 SQLite 資料庫檔案（WAL 模式，唯一正式資料庫）
+├── memes_data.json             # 幹話產生器語料庫（分類梗與保底語句）
 ├── requirements.txt            # Python 套件依賴清單
+├── package.json                # Tailwind CSS 建置腳本（npm run build:css / watch:css）
+├── tailwind.config.js          # Tailwind CSS 設定檔
 ├── README.md                   # 繁體中文使用者與功能說明手冊
 ├── README.en.md                # 英文版功能說明
 ├── AGENTS.md                   # 本文件：Agent 協同開發與修改原則指南
-├── week7_devlog.md             # 專案開發進度紀錄日誌
+├── CLAUDE.md                   # Claude Code 入口：匯入本文件並補充 Claude 專屬說明
 │
 ├── cogs/                       # 功能模組目錄 (每個功能獨立為 Cog)
 │   ├── ai.py                   # /ai, /ai_config 智慧對話、頻道專屬人設與記憶
+│   ├── ai_tools.py             # AI 工具呼叫（Function Calling）、權限／階層驗證、二次確認與應用程式表情符號管理
 │   ├── auto_reply.py           # /auto_reply_* 關鍵字自動回覆規則系統
 │   ├── bus.py                  # /bus 台灣公車即時動態查詢
 │   ├── database.py             # 核心資料庫層：所有 SQLite 表結構、CRUD 與資料遷移邏輯
 │   ├── economy.py              # /economy_* 全域經濟、簽到加成、轉帳與娛樂小遊戲
+│   ├── ganhua.py               # /ganhua 台灣幹話產生器（無匹配時呼叫免費模型生成並自動入庫）
+│   ├── ganhua_engine.py        # 幹話輕量檢索引擎：字元級 TF-IDF、模糊比對與保底語句池
 │   ├── general.py              # /ping, /choice, /quotes, /steal, /reload_cogs 與狀態訊息輪替迴圈
+│   ├── latex_formatter.py      # AI 回覆 LaTeX 數學／化學式轉 Discord 易讀 Unicode 排版
+│   ├── latex_renderer.py       # LaTeX 公式渲染為深色卡片 PNG（純 Python + Pillow 排版引擎）
 │   ├── llm_router.py           # 多模型 LLM 路由與 OpenRouter API 調度
+│   ├── manage.py               # /manage_* 伺服器管理：成員處置、警告、頻道／訊息管理與訊息修改紀錄
 │   ├── memory.py               # AI 短期上下文對話記憶管理
 │   ├── music.py                # 音樂核心：Lavalink 播放器、Container 面板、歌單與置底機制
 │   ├── panel_bp.py             # Flask Blueprint：Web 控制面板 RESTful API 與 OAuth2 驗證
@@ -58,16 +67,28 @@
 │   └── welcome.py              # /welcome_* 歡迎訊息設定、新成員自動賦予身分組
 │
 ├── services/                   # 外部第三方 API 封裝服務
-│   └── spotify.py              # Spotify 外部歌單/專輯/單曲非同步解析服務
+│   ├── bus_fallback.py         # 公車動態異質備援：六都地方開放資料直連轉接器（TDX 異常時降級）
+│   ├── image_gen.py            # AI 生圖：Cloudflare Workers AI 優先、NVIDIA NIM 自動容錯
+│   ├── spotify.py              # Spotify 外部歌單/專輯/單曲非同步解析服務
+│   └── web_search.py           # 網路搜尋：ddgs 元搜尋優先、多來源免金鑰備援鏈
 │
 ├── utils/                      # 無狀態共用演算法與設定解析工具
+│   ├── bot_profile.py          # 伺服器機器人檔案設定：名稱字體、色彩轉換、圖片驗證與防 SSRF 下載
+│   ├── memory.py               # 執行期記憶體調優：低門檻 GC 與 malloc_trim 堆積歸還
 │   └── nodes.py                # 雙 Lavalink 節點環境變數載入、pick_best_node() 與指數退避計算
+│
+├── data/                       # 執行期資料（如個人主頁瀏覽紀錄 profile_views.csv）
 │
 ├── templates/                  # Flask Jinja2 前端網頁模板
 │   ├── index.html              # 官方首頁儀表板
 │   ├── panel.html              # 伺服器控制面板與個人設定專區
 │   ├── profile.html            # 個人公開主頁與個人資料編輯
+│   ├── profile_404.html        # 個人主頁不存在提示頁
+│   ├── profile_prompt.html     # 個人主頁建立引導頁
 │   ├── docs.html               # 指令線上文件頁面
+│   ├── commit.html             # 開發更新紀錄頁面
+│   ├── support.html            # 支援與聯絡頁面
+│   ├── login_error.html        # OAuth2 登入錯誤頁面
 │   ├── terms.html              # 服務條款
 │   ├── privacy.html            # 隱私權政策
 │   └── _site_shell.html        # 共用頂部導航與抽屜選單框架
@@ -76,17 +97,37 @@
 │   ├── css/
 │   │   ├── common.css          # 全站基礎樣式、Glassmorphism 變數、按鈕、下拉選單
 │   │   ├── panel.css           # 控制面板專屬樣式（包含個人歌單編輯器）
-│   │   └── profile.css         # 個人主頁專屬樣式
+│   │   ├── profile.css         # 個人主頁專屬樣式
+│   │   ├── index.css / docs.css / commit.css / state-card.css  # 各頁面專屬樣式
+│   │   ├── tailwind-input.css  # Tailwind 原始輸入檔
+│   │   └── tailwind.output.css # Tailwind 建置產物（勿手動修改，請執行 npm run build:css）
+│   ├── fonts/                  # LaTeX 渲染與卡片用字型（STIX2、Unifont、文泉驛微米黑等）
 │   └── js/
 │       ├── panel.js            # 控制面板前端互動邏輯（AJAX、拖曳排序、彈框）
-│       └── profile.js          # 個人主頁前端互動邏輯
+│       ├── profile.js          # 個人主頁前端互動邏輯
+│       └── site-nav.js         # 全站導航與抽屜選單互動
 │
 └── tools/                      # 離線單元測試與效能驗證腳本
     ├── test_music_import.py    # 音樂核心、Container 面板、歌單與置底防抖測試 (125+ 測試)
+    ├── test_music_panel.py     # 音樂互動式控制面板與持久化 View 測試
+    ├── test_music_progress.py  # 音樂動態面板與進度條渲染測試
+    ├── test_music_search.py    # 音樂搜尋演算法（YouTube 優先 + Fallback）測試
+    ├── test_music_lavalink.py  # Lavalink 連線診斷與自動重連測試
+    ├── test_dual_nodes.py      # 雙 Lavalink 節點容錯、最佳節點選擇與故障轉移測試
+    ├── test_voice_reconnect_fix.py # 語音加入即退出（ChannelTimeoutException）修復驗證
+    ├── test_ai_tools.py        # AI 工具呼叫、多輪 Function Calling 與權限防護測試
+    ├── test_ai_latex_and_models.py # AI 模型拆分與 LaTeX 自動格式化測試
+    ├── test_ganhua.py          # 幹話產生器語料與檢索引擎測試
+    ├── test_manage.py          # 伺服器管理指令與警告資料表測試
+    ├── test_bot_steal.py       # /bot_steal 與 /steal 指令行為測試
+    ├── test_bot_profile.py     # 伺服器機器人檔案設定工具測試
+    ├── test_bus_fallback.py    # 公車異質備援架構離線測試
     ├── test_auto_reply.py      # 自動回覆邏輯、冷卻與權限測試
     ├── test_panel.py           # Web 控制面板 API 整合測試
+    ├── test_profile_editor.py  # 個人主頁編輯器區塊裁切與網格對齊測試（Node.js 沙盒）
     ├── test_shortener.py       # 短網址模組測試
-    └── test_spotify.py         # Spotify 解析離線模擬測試
+    ├── test_spotify.py         # Spotify 解析離線模擬測試
+    └── bench_import_memory.py  # 大型歌單匯入記憶體壓力測試
 ```
 
 ---
