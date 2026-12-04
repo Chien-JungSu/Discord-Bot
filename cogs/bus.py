@@ -6,6 +6,7 @@ import sys
 import time
 import traceback
 import unicodedata
+from collections import OrderedDict
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -16,6 +17,13 @@ from discord.ext import commands
 
 from cogs.sanitize import redact_secrets
 from cogs.tls import create_verified_ssl_context
+from services.bus_fallback import (
+    SIX_MUNICIPALITY_CODES,
+    clear_bus_fallback_caches,
+    fetch_fallback_bus_arrivals,
+    fetch_fallback_bus_stops,
+    get_official_bus_portal,
+)
 
 # 保留模組層級變數以維持向下相容；實際呼叫時會動態 fallback 至 os.getenv(...)
 TDX_CLIENT_ID = os.getenv('TDX_CLIENT_ID')
@@ -62,18 +70,27 @@ TDX_CITY_OPTIONS = [
 BUS_STOP_STATUS = {0: "即將進站", 1: "尚未發車", 2: "交管不停靠", 3: "末班車已過", 4: "今日未營運"}
 BUS_DIRECTION = {0: "去程", 1: "返程"}
 
-# TDX OAuth2 Token 與路線／站牌中繼資料記憶體快取
+# TDX OAuth2 Token、路線／站牌記憶體快取與硬錯誤熔斷設定
+TDX_SOURCE_NAME = "交通部 TDX"
+TDX_REQUEST_TIMEOUT_SECONDS = 5.0
+TDX_CIRCUIT_COOLDOWN_SECONDS = 120.0
 _TOKEN_SAFETY_BUFFER_SECONDS = 60.0
 _DEFAULT_TOKEN_TTL_SECONDS = 3600.0
-_METADATA_TTL_SECONDS = 600.0  # 10 分鐘路線／站牌快取，避免頻繁觸發 TDX 速率限制
+_METADATA_TTL_SECONDS = 600.0         # 10 分鐘新鮮快取，避免頻繁觸發 TDX 速率限制
+_METADATA_STALE_TTL_SECONDS = 86400.0  # 24 小時過期容錯視窗（Stale-While-Error）
+_METADATA_CACHE_MAX_ENTRIES = 128
 
 _TOKEN_CACHE: dict[str, Any] = {
     "token": None,
     "expires_at": 0.0,
     "client_id": None,
 }
-_ROUTE_META_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
-_STOPS_META_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+_ROUTE_META_CACHE: "OrderedDict[tuple[str, str], tuple[float, float, list[dict[str, Any]]]]" = OrderedDict()
+_STOPS_META_CACHE: "OrderedDict[tuple[str, str], tuple[float, float, list[dict[str, Any]]]]" = OrderedDict()
+_TDX_CIRCUIT_STATE: dict[str, Any] = {
+    "open_until": 0.0,
+    "last_reason": "",
+}
 
 # 公車文字標點與分隔符正規表達式
 _BUS_PUNCTUATION_RE = re.compile(r"[\s()\[\]{}（）【】「」『』<>《》\-_—–‧·・•,，、.。/／\\:：;；'\"`~～]+")
@@ -89,12 +106,32 @@ _INBOUND_EXACT_TOKENS = frozenset({"1", "返程", "回程", "返", "回", "逆�
 
 
 def clear_bus_caches() -> None:
-    """清除所有 TDX Token 與路線／站牌記憶體快取（供測試或手動重整使用）。"""
+    """清除所有 TDX Token、熔斷狀態、路線／站牌快取與地方備援快取（供測試或手動重整使用）。"""
     _TOKEN_CACHE["token"] = None
     _TOKEN_CACHE["expires_at"] = 0.0
     _TOKEN_CACHE["client_id"] = None
     _ROUTE_META_CACHE.clear()
     _STOPS_META_CACHE.clear()
+    _TDX_CIRCUIT_STATE["open_until"] = 0.0
+    _TDX_CIRCUIT_STATE["last_reason"] = ""
+    clear_bus_fallback_caches()
+
+
+def is_tdx_circuit_open() -> bool:
+    """檢查 TDX 硬錯誤熔斷冷卻是否仍在生效中。"""
+    return time.monotonic() < float(_TDX_CIRCUIT_STATE.get("open_until") or 0.0)
+
+
+def _trip_tdx_circuit(reason: str) -> None:
+    """因 TDX 連線／逾時／429／5xx／憑證異常啟動 2 分鐘熔斷冷卻。"""
+    _TDX_CIRCUIT_STATE["open_until"] = time.monotonic() + TDX_CIRCUIT_COOLDOWN_SECONDS
+    _TDX_CIRCUIT_STATE["last_reason"] = _sanitize_error_text(reason)
+
+
+def _reset_tdx_circuit() -> None:
+    """TDX 成功回應後立即重置熔斷狀態。"""
+    _TDX_CIRCUIT_STATE["open_until"] = 0.0
+    _TDX_CIRCUIT_STATE["last_reason"] = ""
 
 
 def _get_tdx_credentials() -> tuple[str | None, str | None]:
@@ -922,7 +959,7 @@ async def fetch_tdx_token() -> str:
     ssl_context = create_verified_ssl_context()
 
     async with aiohttp.ClientSession() as session:
-        async with session.post(token_url, data=payload, timeout=10, ssl=ssl_context) as resp:
+        async with session.post(token_url, data=payload, timeout=TDX_REQUEST_TIMEOUT_SECONDS, ssl=ssl_context) as resp:
             if resp.status != 200:
                 # 先檢查 status 再解析 JSON，避免非 JSON 錯誤回應造成解碼錯誤，並先做機密脫敏。
                 raise RuntimeError(f"TDX token API 回應 {resp.status}: {_sanitize_error_text(await resp.text())}")
@@ -953,7 +990,7 @@ async def fetch_bus_estimates(city_code: str, route: str):
     ssl_context = create_verified_ssl_context()
 
     async with aiohttp.ClientSession() as session:
-        async with session.get(url, headers=headers, params=params, timeout=10, ssl=ssl_context) as resp:
+        async with session.get(url, headers=headers, params=params, timeout=TDX_REQUEST_TIMEOUT_SECONDS, ssl=ssl_context) as resp:
             if resp.status != 200:
                 return resp.status, await resp.text()
             return resp.status, await resp.json()
@@ -969,7 +1006,7 @@ async def fetch_bus_stops(city_code: str, route: str):
     ssl_context = create_verified_ssl_context()
 
     async with aiohttp.ClientSession() as session:
-        async with session.get(url, headers=headers, params=params, timeout=10, ssl=ssl_context) as resp:
+        async with session.get(url, headers=headers, params=params, timeout=TDX_REQUEST_TIMEOUT_SECONDS, ssl=ssl_context) as resp:
             if resp.status != 200:
                 return resp.status, await resp.text()
             return resp.status, await resp.json()
@@ -985,37 +1022,72 @@ async def fetch_bus_routes(city_code: str, route: str):
     ssl_context = create_verified_ssl_context()
 
     async with aiohttp.ClientSession() as session:
-        async with session.get(url, headers=headers, params=params, timeout=10, ssl=ssl_context) as resp:
+        async with session.get(url, headers=headers, params=params, timeout=TDX_REQUEST_TIMEOUT_SECONDS, ssl=ssl_context) as resp:
             if resp.status != 200:
                 return resp.status, await resp.text()
             return resp.status, await resp.json()
 
 
+def _set_bounded_meta_cache(
+    cache: "OrderedDict[tuple[str, str], tuple[float, float, list[dict[str, Any]]]]",
+    city_code: str,
+    route: str,
+    data: list[dict[str, Any]],
+) -> None:
+    """寫入有界路線／站牌中繼快取（含新鮮 TTL 與 24 小時 Stale 容錯視窗，上限 128 筆）。"""
+    cache_key = (city_code, normalize_bus_text(route))
+    now = time.monotonic()
+    cache[cache_key] = (
+        now + _METADATA_TTL_SECONDS,
+        now + _METADATA_STALE_TTL_SECONDS,
+        data,
+    )
+    cache.move_to_end(cache_key)
+    while len(cache) > _METADATA_CACHE_MAX_ENTRIES:
+        cache.popitem(last=False)
+
+
+def _get_stale_meta_cache(
+    cache: "OrderedDict[tuple[str, str], tuple[float, float, list[dict[str, Any]]]]",
+    city_code: str,
+    route: str,
+) -> list[dict[str, Any]] | None:
+    """讀取未超過 24 小時容錯視窗的舊快取資料（Stale-While-Error）。"""
+    cache_key = (city_code, normalize_bus_text(route))
+    cached = cache.get(cache_key)
+    if cached and time.monotonic() < cached[1]:
+        cache.move_to_end(cache_key)
+        return cached[2]
+    return None
+
+
 async def _get_cached_bus_routes(city_code: str, route: str) -> tuple[int, Any]:
-    """帶 10 分鐘記憶體 TTL 快取的路線中繼資料查詢。"""
+    """帶 10 分鐘記憶體 TTL 與有界淘汰的路線中繼資料查詢。"""
     cache_key = (city_code, normalize_bus_text(route))
     now = time.monotonic()
     cached = _ROUTE_META_CACHE.get(cache_key)
     if cached and now < cached[0]:
-        return 200, cached[1]
+        _ROUTE_META_CACHE.move_to_end(cache_key)
+        return 200, cached[2]
 
     status, data = await fetch_bus_routes(city_code, route)
     if status == 200 and isinstance(data, list):
-        _ROUTE_META_CACHE[cache_key] = (time.monotonic() + _METADATA_TTL_SECONDS, data)
+        _set_bounded_meta_cache(_ROUTE_META_CACHE, city_code, route, data)
     return status, data
 
 
 async def _get_cached_bus_stops(city_code: str, route: str) -> tuple[int, Any]:
-    """帶 10 分鐘記憶體 TTL 快取的路線站序資料查詢。"""
+    """帶 10 分鐘記憶體 TTL 與有界淘汰的路線站序資料查詢。"""
     cache_key = (city_code, normalize_bus_text(route))
     now = time.monotonic()
     cached = _STOPS_META_CACHE.get(cache_key)
     if cached and now < cached[0]:
-        return 200, cached[1]
+        _STOPS_META_CACHE.move_to_end(cache_key)
+        return 200, cached[2]
 
     status, data = await fetch_bus_stops(city_code, route)
     if status == 200 and isinstance(data, list):
-        _STOPS_META_CACHE[cache_key] = (time.monotonic() + _METADATA_TTL_SECONDS, data)
+        _set_bounded_meta_cache(_STOPS_META_CACHE, city_code, route, data)
     return status, data
 
 
@@ -1051,6 +1123,229 @@ async def _fetch_route_and_stop_metadata(
         _safe_fetch_metadata(_get_cached_bus_stops, city_code, route),
     )
     return raw_routes, raw_stops
+
+
+def _is_missing_tdx_credentials_error(exc: BaseException) -> bool:
+    return "尚未設定 TDX_CLIENT_ID" in str(exc)
+
+
+def _merge_fallback_error(primary_error: str, portal_name: str, fb_error: str | None) -> str:
+    clean_primary = _sanitize_error_text(primary_error)
+    clean_fb = _sanitize_error_text(fb_error or "")
+    if clean_fb:
+        return f"{clean_primary}（{portal_name}備援查詢失敗：{clean_fb}）"
+    return clean_primary
+
+
+async def _acquire_stops_bundle(city_code: str, route: str) -> dict[str, Any]:
+    """
+    協調 TDX 與六都備援之路線站序查詢（支援 2 分鐘熔斷、積極雙查與 Stale-While-Error 快取）。
+    """
+    clean_route = str(route or "").strip()
+    portal_name, portal_url = get_official_bus_portal(city_code, clean_route)
+
+    tdx_hard_error = False
+    tdx_not_found = False
+    primary_error = ""
+    tdx_status = 0
+
+    if is_tdx_circuit_open():
+        tdx_hard_error = True
+        primary_error = _TDX_CIRCUIT_STATE.get("last_reason") or "TDX 處於 2 分鐘異常冷卻中"
+    else:
+        try:
+            status, raw_stops = await _get_cached_bus_stops(city_code, clean_route)
+            tdx_status = status
+            if status == 200 and isinstance(raw_stops, list):
+                filtered_stops = filter_exact_route_entries(raw_stops, clean_route)
+                if filtered_stops:
+                    _reset_tdx_circuit()
+                    raw_routes = await _safe_fetch_metadata(_get_cached_bus_routes, city_code, clean_route)
+                    filtered_routes = filter_exact_route_entries(raw_routes, clean_route)
+                    return {
+                        "ok": True,
+                        "not_found": False,
+                        "status": 200,
+                        "source": TDX_SOURCE_NAME,
+                        "portal_name": portal_name,
+                        "official_url": portal_url,
+                        "routes": filtered_routes,
+                        "stops": filtered_stops,
+                        "error": None,
+                    }
+                # 積極雙查：TDX 正常回傳空陣列（不觸發熔斷）
+                tdx_not_found = True
+                primary_error = f"TDX 查無「{clean_route}」站牌資料。"
+            elif status in (400, 404):
+                tdx_not_found = True
+                primary_error = f"無法取得公車站牌資訊（HTTP {status}）：{_sanitize_error_text(raw_stops)}"
+            elif status != 200:
+                tdx_hard_error = True
+                primary_error = f"無法取得公車站牌資訊（HTTP {status}）：{_sanitize_error_text(raw_stops)}"
+                _trip_tdx_circuit(primary_error)
+            else:
+                tdx_hard_error = True
+                primary_error = "TDX 公車站牌回傳資料格式異常。"
+                _trip_tdx_circuit(primary_error)
+        except Exception as exc:
+            tdx_hard_error = True
+            primary_error = f"查詢 TDX 公車站牌失敗：{_sanitize_error_text(exc)}"
+            if not _is_missing_tdx_credentials_error(exc):
+                _trip_tdx_circuit(primary_error)
+
+    # 切換六都地方政府直連備援（TDX 硬錯誤 或 積極雙查空資料）
+    if city_code in SIX_MUNICIPALITY_CODES and (tdx_hard_error or tdx_not_found):
+        fb = await fetch_fallback_bus_stops(city_code, clean_route)
+        if fb.get("ok") and fb.get("stops"):
+            fb_routes = filter_exact_route_entries(list(fb.get("routes") or []), clean_route)
+            fb_stops = filter_exact_route_entries(list(fb.get("stops") or []), clean_route)
+            if fb_stops:
+                _set_bounded_meta_cache(_STOPS_META_CACHE, city_code, clean_route, fb_stops)
+            if fb_routes:
+                _set_bounded_meta_cache(_ROUTE_META_CACHE, city_code, clean_route, fb_routes)
+            return {
+                "ok": True,
+                "not_found": False,
+                "status": 200,
+                "source": fb.get("source_name") or portal_name,
+                "portal_name": portal_name,
+                "official_url": fb.get("official_url") or portal_url,
+                "routes": fb_routes,
+                "stops": fb_stops,
+                "error": None,
+            }
+        fb_err = fb.get("error")
+    else:
+        fb_err = None
+
+    # Stale-While-Error：外部端點異常時沿用 24 小時內舊站序快取
+    if tdx_hard_error:
+        stale_stops = _get_stale_meta_cache(_STOPS_META_CACHE, city_code, clean_route)
+        if stale_stops:
+            stale_routes = _get_stale_meta_cache(_ROUTE_META_CACHE, city_code, clean_route) or []
+            return {
+                "ok": True,
+                "not_found": False,
+                "status": 200,
+                "source": TDX_SOURCE_NAME,
+                "portal_name": portal_name,
+                "official_url": portal_url,
+                "routes": filter_exact_route_entries(stale_routes, clean_route),
+                "stops": filter_exact_route_entries(stale_stops, clean_route),
+                "error": None,
+            }
+
+    return {
+        "ok": False,
+        "not_found": bool(tdx_not_found and not tdx_hard_error),
+        "status": tdx_status,
+        "source": portal_name,
+        "portal_name": portal_name,
+        "official_url": portal_url,
+        "routes": [],
+        "stops": [],
+        "error": _merge_fallback_error(primary_error, portal_name, fb_err),
+    }
+
+
+async def _acquire_arrivals_bundle(city_code: str, route: str) -> dict[str, Any]:
+    """
+    協調 TDX 與六都備援之即時公車到站查詢（支援 5 秒逾時、2 分鐘熔斷與積極雙查）。
+    """
+    clean_route = str(route or "").strip()
+    portal_name, portal_url = get_official_bus_portal(city_code, clean_route)
+
+    tdx_hard_error = False
+    tdx_not_found = False
+    primary_error = ""
+    tdx_status = 0
+
+    if is_tdx_circuit_open():
+        tdx_hard_error = True
+        primary_error = _TDX_CIRCUIT_STATE.get("last_reason") or "TDX 處於 2 分鐘異常冷卻中"
+    else:
+        try:
+            status, raw_eta = await fetch_bus_estimates(city_code, clean_route)
+            tdx_status = status
+            if status == 200 and isinstance(raw_eta, list):
+                filtered_eta = filter_exact_route_entries(raw_eta, clean_route)
+                if filtered_eta:
+                    _reset_tdx_circuit()
+                    raw_routes, raw_stops = await _fetch_route_and_stop_metadata(city_code, clean_route)
+                    if not raw_routes:
+                        raw_routes = _get_stale_meta_cache(_ROUTE_META_CACHE, city_code, clean_route) or []
+                    if not raw_stops:
+                        raw_stops = _get_stale_meta_cache(_STOPS_META_CACHE, city_code, clean_route) or []
+                    return {
+                        "ok": True,
+                        "not_found": False,
+                        "status": 200,
+                        "source": TDX_SOURCE_NAME,
+                        "portal_name": portal_name,
+                        "official_url": portal_url,
+                        "routes": filter_exact_route_entries(raw_routes, clean_route),
+                        "stops": filter_exact_route_entries(raw_stops, clean_route),
+                        "estimates": filtered_eta,
+                        "error": None,
+                    }
+                # 積極雙查：TDX 正常回傳空陣列（不觸發熔斷）
+                tdx_not_found = True
+                primary_error = f"TDX 查無「{clean_route}」即時到站資料。"
+            elif status in (400, 404):
+                tdx_not_found = True
+                primary_error = f"無法取得公車到站時間（HTTP {status}）：{_sanitize_error_text(raw_eta)}"
+            elif status != 200:
+                tdx_hard_error = True
+                primary_error = f"無法取得公車到站時間（HTTP {status}）：{_sanitize_error_text(raw_eta)}"
+                _trip_tdx_circuit(primary_error)
+            else:
+                tdx_hard_error = True
+                primary_error = "TDX 公車到站時間回傳資料格式異常。"
+                _trip_tdx_circuit(primary_error)
+        except Exception as exc:
+            tdx_hard_error = True
+            primary_error = f"查詢 TDX 公車到站時間失敗：{_sanitize_error_text(exc)}"
+            if not _is_missing_tdx_credentials_error(exc):
+                _trip_tdx_circuit(primary_error)
+
+    if city_code in SIX_MUNICIPALITY_CODES and (tdx_hard_error or tdx_not_found):
+        fb = await fetch_fallback_bus_arrivals(city_code, clean_route)
+        if fb.get("ok") and fb.get("estimates"):
+            fb_routes = filter_exact_route_entries(list(fb.get("routes") or []), clean_route)
+            fb_stops = filter_exact_route_entries(list(fb.get("stops") or []), clean_route)
+            fb_est = filter_exact_route_entries(list(fb.get("estimates") or []), clean_route)
+            if fb_stops:
+                _set_bounded_meta_cache(_STOPS_META_CACHE, city_code, clean_route, fb_stops)
+            if fb_routes:
+                _set_bounded_meta_cache(_ROUTE_META_CACHE, city_code, clean_route, fb_routes)
+            return {
+                "ok": True,
+                "not_found": False,
+                "status": 200,
+                "source": fb.get("source_name") or portal_name,
+                "portal_name": portal_name,
+                "official_url": fb.get("official_url") or portal_url,
+                "routes": fb_routes,
+                "stops": fb_stops,
+                "estimates": fb_est,
+                "error": None,
+            }
+        fb_err = fb.get("error")
+    else:
+        fb_err = None
+
+    return {
+        "ok": False,
+        "not_found": bool(tdx_not_found and not tdx_hard_error),
+        "status": tdx_status,
+        "source": portal_name,
+        "portal_name": portal_name,
+        "official_url": portal_url,
+        "routes": [],
+        "stops": [],
+        "estimates": [],
+        "error": _merge_fallback_error(primary_error, portal_name, fb_err),
+    }
 
 
 def parse_bus_stops(data: list) -> list[dict]:
@@ -1102,15 +1397,19 @@ async def query_bus_stops(
     direction: str | int | None = None,
 ) -> dict[str, Any]:
     """
-    查詢指定縣市與公車路線之方向資訊與完整站牌清單（支援方向／目的地篩選與精準路線優先）。
+    查詢指定縣市與公車路線之方向資訊與完整站牌清單（支援方向／目的地篩選、精準路線優先與異質備援）。
     """
     clean_route = str(route or "").strip()
+    portal_name, portal_url = get_official_bus_portal(city_code, clean_route)
     base_result: dict[str, Any] = {
         "ok": False,
         "status": 0,
         "error": None,
         "city_code": city_code,
         "route": clean_route,
+        "source": portal_name,
+        "portal_name": portal_name,
+        "official_url": portal_url,
         "matched_routes": [],
         "directions": [],
         "count": 0,
@@ -1122,19 +1421,18 @@ async def query_bus_stops(
         return base_result
 
     try:
-        status, raw_stops = await _get_cached_bus_stops(city_code, clean_route)
-        base_result["status"] = status
-        if status != 200:
-            base_result["error"] = f"無法取得公車站牌資訊（HTTP {status}）：{_sanitize_error_text(raw_stops)}"
-            return base_result
-        if not isinstance(raw_stops, list):
-            base_result["error"] = "TDX 公車站牌回傳資料格式異常。"
+        bundle = await _acquire_stops_bundle(city_code, clean_route)
+        base_result["status"] = bundle.get("status", 0)
+        base_result["source"] = bundle.get("source") or portal_name
+        base_result["portal_name"] = bundle.get("portal_name") or portal_name
+        base_result["official_url"] = bundle.get("official_url") or portal_url
+
+        if not bundle.get("ok"):
+            base_result["error"] = bundle.get("error") or "無法取得公車站牌資訊。"
             return base_result
 
-        raw_routes = await _safe_fetch_metadata(_get_cached_bus_routes, city_code, clean_route)
-
-        filtered_stop_entries = filter_exact_route_entries(raw_stops, clean_route)
-        filtered_route_entries = filter_exact_route_entries(raw_routes, clean_route)
+        filtered_stop_entries = list(bundle.get("stops") or [])
+        filtered_route_entries = list(bundle.get("routes") or [])
 
         directions_meta, stops_by_direction = _build_direction_metadata(
             filtered_route_entries,
@@ -1175,13 +1473,16 @@ async def query_bus_stops(
             "error": None,
             "city_code": city_code,
             "route": clean_route,
+            "source": bundle.get("source") or TDX_SOURCE_NAME,
+            "portal_name": portal_name,
+            "official_url": bundle.get("official_url") or portal_url,
             "matched_routes": matched_routes,
             "directions": _serialize_directions(directions_meta),
             "count": len(structured_stops),
             "stops": structured_stops,
         }
     except Exception as exc:
-        base_result["error"] = f"查詢 TDX 公車站牌失敗：{_sanitize_error_text(exc)}"
+        base_result["error"] = f"查詢公車站牌失敗：{_sanitize_error_text(exc)}"
         return base_result
 
 
@@ -1193,7 +1494,7 @@ async def query_bus_arrivals(
     direction: str | int | None = None,
 ) -> dict[str, Any]:
     """
-    查詢指定縣市與公車路線之即時預估到站資訊。
+    查詢指定縣市與公車路線之即時預估到站資訊（支援異質備援與熔斷保護）。
 
     支援：
     - 精準路線名稱優先篩選（避免「131」混入「131副」、「1310」）。
@@ -1203,12 +1504,16 @@ async def query_bus_arrivals(
     """
     clean_route = str(route or "").strip()
     clean_stop = str(stop_name).strip() if stop_name is not None else ""
+    portal_name, portal_url = get_official_bus_portal(city_code, clean_route)
     base_result: dict[str, Any] = {
         "ok": False,
         "status": 0,
         "error": None,
         "city_code": city_code,
         "route": clean_route,
+        "source": portal_name,
+        "portal_name": portal_name,
+        "official_url": portal_url,
         "matched_routes": [],
         "directions": [],
         "applied_direction": None,
@@ -1223,22 +1528,20 @@ async def query_bus_arrivals(
         return base_result
 
     try:
-        # 先查即時 ETA（順便預熱 OAuth Token，且若連線失敗可快速返回）
-        status, raw_eta = await fetch_bus_estimates(city_code, clean_route)
-        base_result["status"] = status
-        if status != 200:
-            base_result["error"] = f"無法取得公車到站時間（HTTP {status}）：{_sanitize_error_text(raw_eta)}"
-            return base_result
-        if not isinstance(raw_eta, list):
-            base_result["error"] = "TDX 公車到站時間回傳資料格式異常。"
+        bundle = await _acquire_arrivals_bundle(city_code, clean_route)
+        base_result["status"] = bundle.get("status", 0)
+        base_result["source"] = bundle.get("source") or portal_name
+        base_result["portal_name"] = bundle.get("portal_name") or portal_name
+        base_result["official_url"] = bundle.get("official_url") or portal_url
+
+        if not bundle.get("ok"):
+            base_result["error"] = bundle.get("error") or "無法取得公車到站時間。"
             return base_result
 
-        # 取得 10 分鐘快取之路線與站序中繼資料（輔助失敗不影響主查詢）
-        raw_routes, raw_stops = await _fetch_route_and_stop_metadata(city_code, clean_route)
-
-        filtered_eta = filter_exact_route_entries(raw_eta, clean_route)
-        filtered_routes = filter_exact_route_entries(raw_routes, clean_route)
-        filtered_stops = filter_exact_route_entries(raw_stops, clean_route)
+        source_name = bundle.get("source") or TDX_SOURCE_NAME
+        filtered_eta = list(bundle.get("estimates") or [])
+        filtered_routes = list(bundle.get("routes") or [])
+        filtered_stops = list(bundle.get("stops") or [])
 
         directions_meta, stops_by_direction = _build_direction_metadata(
             filtered_routes,
@@ -1295,7 +1598,7 @@ async def query_bus_arrivals(
                         suggestions.append(st["name"])
                         if len(suggestions) >= 8:
                             break
-                extra_note = f"路線上有符合「{clean_stop}」的站牌，但 TDX 目前沒有即時預估到站資料（可能尚未發車、末班車已過或暫無回報）。"
+                extra_note = f"路線上有符合「{clean_stop}」的站牌，但 {source_name} 目前沒有即時預估到站資料（可能尚未發車、末班車已過或暫無回報）。"
                 direction_note = f"{direction_note} {extra_note}".strip() if direction_note else extra_note
             else:
                 # 檢查是否該站牌僅存在於相反方向（例如單邊設站）
@@ -1398,6 +1701,9 @@ async def query_bus_arrivals(
             "error": None,
             "city_code": city_code,
             "route": clean_route,
+            "source": source_name,
+            "portal_name": portal_name,
+            "official_url": bundle.get("official_url") or portal_url,
             "matched_routes": matched_routes,
             "directions": _serialize_directions(directions_meta),
             "applied_direction": applied_direction,
@@ -1407,7 +1713,7 @@ async def query_bus_arrivals(
             "suggestions": suggestions,
         }
     except Exception as exc:
-        base_result["error"] = f"查詢 TDX 公車到站時間失敗：{_sanitize_error_text(exc)}"
+        base_result["error"] = f"查詢公車到站時間失敗：{_sanitize_error_text(exc)}"
         return base_result
 
 
@@ -1537,6 +1843,8 @@ def _build_bus_result_view(
     route: str,
     stop: str | None,
     direction_sections: list[str],
+    *,
+    source_name: str = TDX_SOURCE_NAME,
 ) -> discord.ui.LayoutView:
     """建構採用 Discord UI Components V2 的雙向公車到站卡片（標題大字、方向細標、分隔線）。"""
     header_text = f"-# 🚌 {city} · {route}\n## {stop}" if stop else f"-# 🚌 {city}\n## {route} 即時到站"
@@ -1545,7 +1853,7 @@ def _build_bus_result_view(
         children.append(discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small))
         children.append(discord.ui.TextDisplay(section_text))
     children.append(discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small))
-    children.append(discord.ui.TextDisplay(f"-# 資料來源：交通部 TDX · <t:{int(time.time())}:t>"))
+    children.append(discord.ui.TextDisplay(f"-# 資料來源：{source_name} · <t:{int(time.time())}:t>"))
 
     view = discord.ui.LayoutView(timeout=None)
     view.add_item(discord.ui.Container(*children, accent_color=discord.Color.green()))
@@ -1557,6 +1865,8 @@ def _build_bus_result_embed(
     route: str,
     stop: str | None,
     direction_sections: list[str],
+    *,
+    source_name: str = TDX_SOURCE_NAME,
 ) -> discord.Embed:
     """傳統 Embed 降級排版（Components V2 發送失敗時備援使用）。"""
     title = f"🚌 {city} · {route}｜{stop}" if stop else f"🚌 {city} {route} 公車到站資訊"
@@ -1566,7 +1876,7 @@ def _build_bus_result_embed(
         color=discord.Color.green(),
         timestamp=discord.utils.utcnow(),
     )
-    embed.set_footer(text="資料來源：交通部 TDX")
+    embed.set_footer(text=f"資料來源：{source_name}")
     return embed
 
 
@@ -1580,6 +1890,30 @@ def _build_bus_notice_view(
     view.add_item(
         discord.ui.Container(
             discord.ui.TextDisplay(message),
+            accent_color=accent_color or discord.Color.orange(),
+        )
+    )
+    return view
+
+
+def _build_bus_fallback_link_view(
+    message: str,
+    *,
+    portal_name: str,
+    portal_url: str,
+    accent_color: discord.Color | None = None,
+) -> discord.ui.LayoutView:
+    """建構附帶官方公車動態網站直達按鈕的 Components V2 保底導流卡片。"""
+    link_btn = discord.ui.Button(
+        style=discord.ButtonStyle.link,
+        label=f"前往{portal_name}查詢",
+        url=portal_url,
+    )
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(
+        discord.ui.Container(
+            discord.ui.TextDisplay(message),
+            discord.ui.ActionRow(link_btn),
             accent_color=accent_color or discord.Color.orange(),
         )
     )
@@ -1796,44 +2130,30 @@ class Bus(commands.Cog):
             await _update_bus_message(interaction, view=_build_bus_notice_view("請輸入公車路線名稱。"))
             return
 
-        client_id, client_secret = _get_tdx_credentials()
-        if not client_id or not client_secret:
-            await _update_bus_message(
-                interaction,
-                view=_build_bus_notice_view(
-                    "❌ 伺服器端尚未設定 TDX_CLIENT_ID / TDX_CLIENT_SECRET，請聯絡管理員。",
-                    accent_color=discord.Color.red(),
-                ),
-            )
-            return
-
         try:
-            status, data = await _get_cached_bus_stops(city_code, route)
-
-            if status != 200:
-                print(f">>> TDX 站牌 API 非 200 回應: {status} / {_sanitize_error_text(data)}")
-                if status in (400, 404):
+            bundle = await _acquire_stops_bundle(city_code, route)
+            if not bundle.get("ok"):
+                if bundle.get("not_found"):
                     await _update_bus_message(
                         interaction,
                         view=_build_bus_notice_view(f"找不到「{city_name} {route}」的站牌資料，請確認公車號碼是否正確。"),
                     )
                 else:
+                    portal_name = bundle.get("portal_name") or "官方公車動態網"
+                    portal_url = bundle.get("official_url") or "https://www.taiwanbus.tw/eBUSPage/Default.aspx"
+                    print(f">>> 公車站牌查詢降級導流 ({city_code} {route}): {_sanitize_error_text(bundle.get('error'))}")
                     await _update_bus_message(
                         interaction,
-                        view=_build_bus_notice_view("⚠️ 公車站牌資料服務暫時無法連線，請稍後再試！"),
+                        view=_build_bus_fallback_link_view(
+                            f"⚠️ 目前無法自動取得「{city_name} {route}」的站牌資料。\n請點擊下方按鈕前往 **{portal_name}** 進行即時查詢：",
+                            portal_name=portal_name,
+                            portal_url=portal_url,
+                        ),
                     )
                 return
 
-            if not isinstance(data, list) or not data:
-                await _update_bus_message(
-                    interaction,
-                    view=_build_bus_notice_view(f"找不到「{city_name} {route}」的站牌資料，請確認公車號碼是否正確。"),
-                )
-                return
-
-            filtered_data = filter_exact_route_entries(data, route)
-            raw_routes = await _safe_fetch_metadata(_get_cached_bus_routes, city_code, route)
-            filtered_routes = filter_exact_route_entries(raw_routes, route)
+            filtered_data = list(bundle.get("stops") or [])
+            filtered_routes = list(bundle.get("routes") or [])
             directions_meta, _ = _build_direction_metadata(filtered_routes, filtered_data)
 
             stops = parse_bus_stops(filtered_data)
@@ -1862,7 +2182,7 @@ class Bus(commands.Cog):
             await _update_bus_message(interaction, view=stop_view)
 
         except Exception as e:
-            print(f">>> TDX 站牌 API 發生錯誤: {_sanitize_error_text(e)}")
+            print(f">>> 公車站牌查詢發生未預期錯誤: {_sanitize_error_text(e)}")
             await self.bot.notify_owner_error(e, interaction, extra_info=f"bus stops for city={city_code}, route={route}")
             await _update_bus_message(
                 interaction,
@@ -1891,47 +2211,36 @@ class Bus(commands.Cog):
             )
             return
 
-        client_id, client_secret = _get_tdx_credentials()
-        if not client_id or not client_secret:
-            await _update_bus_message(
-                interaction,
-                view=_build_bus_notice_view(
-                    "❌ 伺服器端尚未設定 TDX_CLIENT_ID / TDX_CLIENT_SECRET，請聯絡管理員。",
-                    accent_color=discord.Color.red(),
-                ),
-            )
-            return
-
         clean_route = str(route or "").strip()
         try:
-            status, data = await fetch_bus_estimates(city_code, clean_route)
-
-            if status != 200:
-                print(f">>> TDX 公車 API 非 200 回應: {status} / {_sanitize_error_text(data)}")
-                if status in (400, 404):
+            bundle = await _acquire_arrivals_bundle(city_code, clean_route)
+            if not bundle.get("ok"):
+                if bundle.get("not_found"):
                     await _update_bus_message(
                         interaction,
                         view=_build_bus_notice_view(f"找不到「{city} {clean_route}」的公車到站資料，請確認公車號碼是否正確。"),
                     )
                 else:
+                    portal_name = bundle.get("portal_name") or "官方公車動態網"
+                    portal_url = bundle.get("official_url") or "https://www.taiwanbus.tw/eBUSPage/Default.aspx"
+                    print(f">>> 公車到站查詢降級導流 ({city_code} {clean_route}): {_sanitize_error_text(bundle.get('error'))}")
                     await _update_bus_message(
                         interaction,
-                        view=_build_bus_notice_view("⚠️ 公車資料服務暫時無法連線，請稍後再試！"),
+                        view=_build_bus_fallback_link_view(
+                            f"⚠️ 目前無法自動取得「{city} {clean_route}」的即時到站資料。\n請點擊下方按鈕前往 **{portal_name}** 進行即時查詢：",
+                            portal_name=portal_name,
+                            portal_url=portal_url,
+                        ),
                     )
                 return
 
-            if not isinstance(data, list) or not data:
-                await _update_bus_message(
-                    interaction,
-                    view=_build_bus_notice_view(f"找不到「{city} {clean_route}」的公車到站資料，請確認公車號碼是否正確。"),
-                )
-                return
-
-            filtered_data = filter_exact_route_entries(data, clean_route)
-            raw_routes, raw_stops = await _fetch_route_and_stop_metadata(city_code, clean_route)
+            source_name = bundle.get("source") or TDX_SOURCE_NAME
+            filtered_data = list(bundle.get("estimates") or [])
+            filtered_routes = list(bundle.get("routes") or [])
+            filtered_stops = list(bundle.get("stops") or [])
             directions_meta, stops_by_direction = _build_direction_metadata(
-                filter_exact_route_entries(raw_routes, clean_route),
-                filter_exact_route_entries(raw_stops, clean_route),
+                filtered_routes,
+                filtered_stops,
                 filtered_data,
             )
 
@@ -2021,11 +2330,23 @@ class Bus(commands.Cog):
                 )
 
             try:
-                layout_view = _build_bus_result_view(city, clean_route, display_stop, direction_sections)
+                layout_view = _build_bus_result_view(
+                    city,
+                    clean_route,
+                    display_stop,
+                    direction_sections,
+                    source_name=source_name,
+                )
                 await _update_bus_message(interaction, view=layout_view)
             except Exception as v2_err:
                 print(f"⚠️ /bus Components V2 渲染例外，降級為傳統 Embed 發送: {v2_err}")
-                fallback_embed = _build_bus_result_embed(city, clean_route, display_stop, direction_sections)
+                fallback_embed = _build_bus_result_embed(
+                    city,
+                    clean_route,
+                    display_stop,
+                    direction_sections,
+                    source_name=source_name,
+                )
                 if interaction.response.is_done():
                     await interaction.followup.send(embed=fallback_embed, ephemeral=True)
                 else:
