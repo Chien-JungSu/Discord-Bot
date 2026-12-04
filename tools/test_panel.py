@@ -1,3 +1,8 @@
+import os as _os
+
+# 測試環境明確開啟模擬登入端點（正式環境預設關閉）
+_os.environ.setdefault('ENABLE_DEV_LOGIN', '1')
+
 from cogs.web_server import app
 
 
@@ -3923,3 +3928,20 @@ assert.ok(sC.fetchUrls.includes('/api/panel/owner/profile-permissions'));
 
 
 
+
+
+def test_dev_login_disabled_without_flag():
+    """未設定 ENABLE_DEV_LOGIN 且非測試模式時，模擬登入端點必須回傳 404 且不建立 Session。"""
+    original_flag = _os.environ.pop('ENABLE_DEV_LOGIN', None)
+    original_testing = app.testing
+    app.testing = False
+    try:
+        client = app.test_client()
+        res = client.get('/api/auth/dev-login?role=owner')
+        assert res.status_code == 404
+        with client.session_transaction() as sess:
+            assert 'user' not in sess
+    finally:
+        app.testing = original_testing
+        if original_flag is not None:
+            _os.environ['ENABLE_DEV_LOGIN'] = original_flag

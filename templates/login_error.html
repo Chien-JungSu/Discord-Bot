@@ -244,6 +244,7 @@
         </ol>
       </div>
 
+      {% if dev_login_enabled %}
       <div class="dev-login-box">
         <h4>本地開發測試模式 (Dev Mode)：</h4>
         <p style="font-size: 0.88rem; color: var(--muted); margin: 0 0 14px;">
@@ -258,6 +259,7 @@
           </a>
         </div>
       </div>
+      {% endif %}
       {% endif %}
 
       <div class="cta-row" style="margin-top: 28px;">

@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 import discord
 from flask import (
     Blueprint,
+    abort,
     current_app,
     jsonify,
     redirect,
@@ -474,12 +475,33 @@ def logout():
     return redirect('/')
 
 
+def is_dev_login_enabled() -> bool:
+    """模擬登入是否啟用：僅在 Flask 測試模式或明確設定環境變數 ENABLE_DEV_LOGIN=1 時開放。
+
+    每次請求即時讀取環境變數，正式環境未設定時一律關閉，避免任何人冒用擁有者身分登入。
+    """
+    if current_app.testing:
+        return True
+    return os.getenv('ENABLE_DEV_LOGIN', '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+@panel_bp.app_context_processor
+def _inject_dev_login_flag():
+    """將模擬登入開關提供給模板（login_error.html 依此決定是否顯示開發測試按鈕）。"""
+    try:
+        return {'dev_login_enabled': is_dev_login_enabled()}
+    except RuntimeError:
+        return {'dev_login_enabled': False}
+
+
 @panel_bp.route('/api/auth/dev-login')
 def dev_login():
     """供本地開發測試使用的模擬登入端點（可切換 擁有者 或 一般管理員）。
 
-    注意：此端點僅在未設定 DISCORD_CLIENT_SECRET 或明確開啟 DEV_LOGIN 模式時可用。
+    注意：此端點僅在 Flask 測試模式或設定 ENABLE_DEV_LOGIN=1 時可用，其餘情況一律回傳 404。
     """
+    if not is_dev_login_enabled():
+        abort(404)
     mode = request.args.get('role', 'owner')
     owner_gid = str(get_owner_guild_id() or '1477930950288478262')
     admin_gid = '222222222222222222'

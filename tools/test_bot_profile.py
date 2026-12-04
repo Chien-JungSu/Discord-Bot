@@ -1,3 +1,8 @@
+import os as _os
+
+# 測試環境明確開啟模擬登入端點（正式環境預設關閉）
+_os.environ.setdefault('ENABLE_DEV_LOGIN', '1')
+
 import asyncio
 import base64
 import os
