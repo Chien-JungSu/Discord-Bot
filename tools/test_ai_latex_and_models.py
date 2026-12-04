@@ -730,7 +730,7 @@ def test_ai_same_channel_fifo_cross_channel_parallel_and_error_recovery():
             sent_responses.append({"content": content, "embed": embed, "view": view, "ephemeral": ephemeral})
             return SimpleNamespace(id=state["counter"])
 
-        async def _followup_send(content=None, *, embed=None, view=None, files=None, wait=False, ephemeral=False):
+        async def _followup_send(content=None, *, embed=None, view=None, files=None, wait=False, ephemeral=False, allowed_mentions=None):
             state["counter"] += 1
             sent_followups.append({"content": content, "embed": embed, "view": view, "files": files, "ephemeral": ephemeral})
             return SimpleNamespace(id=state["counter"])
@@ -755,7 +755,7 @@ def test_ai_same_channel_fifo_cross_channel_parallel_and_error_recovery():
     def _make_message(msg_id: int, user_id: int, user_name: str, guild, channel, text: str):
         replies = []
 
-        async def _reply(content=None, *, embed=None, view=None, files=None, mention_author=False):
+        async def _reply(content=None, *, embed=None, view=None, files=None, mention_author=False, allowed_mentions=None):
             replies.append({"content": content, "embed": embed, "view": view, "files": files})
             return SimpleNamespace(id=msg_id + 10000)
 
@@ -1460,7 +1460,7 @@ def test_nvidia_models_update_and_video_routing():
                 sent_responses.append({"content": content, "embed": embed, "view": view, "ephemeral": ephemeral})
                 return SimpleNamespace(id=1)
 
-            async def _followup(content=None, *, embed=None, view=None, files=None, wait=False, ephemeral=False):
+            async def _followup(content=None, *, embed=None, view=None, files=None, wait=False, ephemeral=False, allowed_mentions=None):
                 sent_followups.append({"content": content, "embed": embed, "view": view, "files": files, "ephemeral": ephemeral})
                 return SimpleNamespace(id=2)
 
@@ -1534,7 +1534,7 @@ def test_nvidia_models_update_and_video_routing():
             # 4c. on_message 附帶 .mp4 影片時亦自動路由至 MiniMax-M3.1-Flash
             replies = []
 
-            async def _reply(content=None, *, embed=None, view=None, files=None, mention_author=False):
+            async def _reply(content=None, *, embed=None, view=None, files=None, mention_author=False, allowed_mentions=None):
                 replies.append({"content": content, "embed": embed, "view": view})
                 return SimpleNamespace(id=3001)
 

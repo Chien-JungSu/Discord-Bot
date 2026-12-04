@@ -7,7 +7,7 @@ import re
 import time
 import traceback
 import unicodedata
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import discord
 from discord import app_commands, ui
@@ -23,6 +23,7 @@ from cogs.ai_tools import (
     execute_ai_tool,
     get_ai_tool_schemas,
     is_lightweight_tool_request,
+    is_pure_image_capability_question,
     is_terminal_tool_round,
     normalize_application_emojis_in_text,
 )
@@ -55,6 +56,8 @@ _LATEX_RENDER_MARKERS: Tuple[str, ...] = ("$", "\\(", "\\[", "\\begin{")
 _IMAGE_EXTENSIONS: Tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 _VIDEO_EXTENSIONS: Tuple[str, ...] = (".mp4", ".mov", ".webm", ".mkv", ".avi")
 _MAX_VIDEO_ATTACHMENT_BYTES: int = 50 * 1024 * 1024
+# 關閉所有使用者／身分組／@everyone 標註通知，僅保留介面視覺標註連結
+_NO_MENTIONS = discord.AllowedMentions.none()
 
 
 def _is_image_attachment(attachment: Any) -> bool:
@@ -979,6 +982,10 @@ class AI(commands.Cog):
                 if AI_FOOTER_PATTERN.search(desc):
                     return True
 
+        # (b2) 檢查純文字模式（停用 Container 時）之 AI 統計 Footer
+        if msg.content and AI_FOOTER_PATTERN.search(msg.content):
+            return True
+
         # (c) 檢查是否為 @機器人 的 AI 引導問候訊息
         if msg.content and "使用 `/ai` 指令開始智慧對話" in msg.content:
             return True
@@ -1012,6 +1019,7 @@ class AI(commands.Cog):
                 "channel_id": None,
                 "temperature": DEFAULT_AI_TEMPERATURE,
                 "max_tokens": DEFAULT_AI_MAX_TOKENS,
+                "use_container": True,
             }
         gid_str = str(guild_id)
         cache = getattr(self, "_settings_cache", None)
@@ -1113,11 +1121,26 @@ class AI(commands.Cog):
             container_children.insert(0, ui.Section(ui.TextDisplay(" "), accessory=thumbnail))
             thumbnail_added = True
 
-        # 1.5 嵌入非圖片附件（例如 TTS MP3 音檔）至 Container 內部
+        # 1.5 嵌入額外工具產生之附件：圖片檔以 MediaGallery 直接內嵌大圖，非圖片檔以 ui.File 顯示
         if extra_file_names:
+            image_exts = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+            extra_image_names: List[str] = []
+            extra_other_names: List[str] = []
             for fname in extra_file_names:
-                if fname:
-                    container_children.append(ui.File(f"attachment://{fname}"))
+                if not fname:
+                    continue
+                if fname.lower().endswith(image_exts):
+                    extra_image_names.append(fname)
+                else:
+                    extra_other_names.append(fname)
+            if extra_image_names:
+                gallery_items = [
+                    discord.MediaGalleryItem(f"attachment://{fname}")
+                    for fname in extra_image_names
+                ]
+                container_children.append(ui.MediaGallery(*gallery_items))
+            for fname in extra_other_names:
+                container_children.append(ui.File(f"attachment://{fname}"))
 
         # 2. 若有傳入 footer_text (僅在最後一則 container 附加)，在最底端插入分隔線與 footer
         if footer_text and footer_text.strip():
@@ -1200,6 +1223,153 @@ class AI(commands.Cog):
             embed.set_image(url=f"attachment://{table_files[0].filename}")
         return embed
 
+    def _split_plain_ai_chunks(
+        self,
+        raw_text: str,
+        *,
+        footer_text: str = "",
+        max_chars: int = 1950,
+    ) -> List[str]:
+        """將停用 Container 時的 AI 純文字回覆依 2000 字元上限分段，並於最後一段附加統計列。"""
+        cleaned = MEDIA_IMAGE_TOKEN_RE.sub("", raw_text or "").strip() or "（無回覆內容）"
+        footer_block = f"\n\n-# {footer_text.strip()}" if footer_text and footer_text.strip() else ""
+        limit = max(200, min(1950, int(max_chars)))
+
+        chunks: List[str] = []
+        remaining = cleaned
+        while remaining:
+            if len(remaining) <= limit:
+                chunks.append(remaining)
+                break
+            window = remaining[:limit]
+            split_at = -1
+            for sep in ("\n\n", "\n", " "):
+                pos = window.rfind(sep)
+                if pos > limit // 2:
+                    split_at = pos + len(sep)
+                    break
+            if split_at <= 0:
+                split_at = limit
+            part = remaining[:split_at].rstrip()
+            if part:
+                chunks.append(part)
+            remaining = remaining[split_at:].lstrip()
+
+        if not chunks:
+            chunks = ["（無回覆內容）"]
+
+        if footer_block:
+            if len(chunks[-1]) + len(footer_block) <= 2000:
+                chunks[-1] = f"{chunks[-1]}{footer_block}"
+            else:
+                chunks.append(footer_block.lstrip("\n"))
+        return chunks
+
+    async def _send_plain_text_chunks(
+        self,
+        *,
+        target: Any,
+        clean_response: str,
+        footer_text: str,
+        all_files: List[discord.File],
+        is_interaction: bool,
+        existing_status_message: Optional[Any],
+        edit_original_interaction: bool,
+        fallback_guild: Any,
+        fallback_channel: Any,
+    ) -> None:
+        """停用 Container 時改以一般純文字訊息發送 AI 回覆（支援進度訊息原地編輯與 2000 字元分段）。"""
+        chunks = self._split_plain_ai_chunks(clean_response, footer_text=footer_text)
+        total_chunks = len(chunks)
+        first_files = all_files[:10]
+        pending_extra = all_files[10:]
+
+        for idx, chunk_text in enumerate(chunks):
+            is_first = (idx == 0)
+            cur_files = first_files if (is_first and first_files) else None
+            if cur_files:
+                for f in cur_files:
+                    try:
+                        f.fp.seek(0)
+                    except Exception:
+                        pass
+
+            sent_msg = None
+            if is_interaction:
+                if is_first and edit_original_interaction:
+                    edit_kw: Dict[str, Any] = {
+                        "content": chunk_text,
+                        "allowed_mentions": _NO_MENTIONS,
+                    }
+                    if cur_files:
+                        edit_kw["attachments"] = cur_files
+                    sent_msg = await target.edit_original_response(**edit_kw)
+                elif cur_files:
+                    sent_msg = await target.followup.send(
+                        content=chunk_text, files=cur_files, wait=True, allowed_mentions=_NO_MENTIONS
+                    )
+                else:
+                    sent_msg = await target.followup.send(
+                        content=chunk_text, wait=True, allowed_mentions=_NO_MENTIONS
+                    )
+            else:
+                if is_first:
+                    if callable(getattr(existing_status_message, "edit", None)):
+                        edit_kw = {
+                            "content": chunk_text,
+                            "allowed_mentions": _NO_MENTIONS,
+                        }
+                        if cur_files:
+                            edit_kw["attachments"] = cur_files
+                        sent_msg = await existing_status_message.edit(**edit_kw)
+                    elif cur_files:
+                        sent_msg = await target.reply(
+                            content=chunk_text, files=cur_files, mention_author=False, allowed_mentions=_NO_MENTIONS
+                        )
+                    else:
+                        sent_msg = await target.reply(
+                            content=chunk_text, mention_author=False, allowed_mentions=_NO_MENTIONS
+                        )
+                else:
+                    if cur_files:
+                        sent_msg = await target.channel.send(
+                            content=chunk_text, files=cur_files, allowed_mentions=_NO_MENTIONS
+                        )
+                    else:
+                        sent_msg = await target.channel.send(
+                            content=chunk_text, allowed_mentions=_NO_MENTIONS
+                        )
+
+            if sent_msg is not None:
+                self._record_ai_message(getattr(sent_msg, "id", None))
+                self._notify_music_panel_bump(
+                    sent_msg,
+                    fallback_guild=fallback_guild,
+                    fallback_channel=fallback_channel,
+                )
+
+        # 若極端情況下總附件超過 10 個，補送剩餘附件訊息
+        if pending_extra:
+            for ef in pending_extra[:10]:
+                try:
+                    ef.fp.seek(0)
+                except Exception:
+                    pass
+            if is_interaction:
+                extra_msg = await target.followup.send(
+                    files=pending_extra[:10], wait=True, allowed_mentions=_NO_MENTIONS
+                )
+            else:
+                extra_msg = await target.channel.send(
+                    files=pending_extra[:10], allowed_mentions=_NO_MENTIONS
+                )
+            if extra_msg is not None:
+                self._notify_music_panel_bump(
+                    extra_msg,
+                    fallback_guild=fallback_guild,
+                    fallback_channel=fallback_channel,
+                )
+
     async def _send_ai_response_chunks(
         self,
         target: Any,
@@ -1209,8 +1379,37 @@ class AI(commands.Cog):
         files: Optional[List[discord.File]] = None,
         is_interaction: bool = True,
         extra_files: Optional[List[discord.File]] = None,
+        existing_status_message: Optional[Any] = None,
+        edit_original_interaction: bool = False,
+        use_container: bool = True,
     ) -> None:
-        """超出字數、圖片數或元件上限時自動切割訊息並分成多個 Container 發送，footer 永遠放在最後一則 Container。"""
+        """超出字數、圖片數或元件上限時自動切割訊息並分成多個 Container 發送；停用 Container 時改發純文字。"""
+        if not use_container:
+            fallback_guild = getattr(target, "guild", None)
+            fallback_channel = getattr(target, "channel", None)
+            all_files = list(files or []) + list(extra_files or [])
+            try:
+                await self._send_plain_text_chunks(
+                    target=target,
+                    clean_response=clean_response,
+                    footer_text=footer_text,
+                    all_files=all_files,
+                    is_interaction=is_interaction,
+                    existing_status_message=existing_status_message,
+                    edit_original_interaction=edit_original_interaction,
+                    fallback_guild=fallback_guild,
+                    fallback_channel=fallback_channel,
+                )
+            finally:
+                has_extra_images = any(
+                    str(getattr(ef, "filename", "")).lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif"))
+                    for ef in (extra_files or [])
+                )
+                _close_discord_files(files)
+                _close_discord_files(extra_files)
+                if files or has_extra_images:
+                    _try_trim_process_memory()
+            return
         chunks = split_ai_response_chunks(
             clean_response,
             max_chars=3500,
@@ -1288,26 +1487,61 @@ class AI(commands.Cog):
                         extra_file_names=chunk_extra_names or None,
                     )
                     if is_interaction:
-                        if cur_files:
-                            sent_msg = await target.followup.send(view=layout_view, files=cur_files, wait=True)
+                        if is_first and edit_original_interaction:
+                            edit_kw: Dict[str, Any] = {
+                                "content": None,
+                                "view": layout_view,
+                                "allowed_mentions": _NO_MENTIONS,
+                            }
+                            if cur_files:
+                                edit_kw["attachments"] = cur_files
+                            sent_msg = await target.edit_original_response(**edit_kw)
+                        elif cur_files:
+                            sent_msg = await target.followup.send(
+                                view=layout_view, files=cur_files, wait=True, allowed_mentions=_NO_MENTIONS
+                            )
                         else:
-                            sent_msg = await target.followup.send(view=layout_view, wait=True)
+                            sent_msg = await target.followup.send(
+                                view=layout_view, wait=True, allowed_mentions=_NO_MENTIONS
+                            )
                     else:
                         if is_first:
-                            if cur_files:
-                                sent_msg = await target.reply(view=layout_view, files=cur_files, mention_author=False)
+                            if callable(getattr(existing_status_message, "edit", None)):
+                                edit_kw = {
+                                    "content": None,
+                                    "view": layout_view,
+                                    "allowed_mentions": _NO_MENTIONS,
+                                }
+                                if cur_files:
+                                    edit_kw["attachments"] = cur_files
+                                sent_msg = await existing_status_message.edit(**edit_kw)
+                            elif cur_files:
+                                sent_msg = await target.reply(
+                                    view=layout_view, files=cur_files, mention_author=False, allowed_mentions=_NO_MENTIONS
+                                )
                             else:
-                                sent_msg = await target.reply(view=layout_view, mention_author=False)
+                                sent_msg = await target.reply(
+                                    view=layout_view, mention_author=False, allowed_mentions=_NO_MENTIONS
+                                )
                         else:
                             if cur_files:
-                                sent_msg = await target.channel.send(view=layout_view, files=cur_files)
+                                sent_msg = await target.channel.send(
+                                    view=layout_view, files=cur_files, allowed_mentions=_NO_MENTIONS
+                                )
                             else:
-                                sent_msg = await target.channel.send(view=layout_view)
+                                sent_msg = await target.channel.send(
+                                    view=layout_view, allowed_mentions=_NO_MENTIONS
+                                )
                     sent_v2 = True
                 except Exception as v2_err:
                     print(f"⚠️ Components V2 渲染例外，降級為傳統 Embed 發送: {v2_err}")
 
                 if not sent_v2:
+                    if not is_interaction and is_first and existing_status_message is not None:
+                        try:
+                            await existing_status_message.delete()
+                        except Exception:
+                            pass
                     if cur_files:
                         for f in cur_files:
                             try:
@@ -1323,20 +1557,32 @@ class AI(commands.Cog):
                     )
                     if is_interaction:
                         if cur_files:
-                            sent_msg = await target.followup.send(embed=fallback_embed, files=cur_files, wait=True)
+                            sent_msg = await target.followup.send(
+                                embed=fallback_embed, files=cur_files, wait=True, allowed_mentions=_NO_MENTIONS
+                            )
                         else:
-                            sent_msg = await target.followup.send(embed=fallback_embed, wait=True)
+                            sent_msg = await target.followup.send(
+                                embed=fallback_embed, wait=True, allowed_mentions=_NO_MENTIONS
+                            )
                     else:
                         if is_first:
                             if cur_files:
-                                sent_msg = await target.reply(embed=fallback_embed, files=cur_files, mention_author=False)
+                                sent_msg = await target.reply(
+                                    embed=fallback_embed, files=cur_files, mention_author=False, allowed_mentions=_NO_MENTIONS
+                                )
                             else:
-                                sent_msg = await target.reply(embed=fallback_embed, mention_author=False)
+                                sent_msg = await target.reply(
+                                    embed=fallback_embed, mention_author=False, allowed_mentions=_NO_MENTIONS
+                                )
                         else:
                             if cur_files:
-                                sent_msg = await target.channel.send(embed=fallback_embed, files=cur_files)
+                                sent_msg = await target.channel.send(
+                                    embed=fallback_embed, files=cur_files, allowed_mentions=_NO_MENTIONS
+                                )
                             else:
-                                sent_msg = await target.channel.send(embed=fallback_embed)
+                                sent_msg = await target.channel.send(
+                                    embed=fallback_embed, allowed_mentions=_NO_MENTIONS
+                                )
 
                 if sent_msg is not None:
                     self._record_ai_message(getattr(sent_msg, "id", None))
@@ -1354,9 +1600,13 @@ class AI(commands.Cog):
                     except Exception:
                         pass
                 if is_interaction:
-                    extra_msg = await target.followup.send(files=pending_extra[:10], wait=True)
+                    extra_msg = await target.followup.send(
+                        files=pending_extra[:10], wait=True, allowed_mentions=_NO_MENTIONS
+                    )
                 else:
-                    extra_msg = await target.channel.send(files=pending_extra[:10])
+                    extra_msg = await target.channel.send(
+                        files=pending_extra[:10], allowed_mentions=_NO_MENTIONS
+                    )
                 if extra_msg is not None:
                     self._notify_music_panel_bump(
                         extra_msg,
@@ -1364,10 +1614,14 @@ class AI(commands.Cog):
                         fallback_channel=fallback_channel,
                     )
         finally:
-            # 確保送出圖片／語音附件後釋放 BytesIO 緩衝區，並於有渲染圖片時嘗試歸還堆積記憶體
+            # 確保送出圖片／語音附件後釋放 BytesIO 緩衝區，並於有圖片附件時嘗試歸還堆積記憶體
+            has_extra_images = any(
+                str(getattr(ef, "filename", "")).lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif"))
+                for ef in (extra_files or [])
+            )
             _close_discord_files(files)
             _close_discord_files(extra_files)
-            if files:
+            if files or has_extra_images:
                 _try_trim_process_memory()
 
     async def _send_pending_confirmations(
@@ -1384,9 +1638,13 @@ class AI(commands.Cog):
             embed = build_confirm_embed(pending)
             try:
                 if is_interaction:
-                    sent = await target.followup.send(embed=embed, view=view, wait=True)
+                    sent = await target.followup.send(
+                        embed=embed, view=view, wait=True, allowed_mentions=_NO_MENTIONS
+                    )
                 else:
-                    sent = await target.reply(embed=embed, view=view, mention_author=False)
+                    sent = await target.reply(
+                        embed=embed, view=view, mention_author=False, allowed_mentions=_NO_MENTIONS
+                    )
                 view.message = sent
             except Exception as exc:
                 print(f"⚠️ 發送 AI 操作確認卡片失敗: {exc}")
@@ -1412,10 +1670,65 @@ class AI(commands.Cog):
         max_tokens: int,
         is_interaction: bool,
         expected_memory_epoch: Optional[int] = None,
+        on_status_sent: Optional[Callable[[], Awaitable[None]]] = None,
+        use_container: bool = True,
     ) -> None:
         """執行單次 AI 對話（含應用程式表情符號注入、動態工具篩選與權限驗證、回覆排版與確認卡片送出）。"""
         emoji_mgr = self._get_emoji_manager()
         app_emojis = await emoji_mgr.get_emojis(self.bot)
+
+        status_state: Dict[str, Any] = {
+            "message": None,
+            "interaction_edited": False,
+            "last_text": None,
+        }
+
+        async def _on_tool_status(tool_name: str, info: Dict[str, Any]) -> None:
+            if tool_name == "generate_image":
+                summary = str(info.get("summary") or info.get("prompt") or "").strip()
+                ratio = str(info.get("aspect_ratio") or "1:1").strip()
+                raw_status = (
+                    f":loading: 正在生成圖片「{summary}」（`{ratio}`）…"
+                    if summary
+                    else f":loading: 正在生成圖片（`{ratio}`）…"
+                )
+            else:
+                raw_status = str(info.get("text") or "").strip() or ":loading: 正在執行工具…"
+
+            # 將進度訊息中的 :loading: 等短碼轉換為機器人的實際應用程式動態表情（無對應表情時保留原字）
+            status_line = normalize_application_emojis_in_text(raw_status, app_emojis)[:1900]
+            if status_state.get("last_text") == status_line:
+                return
+            status_state["last_text"] = status_line
+            try:
+                if is_interaction:
+                    edited = await target.edit_original_response(
+                        content=status_line, allowed_mentions=_NO_MENTIONS
+                    )
+                    status_state["interaction_edited"] = True
+                    if edited is not None:
+                        status_state["message"] = edited
+                else:
+                    existing_msg = status_state.get("message")
+                    if existing_msg is not None:
+                        await existing_msg.edit(content=status_line, allowed_mentions=_NO_MENTIONS)
+                    else:
+                        sent_status = await target.reply(
+                            content=status_line, mention_author=False, allowed_mentions=_NO_MENTIONS
+                        )
+                        status_state["message"] = sent_status
+                        self._notify_music_panel_bump(
+                            sent_status,
+                            fallback_guild=guild,
+                            fallback_channel=channel,
+                        )
+                if on_status_sent is not None:
+                    try:
+                        await on_status_sent()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
 
         tool_ctx = AIToolContext(
             bot=self.bot,
@@ -1426,6 +1739,7 @@ class AI(commands.Cog):
             interaction=target if is_interaction else None,
             message=target if not is_interaction else None,
             emoji_manager=emoji_mgr,
+            on_tool_status=_on_tool_status,
         )
 
         # 將歷史對話與當前輸入分開，供意圖動態篩選工具時參考近期脈絡
@@ -1447,9 +1761,14 @@ class AI(commands.Cog):
             keep_count = 6 if has_quote_turn else 5
             effective_messages = context_messages[-keep_count:]
 
+        has_image_gen = any(s["function"]["name"] == "generate_image" for s in tool_schemas)
         prompt_parts = [
             (base_instruction or "").strip(),
-            build_caller_context_prompt(tool_ctx, has_tools=bool(tool_schemas)),
+            build_caller_context_prompt(
+                tool_ctx,
+                has_tools=bool(tool_schemas),
+                has_image_gen=has_image_gen,
+            ),
             emoji_mgr.build_prompt_section(app_emojis),
         ]
         full_instruction = "\n\n".join(part for part in prompt_parts if part)
@@ -1462,20 +1781,34 @@ class AI(commands.Cog):
             if tool_schemas
             else None
         )
+        # 明確生圖請求且僅掛載 generate_image 時第 1 輪強制呼叫工具；純詢問「能否生圖」則維持 auto
+        first_round_tc = (
+            "required"
+            if len(tool_schemas) == 1
+            and has_image_gen
+            and not is_pure_image_capability_question(prompt_summary)
+            else None
+        )
+
+        router_kwargs: Dict[str, Any] = {
+            "system_instruction": full_instruction,
+            "image_url": img_url,
+            "video_url": video_url,
+            "preferred_provider_id": preferred_provider_id,
+            "preferred_model": preferred_model,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "user_name": user_name,
+            "tools": tool_schemas or None,
+            "tool_executor": _tool_exec if tool_schemas else None,
+            "should_drop_tools_next_round": drop_tools_cb,
+        }
+        if first_round_tc is not None:
+            router_kwargs["first_round_tool_choice"] = first_round_tc
 
         response_text, error_msg, stats = await router.generate_chat_completion(
             effective_messages,
-            system_instruction=full_instruction,
-            image_url=img_url,
-            video_url=video_url,
-            preferred_provider_id=preferred_provider_id,
-            preferred_model=preferred_model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            user_name=user_name,
-            tools=tool_schemas or None,
-            tool_executor=_tool_exec if tool_schemas else None,
-            should_drop_tools_next_round=drop_tools_cb,
+            **router_kwargs,
         )
 
         if error_msg or not response_text:
@@ -1484,10 +1817,24 @@ class AI(commands.Cog):
                 if (not error_msg or "逾時" in error_msg or "Timeout" in error_msg or "timeout" in error_msg)
                 else error_msg
             )
-            if is_interaction:
-                await target.followup.send(final_err)
-            else:
-                await target.reply(final_err, mention_author=False)
+            handled_err_edit = False
+            if is_interaction and status_state.get("interaction_edited"):
+                try:
+                    await target.edit_original_response(content=final_err, allowed_mentions=_NO_MENTIONS)
+                    handled_err_edit = True
+                except Exception:
+                    pass
+            elif not is_interaction and status_state.get("message") is not None:
+                try:
+                    await status_state["message"].edit(content=final_err, allowed_mentions=_NO_MENTIONS)
+                    handled_err_edit = True
+                except Exception:
+                    pass
+            if not handled_err_edit:
+                if is_interaction:
+                    await target.followup.send(final_err, allowed_mentions=_NO_MENTIONS)
+                else:
+                    await target.reply(final_err, mention_author=False, allowed_mentions=_NO_MENTIONS)
 
             g_name = guild.name if guild else "私訊/未知伺服器"
             g_id = str(guild.id) if guild else "DM"
@@ -1529,6 +1876,9 @@ class AI(commands.Cog):
                 files=table_files,
                 is_interaction=is_interaction,
                 extra_files=tool_ctx.pending_files or None,
+                existing_status_message=status_state.get("message"),
+                edit_original_interaction=bool(status_state.get("interaction_edited")),
+                use_container=use_container,
             )
         finally:
             if not send_entered:
@@ -1551,6 +1901,7 @@ class AI(commands.Cog):
         video="可選附帶影片（支援 MP4/MOV/WebM/MKV/AVI，上限 50 MB，預設使用 MiniMax-M3.1-Flash）",
         provider="臨時指定優先使用的 AI 模型或供應商 (預設 auto 自動容錯容災鏈)",
         system_prompt="臨時覆蓋本次回答的 AI 人設指令 (留空則使用伺服器預設)",
+        use_container="臨時設定本次是否使用 Container 卡片格式回覆 (留空則依伺服器設定)",
     )
     @app_commands.choices(provider=_build_ai_model_choices())
     async def ai_command(
@@ -1561,6 +1912,7 @@ class AI(commands.Cog):
         video: Optional[discord.Attachment] = None,
         provider: Optional[str] = "auto",
         system_prompt: Optional[str] = None,
+        use_container: Optional[bool] = None,
     ):
         clean_prompt = prompt.strip()
         if not clean_prompt and not image and not video:
@@ -1720,6 +2072,12 @@ class AI(commands.Cog):
                         str(latest_cfg.get("model") or "auto"),
                     )
 
+                effective_use_container = (
+                    bool(latest_cfg.get("use_container", True))
+                    if use_container is None
+                    else bool(use_container)
+                )
+
                 await self._run_ai_turn(
                     target=interaction,
                     user=interaction.user,
@@ -1739,6 +2097,7 @@ class AI(commands.Cog):
                     max_tokens=max_tokens,
                     is_interaction=True,
                     expected_memory_epoch=start_epoch,
+                    use_container=effective_use_container,
                 )
         except Exception as exc:
             caught_exc = exc
@@ -1907,6 +2266,7 @@ class AI(commands.Cog):
         channel_text = f"<#{chan_id}>" if chan_id else "所有文字頻道皆可使用"
         temp = cfg.get("temperature", DEFAULT_AI_TEMPERATURE)
         tokens = cfg.get("max_tokens", DEFAULT_AI_MAX_TOKENS)
+        container_text = "Container 卡片格式" if cfg.get("use_container", True) else "一般純文字訊息"
 
         is_auth = is_guild_ai_authorized(guild_id)
         auth_text = "已開通封測授權" if is_auth else "未授權 (內部封測中)"
@@ -1920,6 +2280,7 @@ class AI(commands.Cog):
         embed.add_field(name="功能狀態", value=status_text, inline=True)
         embed.add_field(name="預設引擎", value=f"`{model_name}`", inline=True)
         embed.add_field(name="限定頻道", value=channel_text, inline=True)
+        embed.add_field(name="回覆格式", value=container_text, inline=True)
         embed.add_field(name="創意度 (Temperature)", value=f"`{temp}`", inline=True)
         embed.add_field(name="最大長度 (Max Tokens)", value=f"`{tokens}`", inline=True)
         embed.add_field(name="目前人設指令 (Instruction)", value=f"```\n{inst_preview}\n```", inline=False)
@@ -1947,6 +2308,7 @@ class AI(commands.Cog):
         temperature="設定創意度 (0.0 ~ 1.0，預設 0.7)",
         max_tokens="設定最大回覆 Token 限制 (100 ~ 4000，預設 3000)",
         enabled="是否啟用本伺服器的 AI 智慧問答功能",
+        use_container="是否預設使用 Container 卡片格式回覆（False 則改為一般純文字訊息）",
     )
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.choices(model=_build_ai_model_choices())
@@ -1960,6 +2322,7 @@ class AI(commands.Cog):
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         enabled: Optional[bool] = None,
+        use_container: Optional[bool] = None,
     ):
         if not interaction.guild_id:
             await interaction.response.send_message("❌ 此指令僅限在伺服器中使用！", ephemeral=True)
@@ -2014,6 +2377,10 @@ class AI(commands.Cog):
         if enabled is not None:
             cfg["is_enabled"] = bool(enabled)
             updates.append(f"• **AI 功能**：{'已啟用' if cfg['is_enabled'] else '已停用'}")
+
+        if use_container is not None:
+            cfg["use_container"] = bool(use_container)
+            updates.append(f"• **回覆格式**：{'Container 卡片格式' if cfg['use_container'] else '一般純文字訊息'}")
 
         if not updates:
             await interaction.response.send_message(
@@ -2152,7 +2519,7 @@ class AI(commands.Cog):
 
         if oversized_video_msg and not video_url and not img_url and not clean_content:
             try:
-                await message.reply(oversized_video_msg, mention_author=False)
+                await message.reply(oversized_video_msg, mention_author=False, allowed_mentions=_NO_MENTIONS)
             except Exception:
                 pass
             return
@@ -2167,7 +2534,7 @@ class AI(commands.Cog):
                 "提示：使用 `/ai_provider` 可即時檢視 Gemini 與 NVIDIA 等免費 AI 引擎的在線狀態。"
             )
             try:
-                sent_greeting = await message.reply(greeting, mention_author=False)
+                sent_greeting = await message.reply(greeting, mention_author=False, allowed_mentions=_NO_MENTIONS)
                 self._record_ai_message(getattr(sent_greeting, "id", None))
                 self._notify_music_panel_bump(
                     sent_greeting,
@@ -2214,6 +2581,7 @@ class AI(commands.Cog):
                 await message.reply(
                     "⏳ 本頻道目前排隊中的 AI 請求較多，請稍候再試！",
                     mention_author=False,
+                    allowed_mentions=_NO_MENTIONS,
                 )
             except Exception:
                 pass
@@ -2257,8 +2625,22 @@ class AI(commands.Cog):
                         str(latest_cfg.get("model") or "auto"),
                     )
 
-                # 打字動態與調用 Router（含工具呼叫與應用程式表情符號注入）
-                async with message.channel.typing():
+                # 打字動態與調用 Router（一旦送出工具進度即停止背景「正在輸入中」指示）
+                typing_cm = message.channel.typing()
+                typing_active = False
+
+                async def _stop_typing() -> None:
+                    nonlocal typing_active
+                    if typing_active:
+                        typing_active = False
+                        try:
+                            await typing_cm.__aexit__(None, None, None)
+                        except Exception:
+                            pass
+
+                await typing_cm.__aenter__()
+                typing_active = True
+                try:
                     await self._run_ai_turn(
                         target=message,
                         user=message.author,
@@ -2278,7 +2660,11 @@ class AI(commands.Cog):
                         max_tokens=max_tokens,
                         is_interaction=False,
                         expected_memory_epoch=start_epoch,
+                        on_status_sent=_stop_typing,
+                        use_container=bool(latest_cfg.get("use_container", True)),
                     )
+                finally:
+                    await _stop_typing()
         except Exception as exc:
             caught_exc = exc
             print(redact_secrets(traceback.format_exc()))
@@ -2287,6 +2673,7 @@ class AI(commands.Cog):
                 await message.reply(
                     "❌ 處理 AI 對話時發生未預期錯誤，請稍後再試！",
                     mention_author=False,
+                    allowed_mentions=_NO_MENTIONS,
                 )
             except Exception:
                 pass

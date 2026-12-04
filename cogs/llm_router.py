@@ -924,8 +924,16 @@ class MultiProviderLLMRouter:
                 err_lower = str(call_exc).lower()
                 status_code = getattr(call_exc, "status_code", None)
                 dropped = False
+                # 若模型不接受較嚴格之 tool_choice（如 "required" / 指定函式），無條件優先降級為 "auto" 並保留 tools 重試
+                if (
+                    "tools" in current_kwargs
+                    and current_kwargs.get("tool_choice") not in (None, "auto")
+                    and status_code in (400, 422, None)
+                ):
+                    current_kwargs["tool_choice"] = "auto"
+                    dropped = True
                 # 若端點或模型明確因不支援 tools 參數回報 400/422，移除 tools 後自動降級為一般對話重試
-                if "tools" in current_kwargs and status_code in (400, 422, None) and any(
+                elif "tools" in current_kwargs and status_code in (400, 422, None) and any(
                     k in err_lower for k in ("tool", "function", "tool_choice", "not support")
                 ):
                     current_kwargs.pop("tools", None)
@@ -1215,6 +1223,7 @@ class MultiProviderLLMRouter:
         max_tool_rounds: int = 5,
         max_tool_calls_per_round: int = 6,
         should_drop_tools_next_round: Optional[Callable[[List[Dict[str, Any]]], bool]] = None,
+        first_round_tool_choice: Optional[Any] = None,
     ) -> Tuple[Optional[str], Optional[str], Dict[str, Any]]:
         """執行跨提供商智慧容錯對話請求，支援文字、圖片、影片多模態與多輪工具呼叫 (Function Calling)。
         
@@ -1387,6 +1396,11 @@ class MultiProviderLLMRouter:
 
             is_final_round = round_idx >= rounds_limit
             round_tools = None if (is_final_round or drop_tools_now) else tools
+            round_tool_choice = (
+                (first_round_tool_choice or "auto")
+                if (round_idx == 0 and round_tools)
+                else ("auto" if round_tools else None)
+            )
 
             turn_text, err_msg, turn_stats, turn_failovers = await self._run_hedged_turn(
                 round_targets,
@@ -1396,7 +1410,7 @@ class MultiProviderLLMRouter:
                 is_vision=is_vision,
                 start_time=start_time,
                 tools=round_tools,
-                tool_choice="auto" if round_tools else None,
+                tool_choice=round_tool_choice,
                 is_video=is_video,
             )
             all_failover_history.extend(turn_failovers)

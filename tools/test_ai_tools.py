@@ -306,23 +306,27 @@ def make_fake_interaction(user, guild, channel, bot=None) -> MagicMock:
     inter.channel_id = channel.id if channel else 888
     inter.client = bot
 
-    state = {"done": False, "sent": [], "edited": [], "followups": [], "msg_counter": 50000}
+    state = {"done": False, "sent": [], "edited": [], "followups": [], "msg_counter": 50000, "orig_msg_id": None}
 
     async def _defer(*, ephemeral=False, thinking=False):
         state["done"] = True
 
-    async def _send_message(content=None, *, embed=None, view=None, files=None, ephemeral=False):
+    async def _send_message(content=None, *, embed=None, view=None, files=None, ephemeral=False, **extra_kw):
         state["done"] = True
         state["msg_counter"] += 1
         msg = SimpleNamespace(id=state["msg_counter"], edit=AsyncMock())
-        state["sent"].append({"content": content, "embed": embed, "view": view, "files": files, "ephemeral": ephemeral})
+        state["sent"].append({"content": content, "embed": embed, "view": view, "files": files, "ephemeral": ephemeral, **extra_kw})
         return msg
 
-    async def _edit_message(content=None, *, embed=None, view=None):
-        state["edited"].append({"content": content, "embed": embed, "view": view})
+    async def _edit_message(content=None, *, embed=None, view=None, **extra_kw):
+        state["edited"].append({"content": content, "embed": embed, "view": view, **extra_kw})
 
-    async def _edit_original(content=None, *, embed=None, view=None):
-        state["edited"].append({"content": content, "embed": embed, "view": view})
+    async def _edit_original(content=None, *, embed=None, view=None, attachments=None, **extra_kw):
+        if state["orig_msg_id"] is None:
+            state["msg_counter"] += 1
+            state["orig_msg_id"] = state["msg_counter"]
+        state["edited"].append({"content": content, "embed": embed, "view": view, "attachments": attachments, **extra_kw})
+        return SimpleNamespace(id=state["orig_msg_id"], edit=AsyncMock())
 
     async def _followup_send(
         content=None, *, embed=None, view=None, files=None, file=None, wait=False, ephemeral=False, **extra_kw
@@ -1405,11 +1409,12 @@ def test_ai_cog_end_to_end():
     )
     check("ModTester" in sys_inst and f"User ID: {mod.id}" in sys_inst and bool(captured_calls[0]["tools"]), "系統提示注入發起者環境並傳遞 tools 定義")
 
+    edited_items = inter._state_log["edited"]
     followups = inter._state_log["followups"]
-    check(len(followups) == 2, "/ai 發送主回覆 Container + 1 張二次確認卡片 (共 2 則)")
-    main_view = followups[0]["view"]
-    main_files = followups[0]["files"]
-    confirm_payload = followups[1]
+    check(len(edited_items) == 3 and len(followups) == 1, "/ai 依序顯示工具進度並原地替換為主回覆 Container + 1 張二次確認卡片")
+    main_view = edited_items[-1]["view"]
+    main_files = edited_items[-1]["attachments"]
+    confirm_payload = followups[0]
     container = main_view.children[0]
     rendered_texts = [getattr(item, "content", "") for item in container.children if isinstance(item, ui.TextDisplay)]
     has_ui_file = any(isinstance(item, ui.File) for item in container.children)
@@ -1425,10 +1430,17 @@ def test_ai_cog_end_to_end():
 
     # 4.2 on_message 模式呼叫 clear_memory 後應略過覆寫記憶，確保頻道記憶保持清空
     replied_msgs = []
+    edited_msgs = []
 
-    async def _fake_reply(content=None, *, view=None, embed=None, files=None, mention_author=False):
-        replied_msgs.append({"view": view, "embed": embed, "files": files})
-        return SimpleNamespace(id=60000 + len(replied_msgs))
+    async def _fake_reply(content=None, *, view=None, embed=None, files=None, mention_author=False, **extra_kw):
+        msg_id = 60000 + len(replied_msgs) + 1
+        replied_msgs.append({"view": view, "embed": embed, "files": files, **extra_kw})
+
+        async def _fake_edit(content=None, *, view=None, embed=None, attachments=None, **edit_extra_kw):
+            edited_msgs.append({"view": view, "embed": embed, "files": attachments, **edit_extra_kw})
+            return SimpleNamespace(id=msg_id)
+
+        return SimpleNamespace(id=msg_id, edit=AsyncMock(side_effect=_fake_edit))
 
     fake_msg = SimpleNamespace(
         channel=ch,
@@ -1467,7 +1479,12 @@ def test_ai_cog_end_to_end():
             )
         )
 
-    check(len(replied_msgs) == 1 and len(memory_manager.get_context_messages(channel_id)) == 0, "clear_memory 工具執行後不會回寫本輪對話至記憶")
+    check(
+        len(replied_msgs) == 1
+        and len(edited_msgs) == 1
+        and len(memory_manager.get_context_messages(channel_id)) == 0,
+        "clear_memory 工具執行後僅發 1 則訊息並原地編輯回覆，且不會回寫本輪對話至記憶",
+    )
     memory_manager.clear_channel(channel_id)
 
 
@@ -4432,6 +4449,1302 @@ def test_ai_sticky_bump_and_memory_optimizations():
     )
 
 
+def test_image_generation_service_and_ai_tool():
+    print("\n--- [13] 免費雙後端生圖服務 (Cloudflare 優先 + NVIDIA NIM 備援) 與 AI 工具整合 ---")
+    import base64
+    import subprocess
+    import services.image_gen as img_mod
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + (b"\x00" * 32)
+    jpg_bytes = b"\xff\xd8\xff\xe0" + (b"\x00" * 32)
+    png_b64 = base64.b64encode(png_bytes).decode("ascii")
+    jpg_b64 = base64.b64encode(jpg_bytes).decode("ascii")
+
+    class _FakeResp:
+        def __init__(self, status=200, headers=None, json_data=None, raw_bytes=b"", text_data=""):
+            self.status = status
+            self.headers = headers or {}
+            self._json_data = json_data
+            self._raw_bytes = raw_bytes
+            self._text_data = text_data
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def json(self, content_type=None):
+            return self._json_data
+
+        async def read(self):
+            return self._raw_bytes
+
+        async def text(self):
+            return self._text_data
+
+    class _FakeSession:
+        def __init__(self, routes, recorded_calls):
+            self._routes = routes
+            self._recorded = recorded_calls
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            self._recorded.append((url, headers, json))
+            for prefix, resp_or_fn in self._routes:
+                if prefix in url:
+                    return resp_or_fn(url, headers, json) if callable(resp_or_fn) else resp_or_fn
+            raise AssertionError(f"未預期請求 URL: {url}")
+
+    # 13.1 Cloudflare JSON base64 與 raw binary 成功路徑
+    cf_json_calls = []
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "CLOUDFLARE_ACCOUNT_ID": "cf_acc_123",
+                "CLOUDFLARE_API_TOKEN": "cf_tok_secret",
+                "NVIDIA_API_KEY": "nvapi-backup-secret",
+            },
+        ),
+        patch.object(
+            img_mod,
+            "_create_http_session",
+            side_effect=lambda *a, **kw: _FakeSession(
+                [("api.cloudflare.com", _FakeResp(200, {"Content-Type": "application/json"}, json_data={"success": True, "result": {"image": png_b64}}))],
+                cf_json_calls,
+            ),
+        ),
+    ):
+        res_cf_json = run_coro(img_mod.generate_image("a cute orange cat", aspect_ratio="16:9"))
+    check(
+        res_cf_json["ok"] is True
+        and res_cf_json["provider"] == "cloudflare"
+        and res_cf_json["ext"] == "png"
+        and res_cf_json["image_bytes"] == png_bytes
+        and res_cf_json["fallback_used"] is False
+        and len(cf_json_calls) == 1
+        and "flux-1-schnell" in cf_json_calls[0][0],
+        "Cloudflare JSON base64 回應優先成功且未誤觸 NVIDIA 備援",
+    )
+
+    cf_bin_calls = []
+    with (
+        patch.dict(
+            os.environ,
+            {"CLOUDFLARE_ACCOUNT_ID": "cf_acc_123", "CLOUDFLARE_API_TOKEN": "cf_tok_secret", "NVIDIA_API_KEY": ""},
+        ),
+        patch.object(
+            img_mod,
+            "_create_http_session",
+            side_effect=lambda *a, **kw: _FakeSession(
+                [("api.cloudflare.com", _FakeResp(200, {"Content-Type": "image/jpeg"}, raw_bytes=jpg_bytes))],
+                cf_bin_calls,
+            ),
+        ),
+    ):
+        res_cf_bin = run_coro(img_mod.generate_image("cyberpunk street"))
+    check(
+        res_cf_bin["ok"] is True
+        and res_cf_bin["provider"] == "cloudflare"
+        and res_cf_bin["ext"] == "jpg"
+        and res_cf_bin["image_bytes"] == jpg_bytes,
+        "Cloudflare raw binary image/jpeg 回應解析正確",
+    )
+
+    # 13.2 Cloudflare 失敗自動故障轉移至 NVIDIA NIM + 無金鑰提示 + 脫敏
+    failover_calls = []
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "CLOUDFLARE_ACCOUNT_ID": "cf_acc_123",
+                "CLOUDFLARE_API_TOKEN": "cf_tok_secret",
+                "NVIDIA_API_KEY": "nvapi-backup-secret",
+            },
+        ),
+        patch.object(
+            img_mod,
+            "_create_http_session",
+            side_effect=lambda *a, **kw: _FakeSession(
+                [
+                    ("api.cloudflare.com", _FakeResp(429, {"Content-Type": "text/plain"}, text_data="rate limit exceeded")),
+                    ("ai.api.nvidia.com", _FakeResp(200, {"Content-Type": "application/json"}, json_data={"artifacts": [{"base64": jpg_b64}]})),
+                ],
+                failover_calls,
+            ),
+        ),
+    ):
+        res_failover = run_coro(img_mod.generate_image("sunset over mountains", aspect_ratio="16:9"))
+    check(
+        res_failover["ok"] is True
+        and res_failover["provider"] == "nvidia"
+        and res_failover["fallback_used"] is True
+        and res_failover["ext"] == "jpg"
+        and res_failover["width"] == 1344
+        and res_failover["height"] == 768
+        and len(failover_calls) == 2
+        and failover_calls[1][2]["width"] == 1344
+        and failover_calls[1][2]["height"] == 768,
+        "Cloudflare HTTP 429 失敗時自動故障轉移至 NVIDIA NIM 並保留寬高比設定",
+    )
+
+    with patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "", "CLOUDFLARE_API_TOKEN": "", "NVIDIA_API_KEY": ""}):
+        res_no_key = run_coro(img_mod.generate_image("test prompt"))
+    check(
+        res_no_key["ok"] is False and "CLOUDFLARE_ACCOUNT_ID" in res_no_key["error"],
+        "未設定生圖金鑰時即時回傳清楚繁體中文設定指引",
+    )
+
+    with (
+        patch.dict(
+            os.environ,
+            {"CLOUDFLARE_ACCOUNT_ID": "cf_acc_999", "CLOUDFLARE_API_TOKEN": "CF_RAW_TOKEN_999", "NVIDIA_API_KEY": "nvapi-RAW_NV_SECRET_123456"},
+        ),
+        patch.object(
+            img_mod,
+            "_create_http_session",
+            side_effect=lambda *a, **kw: _FakeSession(
+                [
+                    ("api.cloudflare.com", _FakeResp(500, {"Content-Type": "text/plain"}, text_data="Bearer CF_SECRET_TOKEN_XYZ token=CF_RAW_TOKEN_999")),
+                    ("ai.api.nvidia.com", _FakeResp(500, {"Content-Type": "text/plain"}, text_data="nvapi-RAW_NV_SECRET_123456 failed")),
+                ],
+                [],
+            ),
+        ),
+    ):
+        res_redacted = run_coro(img_mod.generate_image("secret error test"))
+    check(
+        res_redacted["ok"] is False
+        and "CF_SECRET_TOKEN_XYZ" not in res_redacted["error"]
+        and "CF_RAW_TOKEN_999" not in res_redacted["error"]
+        and "RAW_NV_SECRET_123456" not in res_redacted["error"]
+        and "[REDACTED]" in res_redacted["error"],
+        "雙後端全數失敗時錯誤訊息完整脫敏絕不洩漏金鑰",
+    )
+
+    # 13.3 AI 意圖路由正負向（含排除畫表格／畫流程圖）
+    bot = make_fake_bot()
+    guild = make_fake_guild()
+    role_low = FakeRole(2, "Member", 1, guild)
+    regular = make_fake_member(77, "ImgUser", guild, role_low, perms=make_perms(view_channel=True))
+    owner_user = make_fake_member(int(bot.owner_id), "BotOwner", guild, role_low, perms=make_perms(view_channel=True))
+    ch = make_fake_channel(100, "general", guild)
+    dm_ch = SimpleNamespace(id=9998)
+    ctx_guild = AIToolContext(bot=bot, user=regular, guild=guild, channel=ch)
+    ctx_dm = AIToolContext(bot=bot, user=regular, guild=None, channel=dm_ch)
+    ctx_owner = AIToolContext(bot=bot, user=owner_user, guild=guild, channel=ch)
+
+    check(
+        "generate_image" in {s["function"]["name"] for s in get_ai_tool_schemas(ctx_guild)}
+        and "generate_image" in {s["function"]["name"] for s in get_ai_tool_schemas(ctx_dm)},
+        "generate_image 工具於伺服器與私訊 (DM) 皆向一般成員開放",
+    )
+
+    pos_prompts = [
+        "幫我畫一張可愛的橘貓",
+        "請畫一個賽博龐克台北夜景",
+        "生成圖片：夕陽下的海邊",
+        "draw a futuristic city at sunset",
+        "generate an image of a golden retriever",
+        "imagine a cozy wooden cabin in snow",
+    ]
+    neg_prompts = [
+        "幫我畫表格比較 Python 和 JavaScript",
+        "給我畫個流程圖說明登入步驟",
+        "draw a table comparing these two models",
+        "今天台北天氣如何",
+        "你好，可以聊聊天嗎？",
+    ]
+    pos_ok = all(
+        "generate_image" in {s["function"]["name"] for s in get_ai_tool_schemas(ctx_guild, prompt_text=p)}
+        for p in pos_prompts
+    )
+    neg_ok = all(
+        "generate_image" not in {s["function"]["name"] for s in get_ai_tool_schemas(ctx_guild, prompt_text=p)}
+        for p in neg_prompts
+    )
+    check(
+        pos_ok and neg_ok,
+        "generate_image 意圖路由準確辨識生圖需求且不誤判畫表格、畫流程圖或純閒聊",
+    )
+
+    # 13.4 工具執行：pending_files 寫入、使用者冷卻、擁有者豁免、單輪最多 1 張、第 2 輪省略 Schema
+    ai_tools_mod.clear_image_gen_cooldowns()
+    fake_gen_res = {
+        "ok": True,
+        "provider": "cloudflare",
+        "model": img_mod.DEFAULT_CLOUDFLARE_MODEL,
+        "image_bytes": jpg_bytes,
+        "ext": "jpg",
+        "mime": "image/jpeg",
+        "aspect_ratio": "1:1",
+        "width": 1024,
+        "height": 1024,
+        "fallback_used": False,
+    }
+    try:
+        with (
+            patch.dict(os.environ, {"IMAGE_GEN_COOLDOWN_SECONDS": "30"}),
+            patch.object(img_mod, "generate_image", AsyncMock(return_value=fake_gen_res)),
+        ):
+            raw_exec1 = run_coro(execute_ai_tool(ctx_guild, "generate_image", {"prompt": "cute orange cat", "aspect_ratio": "1:1"}))
+            parsed_exec1 = json.loads(raw_exec1)
+
+            # 同一輪禁止生成第二張
+            raw_same_turn = run_coro(execute_ai_tool(ctx_guild, "generate_image", {"prompt": "another cat"}))
+            parsed_same_turn = json.loads(raw_same_turn)
+
+            # 換新輪但同一一般使用者命中冷卻
+            ctx_guild_2 = AIToolContext(bot=bot, user=regular, guild=guild, channel=ch)
+            raw_cooldown = run_coro(execute_ai_tool(ctx_guild_2, "generate_image", {"prompt": "another cat"}))
+            parsed_cooldown = json.loads(raw_cooldown)
+
+            # 擁有者豁免冷卻且可連續新輪生圖
+            raw_owner_1 = run_coro(execute_ai_tool(ctx_owner, "generate_image", {"prompt": "owner art 1"}))
+            ctx_owner_2 = AIToolContext(bot=bot, user=owner_user, guild=guild, channel=ch)
+            raw_owner_2 = run_coro(execute_ai_tool(ctx_owner_2, "generate_image", {"prompt": "owner art 2"}))
+            parsed_owner_1 = json.loads(raw_owner_1)
+            parsed_owner_2 = json.loads(raw_owner_2)
+    finally:
+        for pf in list(ctx_guild.pending_files) + list(ctx_owner.pending_files):
+            try:
+                pf.fp.close()
+            except Exception:
+                pass
+        ai_tools_mod.clear_image_gen_cooldowns()
+
+    s_img = next(s for s in ai_tools_mod._ALL_TOOL_SCHEMAS if s["function"]["name"] == "generate_image")
+    check(
+        parsed_exec1.get("ok") is True
+        and parsed_exec1.get("attached_to_reply") is True
+        and len(ctx_guild.pending_files) == 1
+        and ctx_guild.pending_files[0].filename.endswith(".jpg")
+        and parsed_same_turn.get("error") == "rate_limited"
+        and parsed_cooldown.get("error") == "rate_limited"
+        and parsed_owner_1.get("ok") is True
+        and parsed_owner_2.get("ok") is True
+        and is_terminal_tool_round([{"name": "generate_image", "result": raw_exec1}], [s_img]) is True,
+        "generate_image 工具正確產生附件、執行單輪上限與冷卻防護（擁有者豁免）並於第 2 輪省略 Schema",
+    )
+
+    # 13.5 Components V2 圖片型與非圖片型 extra_file_names 混排渲染
+    import cogs.ai as ai_mod
+    ai_cog = ai_mod.AI.__new__(ai_mod.AI)
+    ai_cog.bot = make_fake_bot()
+    layout_view = ai_cog._build_ai_components_v2_view(
+        clean_response="這是我為你生成的圖片與語音檔：",
+        footer_text="Tokens: 100 | test | 0.50s",
+        extra_file_names=["ai_generated_1.jpg", "voice.mp3"],
+    )
+    container = layout_view.children[0]
+    gallery_items = [c for c in container.children if isinstance(c, discord.ui.MediaGallery)]
+    file_items = [c for c in container.children if isinstance(c, discord.ui.File)]
+    check(
+        len(gallery_items) == 1
+        and len(gallery_items[0].items) == 1
+        and gallery_items[0].items[0].media.url == "attachment://ai_generated_1.jpg"
+        and len(file_items) == 1
+        and file_items[0].media.url == "attachment://voice.mp3",
+        "Components V2 將生圖附件以 MediaGallery 內嵌顯示，同時維持非圖片附件為 ui.File",
+    )
+
+    # 13.6 冷啟動延遲載入檢查：匯入 cogs.ai 與 cogs.ai_tools 不得載入 services.image_gen 或 PIL
+    lazy_img_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "import cogs.ai; "
+                "import cogs.ai_tools; "
+                "assert 'services.image_gen' not in sys.modules; "
+                "assert 'PIL' not in sys.modules; "
+                "print('IMAGE_GEN_LAZY_OK')"
+            ),
+        ],
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    check(
+        lazy_img_probe.returncode == 0 and "IMAGE_GEN_LAZY_OK" in lazy_img_probe.stdout,
+        "冷啟動匯入 cogs.ai 與 cogs.ai_tools 不會預先載入 services.image_gen 與 PIL",
+    )
+
+    # 13.7 強制首輪工具呼叫 (tool_choice='required')、400 溫和降級為 auto、與 AI._run_ai_turn 傳遞驗證
+    class _RequiredErr400(Exception):
+        status_code = 400
+
+    req_kwargs_seen = []
+
+    async def _fake_create_req(**kwargs):
+        req_kwargs_seen.append(dict(kwargs))
+        if len(req_kwargs_seen) == 1:
+            raise _RequiredErr400("tool_choice 'required' is not supported")
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="",
+                        tool_calls=[
+                            SimpleNamespace(
+                                id="tc_img_1",
+                                type="function",
+                                function=SimpleNamespace(name="generate_image", arguments='{"prompt":"chibi cat"}'),
+                            )
+                        ],
+                    )
+                )
+            ],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        )
+
+    r_tc = MultiProviderLLMRouter()
+    gem_tc = r_tc.providers["gemini"]
+    gem_tc.cooldown_until = 0.0
+    fake_client_tc = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_fake_create_req)))
+    with patch.object(gem_tc, "get_client", return_value=fake_client_tc), patch.object(asyncio, "timeout", _NoopAsyncTimeout):
+        _, st_req = run_coro(
+            r_tc._execute_single_target(
+                gem_tc,
+                "gemini-3.5-flash-lite",
+                [{"role": "user", "content": "生成一張Q版貓咪的圖片"}],
+                0.7,
+                500,
+                False,
+                tools=[s_img],
+                tool_choice="required",
+            )
+        )
+    check(
+        len(req_kwargs_seen) == 2
+        and req_kwargs_seen[0].get("tool_choice") == "required"
+        and req_kwargs_seen[1].get("tool_choice") == "auto"
+        and "tools" in req_kwargs_seen[1]
+        and len(st_req.get("tool_calls") or []) == 1,
+        "_execute_single_target 在不支援 required 時先降級為 auto（保留 tools）重試並取得 tool_calls",
+    )
+
+    # 模擬 generate_chat_completion 與 AI._run_ai_turn 的 first_round_tool_choice 傳遞
+    captured_hedged_tc = []
+
+    async def _fake_hedged(self_router, targets, msgs, **kw):
+        captured_hedged_tc.append((kw.get("tool_choice"), bool(kw.get("tools"))))
+        if len(captured_hedged_tc) == 1:
+            return (
+                "",
+                None,
+                {
+                    "provider_id": "gemini",
+                    "model": "gemini-3.5-flash-lite",
+                    "prompt_tokens": 10,
+                    "completion_tokens": 5,
+                    "total_tokens": 15,
+                    "tool_calls": [
+                        {
+                            "id": "tc_g_1",
+                            "type": "function",
+                            "function": {"name": "generate_image", "arguments": '{"prompt":"chibi cat"}'},
+                        }
+                    ],
+                },
+                [],
+            )
+        return (
+            "幫你畫好囉！",
+            None,
+            {"provider_id": "gemini", "model": "gemini-3.5-flash-lite", "prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
+            [],
+        )
+
+    with (
+        patch.object(r_tc, "_build_candidate_targets", return_value=[(gem_tc, "gemini-3.5-flash-lite")]),
+        patch.object(MultiProviderLLMRouter, "_run_hedged_turn", _fake_hedged),
+    ):
+        final_img_txt, final_img_err, _ = run_coro(
+            r_tc.generate_chat_completion(
+                [{"role": "user", "content": "生成一張Q版貓咪的圖片"}],
+                tools=[s_img],
+                tool_executor=AsyncMock(return_value='{"ok": true}'),
+                should_drop_tools_next_round=lambda recs: is_terminal_tool_round(recs, [s_img]),
+                first_round_tool_choice="required",
+            )
+        )
+    check(
+        final_img_err is None
+        and final_img_txt == "幫你畫好囉！"
+        and captured_hedged_tc == [("required", True), (None, False)],
+        "generate_chat_completion 第 1 輪傳入 tool_choice='required'，生圖完成後第 2 輪自動卸載 tools",
+    )
+
+    turn_calls = []
+
+    async def _fake_turn_complete(messages, **kw):
+        turn_calls.append(dict(kw))
+        return (
+            "這是生成的貓咪！",
+            None,
+            {"model": "gemini-flash-lite-latest", "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "thinking_time": 0.5},
+        )
+
+    fake_router_inst = SimpleNamespace(generate_chat_completion=_fake_turn_complete)
+    fake_emoji_mgr = SimpleNamespace(get_emojis=AsyncMock(return_value=[]), build_prompt_section=lambda e: "")
+    ai_turn_cog = ai_mod.AI.__new__(ai_mod.AI)
+    ai_turn_cog.bot = make_fake_bot()
+    ai_turn_cog._emoji_manager = fake_emoji_mgr
+    ai_turn_cog._get_emoji_manager = lambda: fake_emoji_mgr
+    ai_turn_cog._format_ai_footer = lambda stats: "Tokens: 15 | test | 0.50s"
+    ai_turn_cog._send_ai_response_chunks = AsyncMock()
+    ai_turn_cog._send_pending_confirmations = AsyncMock()
+    ai_turn_msg = SimpleNamespace(id=5555, guild=guild, channel=ch, author=regular)
+
+    with patch.object(ai_mod, "router", fake_router_inst):
+        run_coro(
+            ai_turn_cog._run_ai_turn(
+                target=ai_turn_msg,
+                user=regular,
+                guild=guild,
+                channel=ch,
+                channel_id=ch.id,
+                base_instruction="預設人設",
+                context_messages=[{"role": "user", "content": "生成一張Q版貓咪的圖片"}],
+                user_name="ImgUser",
+                user_memory_text="生成一張Q版貓咪的圖片",
+                prompt_summary="生成一張Q版貓咪的圖片",
+                img_url=None,
+                video_url=None,
+                preferred_provider_id=None,
+                preferred_model=None,
+                temperature=0.7,
+                max_tokens=1000,
+                is_interaction=False,
+                expected_memory_epoch=None,
+            )
+        )
+    check(
+        len(turn_calls) == 1
+        and turn_calls[0].get("first_round_tool_choice") == "required"
+        and len(turn_calls[0].get("tools") or []) == 1
+        and turn_calls[0]["tools"][0]["function"]["name"] == "generate_image",
+        "AI._run_ai_turn 面對「生成一張Q版貓咪的圖片」時強制傳入 first_round_tool_choice='required'",
+    )
+
+    # 13.8 生圖即時進度通知與原地編輯回覆（/ai edit_original_response、@Bot status.edit、冷卻不觸發與錯誤覆寫）
+    status_events = []
+
+    async def _cap_status(tname, info):
+        status_events.append((tname, dict(info)))
+
+    ai_tools_mod.clear_image_gen_cooldowns()
+    ctx_status_a = AIToolContext(bot=bot, user=regular, guild=guild, channel=ch, on_tool_status=_cap_status)
+    ctx_status_b = AIToolContext(bot=bot, user=regular, guild=guild, channel=ch, on_tool_status=_cap_status)
+    try:
+        with (
+            patch.dict(os.environ, {"IMAGE_GEN_COOLDOWN_SECONDS": "30"}),
+            patch.object(img_mod, "generate_image", AsyncMock(return_value=fake_gen_res)),
+        ):
+            run_coro(execute_ai_tool(
+                ctx_status_a,
+                "generate_image",
+                {"prompt": "chibi cat", "display_summary": "可愛Q版貓咪插畫", "aspect_ratio": "1:1"},
+            ))
+            # 冷卻中再次呼叫應攔截且不觸發 on_tool_status
+            run_coro(execute_ai_tool(
+                ctx_status_b,
+                "generate_image",
+                {"prompt": "chibi dog", "display_summary": "可愛Q版小狗"},
+            ))
+    finally:
+        for pf in list(ctx_status_a.pending_files) + list(ctx_status_b.pending_files):
+            try:
+                pf.fp.close()
+            except Exception:
+                pass
+        ai_tools_mod.clear_image_gen_cooldowns()
+
+    check(
+        len(status_events) == 1
+        and status_events[0][0] == "generate_image"
+        and status_events[0][1]["summary"] == "可愛Q版貓咪插畫",
+        "_tool_generate_image 僅於通過檢查準備生圖時觸發 on_tool_status（優先顯示中文摘要）且冷卻時不觸發",
+    )
+
+    def _extract_view_texts(v):
+        texts = []
+        for item in getattr(v, "children", []):
+            for sub in getattr(item, "children", []):
+                if hasattr(sub, "content"):
+                    texts.append(sub.content)
+        return texts
+
+    # /ai (is_interaction=True): 先 edit_original_response 顯示進度，再 edit_original_response 替換為成圖
+    music_bumps = []
+    fake_music = SimpleNamespace(notify_panel_bump_message=lambda msg, allow_self_bot=False: music_bumps.append((msg.id, allow_self_bot)))
+    live_bot = make_fake_bot()
+    live_bot.get_cog = lambda name: fake_music if name == "Music" else None
+    live_ai = ai_mod.AI.__new__(ai_mod.AI)
+    live_ai.bot = live_bot
+    loading_emoji_mgr = SimpleNamespace(
+        get_emojis=AsyncMock(
+            return_value=[
+                {
+                    "id": "998877665544332211",
+                    "name": "loading",
+                    "animated": True,
+                    "markup": "<a:loading:998877665544332211>",
+                }
+            ]
+        ),
+        build_prompt_section=lambda e: "",
+    )
+    live_ai._emoji_manager = loading_emoji_mgr
+    live_ai._get_emoji_manager = lambda: loading_emoji_mgr
+    live_ai._format_ai_footer = lambda stats: "Tokens: 20 | test | 1.20s"
+    live_ai._sent_ai_message_ids = deque(maxlen=500)
+
+    inter_edits = []
+    inter_followups = []
+
+    async def _inter_edit_orig(**kw):
+        inter_edits.append(dict(kw))
+        return SimpleNamespace(id=7771, guild=None, channel=ch)
+
+    async def _inter_followup_send(**kw):
+        inter_followups.append(dict(kw))
+        return SimpleNamespace(id=7772, guild=None, channel=ch)
+
+    fake_inter_target = SimpleNamespace(
+        guild=guild,
+        channel=ch,
+        edit_original_response=_inter_edit_orig,
+        followup=SimpleNamespace(send=_inter_followup_send),
+    )
+
+    async def _fake_router_with_tool(messages, **kw):
+        tool_exec = kw["tool_executor"]
+        await tool_exec("generate_image", {"prompt": "chibi cat", "display_summary": "Q版小貓咪"})
+        return (
+            "完成！這是你要的 Q 版小貓咪：",
+            None,
+            {"model": "gemini-flash-lite-latest", "prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20, "thinking_time": 1.2},
+        )
+
+    ai_tools_mod.clear_image_gen_cooldowns()
+    with (
+        patch.dict(os.environ, {"IMAGE_GEN_COOLDOWN_SECONDS": "0"}),
+        patch.object(img_mod, "generate_image", AsyncMock(return_value=fake_gen_res)),
+        patch.object(ai_mod, "router", SimpleNamespace(generate_chat_completion=_fake_router_with_tool)),
+    ):
+        run_coro(
+            live_ai._run_ai_turn(
+                target=fake_inter_target,
+                user=owner_user,
+                guild=guild,
+                channel=ch,
+                channel_id=ch.id,
+                base_instruction="預設人設",
+                context_messages=[{"role": "user", "content": "生成一張Q版貓咪"}],
+                user_name="ImgUser",
+                user_memory_text="生成一張Q版貓咪",
+                prompt_summary="生成一張Q版貓咪",
+                img_url=None,
+                video_url=None,
+                preferred_provider_id=None,
+                preferred_model=None,
+                temperature=0.7,
+                max_tokens=1000,
+                is_interaction=True,
+                expected_memory_epoch=None,
+            )
+        )
+    check(
+        len(inter_edits) == 2
+        and len(inter_followups) == 0
+        and "view" not in inter_edits[0]
+        and "<a:loading:998877665544332211> 正在生成圖片「Q版小貓咪」" in (inter_edits[0].get("content") or "")
+        and inter_edits[1].get("content") is None
+        and isinstance(inter_edits[1].get("view"), discord.ui.LayoutView)
+        and len(inter_edits[1].get("attachments") or []) == 1
+        and inter_edits[1]["attachments"][0].fp.closed is True
+        and (7771, True) in music_bumps,
+        "/ai 生圖時以一般訊息（<a:loading:...>）即時顯示進度，完成後原地清空 content 並切換為成圖 Container（零洗版）",
+    )
+
+    # @Bot (is_interaction=False): 先 reply 顯示進度，再 status_msg.edit 替換成圖；失敗時原地改為錯誤提示
+    msg_replies = []
+    status_edits = []
+
+    async def _msg_edit(**kw):
+        status_edits.append(dict(kw))
+        return SimpleNamespace(id=8881, guild=guild, channel=ch)
+
+    async def _msg_reply(**kw):
+        msg_replies.append(dict(kw))
+        return SimpleNamespace(id=8881, guild=guild, channel=ch, edit=_msg_edit)
+
+    fake_msg_target = SimpleNamespace(id=8800, guild=guild, channel=ch, author=owner_user, reply=_msg_reply)
+    music_bumps.clear()
+    with (
+        patch.dict(os.environ, {"IMAGE_GEN_COOLDOWN_SECONDS": "0"}),
+        patch.object(img_mod, "generate_image", AsyncMock(return_value=fake_gen_res)),
+        patch.object(ai_mod, "router", SimpleNamespace(generate_chat_completion=_fake_router_with_tool)),
+    ):
+        run_coro(
+            live_ai._run_ai_turn(
+                target=fake_msg_target,
+                user=owner_user,
+                guild=guild,
+                channel=ch,
+                channel_id=ch.id,
+                base_instruction="預設人設",
+                context_messages=[{"role": "user", "content": "畫一張Q版貓咪"}],
+                user_name="ImgUser",
+                user_memory_text="畫一張Q版貓咪",
+                prompt_summary="畫一張Q版貓咪",
+                img_url=None,
+                video_url=None,
+                preferred_provider_id=None,
+                preferred_model=None,
+                temperature=0.7,
+                max_tokens=1000,
+                is_interaction=False,
+                expected_memory_epoch=None,
+            )
+        )
+    check(
+        len(msg_replies) == 1
+        and len(status_edits) == 1
+        and "view" not in msg_replies[0]
+        and "<a:loading:998877665544332211> 正在生成圖片「Q版小貓咪」" in (msg_replies[0].get("content") or "")
+        and status_edits[0].get("content") is None
+        and isinstance(status_edits[0].get("view"), discord.ui.LayoutView)
+        and len(status_edits[0].get("attachments") or []) == 1
+        and status_edits[0]["attachments"][0].fp.closed is True
+        and (8881, True) in music_bumps,
+        "@Bot 生圖時先發送一般訊息進度（<a:loading:...>），完成後原地清除 content 並編輯為成圖 Container",
+    )
+
+    # 進度已顯示後若後續回合回傳錯誤，會原地覆寫進度卡為錯誤提示而非殘留「正在生成圖片…」
+    err_replies = []
+    err_edits = []
+
+    async def _err_msg_edit(**kw):
+        err_edits.append(dict(kw))
+        return SimpleNamespace(id=9991, guild=guild, channel=ch)
+
+    async def _err_msg_reply(**kw):
+        err_replies.append(dict(kw))
+        return SimpleNamespace(id=9991, guild=guild, channel=ch, edit=_err_msg_edit)
+
+    async def _fake_router_err(messages, **kw):
+        await kw["tool_executor"]("generate_image", {"prompt": "chibi cat", "display_summary": "錯誤處理測試"})
+        return (None, "服務暫時無法回應，請稍後再試", {"thinking_time": 1.0})
+
+    def _safe_drop_task(coro):
+        try:
+            coro.close()
+        except Exception:
+            pass
+        return SimpleNamespace(done=lambda: True)
+
+    fake_err_target = SimpleNamespace(id=9900, guild=guild, channel=ch, author=owner_user, reply=_err_msg_reply)
+    with (
+        patch.dict(os.environ, {"IMAGE_GEN_COOLDOWN_SECONDS": "0"}),
+        patch.object(img_mod, "generate_image", AsyncMock(return_value=fake_gen_res)),
+        patch.object(ai_mod, "router", SimpleNamespace(generate_chat_completion=_fake_router_err)),
+        patch.object(ai_mod.asyncio, "create_task", side_effect=_safe_drop_task),
+    ):
+        run_coro(
+            live_ai._run_ai_turn(
+                target=fake_err_target,
+                user=owner_user,
+                guild=guild,
+                channel=ch,
+                channel_id=ch.id,
+                base_instruction="預設人設",
+                context_messages=[{"role": "user", "content": "畫一張貓"}],
+                user_name="ImgUser",
+                user_memory_text="畫一張貓",
+                prompt_summary="畫一張貓",
+                img_url=None,
+                video_url=None,
+                preferred_provider_id=None,
+                preferred_model=None,
+                temperature=0.7,
+                max_tokens=1000,
+                is_interaction=False,
+                expected_memory_epoch=None,
+            )
+        )
+    check(
+        len(err_replies) == 1
+        and len(err_edits) == 1
+        and "view" not in err_edits[0]
+        and "服務暫時無法回應" in (err_edits[0].get("content") or ""),
+        "顯示一般進度訊息後若後端失敗，原地編輯為錯誤訊息不留殘影",
+    )
+
+    # 13.9 全工具即時進度文案、脫敏與原地編輯／去重流程
+    fmt_ws_web = ai_tools_mod.format_tool_status_message("web_search", {"query": "Python 3.14", "topic": "general"})
+    fmt_ws_news = ai_tools_mod.format_tool_status_message("web_search", {"query": "半導體 Bearer SECRET_TOK", "topic": "news"})
+    fmt_bus = ai_tools_mod.format_tool_status_message("get_external_info", {"service": "bus_eta", "city": "Taichung", "route": "131"})
+    fmt_weather = ai_tools_mod.format_tool_status_message("get_external_info", {"service": "weather", "location": "臺北市"})
+    fmt_tts = ai_tools_mod.format_tool_status_message("run_utility_command", {"command": "text_to_speech", "language": "zh-tw"})
+    fmt_music = ai_tools_mod.format_tool_status_message("run_music_command", {"action": "play", "query": "告五人"})
+    all_handler_msgs = [ai_tools_mod.format_tool_status_message(n, {}) for n in ai_tools_mod._TOOL_HANDLERS]
+    check(
+        fmt_ws_web.startswith(":loading: 正在搜尋網頁資料「Python 3.14」")
+        and fmt_ws_news.startswith(":loading: 正在搜尋最新新聞")
+        and "SECRET_TOK" not in fmt_ws_news
+        and "[REDACTED]" in fmt_ws_news
+        and fmt_bus.startswith(":loading: 正在查詢「Taichung 131」公車動態")
+        and fmt_weather.startswith(":loading: 正在查詢「臺北市」即時氣象")
+        and fmt_tts.startswith(":loading: 正在合成語音檔")
+        and fmt_music.startswith(":loading: 正在搜尋並點播「告五人」")
+        and all(isinstance(m, str) and m.startswith(":loading: ") for m in all_handler_msgs),
+        "format_tool_status_message 全部 18 項工具一律以 :loading: 開頭並妥善脫敏參數內容",
+    )
+
+    import services.web_search as ws_mod_local
+    non_img_events = []
+
+    async def _cap_non_img(tname, info):
+        non_img_events.append((tname, dict(info)))
+
+    ctx_non_img = AIToolContext(bot=bot, user=regular, guild=guild, channel=ch, on_tool_status=_cap_non_img)
+    with patch.object(ws_mod_local, "web_search", AsyncMock(return_value={"ok": True, "query": "OpenAI", "topic": "general", "engine": "ddgs", "count": 1, "results": []})):
+        run_coro(execute_ai_tool(ctx_non_img, "web_search", {"query": "OpenAI"}))
+    run_coro(execute_ai_tool(ctx_non_img, "nonexistent_tool", {}))
+    check(
+        len(non_img_events) == 1
+        and non_img_events[0][0] == "web_search"
+        and "OpenAI" in non_img_events[0][1]["text"],
+        "execute_ai_tool 執行一般工具前觸發 on_tool_status，未知工具不觸發",
+    )
+
+    # AI._run_ai_turn 多工具連續呼叫：reply -> 相同文字去重不重編 -> 不同工具 edit 更新 -> 最終回答 edit -> 音樂面板置底
+    multi_replies = []
+    multi_edits = []
+
+    async def _multi_edit(**kw):
+        multi_edits.append(dict(kw))
+        return SimpleNamespace(id=9101, guild=guild, channel=ch)
+
+    async def _multi_reply(**kw):
+        multi_replies.append(dict(kw))
+        return SimpleNamespace(id=9101, guild=guild, channel=ch, edit=_multi_edit)
+
+    async def _fake_router_multi_tools(messages, **kw):
+        texec = kw["tool_executor"]
+        await texec("web_search", {"query": "台北捷運"})
+        await texec("web_search", {"query": "台北捷運"})  # 相同進度文字應去重
+        await texec("get_external_info", {"service": "weather", "location": "臺北市"})  # 切換工具原地更新
+        return (
+            "查詢完畢：台北捷運正常營運、臺北市多雲！",
+            None,
+            {"model": "gemini-flash-lite-latest", "prompt_tokens": 15, "completion_tokens": 10, "total_tokens": 25, "thinking_time": 0.9},
+        )
+
+    fake_multi_target = SimpleNamespace(id=9100, guild=guild, channel=ch, author=owner_user, reply=_multi_reply)
+    music_bumps.clear()
+    with (
+        patch.object(ws_mod_local, "web_search", AsyncMock(return_value={"ok": True, "query": "台北捷運", "topic": "general", "engine": "ddgs", "count": 1, "results": []})),
+        patch.object(ai_mod, "router", SimpleNamespace(generate_chat_completion=_fake_router_multi_tools)),
+    ):
+        run_coro(
+            live_ai._run_ai_turn(
+                target=fake_multi_target,
+                user=owner_user,
+                guild=guild,
+                channel=ch,
+                channel_id=ch.id,
+                base_instruction="預設人設",
+                context_messages=[{"role": "user", "content": "查一下台北捷運和台北天氣"}],
+                user_name="ImgUser",
+                user_memory_text="查一下台北捷運和台北天氣",
+                prompt_summary="查一下台北捷運和台北天氣",
+                img_url=None,
+                video_url=None,
+                preferred_provider_id=None,
+                preferred_model=None,
+                temperature=0.7,
+                max_tokens=1000,
+                is_interaction=False,
+                expected_memory_epoch=None,
+            )
+        )
+    check(
+        len(multi_replies) == 1
+        and len(multi_edits) == 2
+        and "view" not in multi_replies[0]
+        and "<a:loading:998877665544332211> 正在搜尋網頁資料「台北捷運」" in (multi_replies[0].get("content") or "")
+        and "view" not in multi_edits[0]
+        and "<a:loading:998877665544332211> 正在查詢「臺北市」即時氣象" in (multi_edits[0].get("content") or "")
+        and multi_edits[1].get("content") is None
+        and any("查詢完畢：台北捷運正常營運" in t for t in _extract_view_texts(multi_edits[1]["view"]))
+        and (9101, True) in music_bumps,
+        "多工具呼叫先發一般訊息顯示 <a:loading:...> 搜尋進度、相同文案去重、換工具原地更新並最終切換成回覆 Container 與置底音樂面板",
+    )
+
+    # 13.10 擴大中文生圖口語句式覆蓋、生圖能力明確提示、純能力詢問不強制生圖與泛用 400 降級
+    ext_pos_prompts = [
+        "畫一隻貓",
+        "畫隻貓咪",
+        "生一張貓咪圖",
+        "產一張圖",
+        "做一張貓咪圖片",
+        "生成貓咪圖片",
+        "給我一張貓咪圖片",
+        "幫我生成貓咪圖",
+        "幫我畫一隻可愛的貓",
+        "你能生圖嗎",
+        "你有生圖功能嗎",
+    ]
+    ext_neg_prompts = [
+        "這張截圖畫質很好耶",
+        "這部動畫你推薦嗎",
+        "最近有什麼好看的漫畫",
+        "幫我畫個重點筆記",
+        "給我一張表格整理差異",
+        "幫我畫表格比較 Python 和 JavaScript",
+        "給我畫個流程圖說明登入步驟",
+    ]
+    ext_pos_ok = all(
+        "generate_image" in {s["function"]["name"] for s in get_ai_tool_schemas(ctx_guild, prompt_text=p)}
+        for p in ext_pos_prompts
+    )
+    ext_neg_ok = all(
+        "generate_image" not in {s["function"]["name"] for s in get_ai_tool_schemas(ctx_guild, prompt_text=p)}
+        for p in ext_neg_prompts
+    )
+    check(
+        ext_pos_ok and ext_neg_ok,
+        "擴大後生圖意圖精準涵蓋各式中文口語生圖請求，且不誤傷畫質／動畫／漫畫／畫表格／畫重點",
+    )
+
+    prompt_with_img = ai_tools_mod.build_caller_context_prompt(ctx_guild, has_tools=True, has_image_gen=True)
+    prompt_no_img = ai_tools_mod.build_caller_context_prompt(ctx_guild, has_tools=True, has_image_gen=False)
+    check(
+        "具備真實 AI 生圖能力" in prompt_with_img and "具備真實 AI 生圖能力" not in prompt_no_img,
+        "build_caller_context_prompt 在掛載 generate_image 時明確注入生圖能力宣告防止輕量模型拒答",
+    )
+
+    check(
+        ai_tools_mod.is_pure_image_capability_question("你能生圖嗎？") is True
+        and ai_tools_mod.is_pure_image_capability_question("你有生圖功能嗎") is True
+        and ai_tools_mod.is_pure_image_capability_question("畫一隻可愛橘貓") is False
+        and ai_tools_mod.is_pure_image_capability_question("你可以幫我畫一隻貓嗎") is False,
+        "is_pure_image_capability_question 精準區分純詢問能力與具體生圖指令",
+    )
+
+    # 測試純能力詢問「你有生圖功能嗎」不傳 first_round_tool_choice='required'，同時注入規則 5
+    cap_calls = []
+
+    async def _fake_cap_turn(messages, **kw):
+        cap_calls.append(dict(kw))
+        return ("可以！我有內建 AI 生圖工具～", None, {"model": "gemini-flash-lite-latest", "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "thinking_time": 0.4})
+
+    cap_target = SimpleNamespace(id=9200, guild=guild, channel=ch, author=owner_user, reply=AsyncMock(return_value=SimpleNamespace(id=9201, guild=guild, channel=ch)))
+    with patch.object(ai_mod, "router", SimpleNamespace(generate_chat_completion=_fake_cap_turn)):
+        run_coro(
+            live_ai._run_ai_turn(
+                target=cap_target,
+                user=owner_user,
+                guild=guild,
+                channel=ch,
+                channel_id=ch.id,
+                base_instruction="預設人設",
+                context_messages=[{"role": "user", "content": "你有生圖功能嗎"}],
+                user_name="ImgUser",
+                user_memory_text="你有生圖功能嗎",
+                prompt_summary="你有生圖功能嗎",
+                img_url=None,
+                video_url=None,
+                preferred_provider_id=None,
+                preferred_model=None,
+                temperature=0.7,
+                max_tokens=1000,
+                is_interaction=False,
+                expected_memory_epoch=None,
+            )
+        )
+    check(
+        len(cap_calls) == 1
+        and "first_round_tool_choice" not in cap_calls[0]
+        and "具備真實 AI 生圖能力" in cap_calls[0]["system_instruction"],
+        "純詢問生圖能力時掛載能力提示而不強制 required 亂畫圖",
+    )
+
+    # 測試泛用 HTTP 400 (訊息未帶 tool/required 關鍵字) 時，required 仍優先降級為 auto 並保留 tools
+    generic_400_seen = []
+
+    async def _fake_create_generic_400(**kwargs):
+        generic_400_seen.append(dict(kwargs))
+        if len(generic_400_seen) == 1:
+            raise _RequiredErr400("Invalid argument")
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="",
+                        tool_calls=[
+                            SimpleNamespace(
+                                id="tc_img_gen400",
+                                type="function",
+                                function=SimpleNamespace(name="generate_image", arguments='{"prompt":"orange cat"}'),
+                            )
+                        ],
+                    )
+                )
+            ],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        )
+
+    fake_client_g400 = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_fake_create_generic_400)))
+    with patch.object(gem_tc, "get_client", return_value=fake_client_g400), patch.object(asyncio, "timeout", _NoopAsyncTimeout):
+        _, st_g400 = run_coro(
+            r_tc._execute_single_target(
+                gem_tc,
+                "gemini-3.5-flash-lite",
+                [{"role": "user", "content": "畫一隻貓"}],
+                0.7,
+                500,
+                False,
+                tools=[s_img],
+                tool_choice="required",
+            )
+        )
+    check(
+        len(generic_400_seen) == 2
+        and generic_400_seen[0].get("tool_choice") == "required"
+        and generic_400_seen[1].get("tool_choice") == "auto"
+        and "tools" in generic_400_seen[1]
+        and len(st_g400.get("tool_calls") or []) == 1,
+        "遇泛用 HTTP 400 ('Invalid argument') 時 tool_choice='required' 仍優先降級為 'auto' 並保留 tools 重試",
+    )
+
+    # 13.11 送出進度後立即停止 typing() 且全部 AI 回覆／進度／錯誤皆關閉標註通知 (AllowedMentions.none())
+    no_mentions_dict = discord.AllowedMentions.none().to_dict()
+    all_am_ok = all(
+        getattr(payload.get("allowed_mentions"), "to_dict", lambda: None)() == no_mentions_dict
+        for payload in (
+            inter_edits
+            + msg_replies
+            + status_edits
+            + err_edits
+        )
+    )
+    check(
+        all_am_ok,
+        "AI 進度訊息、最終 Components V2 回覆與錯誤訊息皆附帶 AllowedMentions.none() 關閉用戶／身分組通知",
+    )
+
+    typing_events = []
+    exited_before_finish = []
+
+    class _FakeTypingCM:
+        async def __aenter__(self):
+            typing_events.append("enter")
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            typing_events.append("exit")
+            return False
+
+    typing_msg_replies = []
+
+    async def _typing_edit(**kw):
+        return SimpleNamespace(id=9301, guild=guild, channel=ch)
+
+    async def _typing_reply(**kw):
+        typing_msg_replies.append(dict(kw))
+        return SimpleNamespace(id=9301, guild=guild, channel=ch, edit=_typing_edit)
+
+    async def _fake_router_typing(messages, **kw):
+        await kw["tool_executor"]("web_search", {"query": "test typing stop"})
+        exited_before_finish.append("exit" in typing_events)
+        return (
+            "搜尋完成！",
+            None,
+            {"model": "gemini-flash-lite-latest", "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "thinking_time": 0.3},
+        )
+
+    typing_ch = make_fake_channel(105, "ai-typing", guild)
+    typing_ch.typing = lambda: _FakeTypingCM()
+    typing_msg = SimpleNamespace(
+        id=9300,
+        author=owner_user,
+        guild=guild,
+        channel=typing_ch,
+        content=f"<@{live_bot.user.id}> 搜尋一下 test typing stop",
+        clean_content="搜尋一下 test typing stop",
+        mentions=[live_bot.user],
+        attachments=[],
+        reference=None,
+        flags=SimpleNamespace(forwarded=False),
+        message_snapshots=[],
+        reply=_typing_reply,
+    )
+    typing_ai = ai_mod.AI.__new__(ai_mod.AI)
+    typing_ai.bot = live_bot
+    typing_ai._emoji_manager = loading_emoji_mgr
+    typing_ai._get_emoji_manager = lambda: loading_emoji_mgr
+    typing_ai._format_ai_footer = lambda stats: "Tokens: 15 | test | 0.30s"
+    typing_ai._sent_ai_message_ids = deque(maxlen=500)
+    typing_ai._ai_message_ids = deque(maxlen=500)
+    typing_ai._channel_locks = {}
+    typing_ai._channel_pending_counts = {}
+    typing_ai._channel_slots_max = 5
+    typing_ai._get_guild_cfg = lambda gid: {
+        "is_enabled": True,
+        "model": "auto",
+        "system_instruction": "預設人設",
+        "ai_channel_id": None,
+        "temperature": 0.7,
+        "max_tokens": 1000,
+    }
+    typing_ai._build_context_history = lambda **kw: []
+
+    with (
+        patch.object(ai_mod, "is_guild_ai_authorized", return_value=True),
+        patch.object(ws_mod_local, "web_search", AsyncMock(return_value={"ok": True, "query": "test typing stop", "topic": "general", "engine": "ddgs", "count": 1, "results": []})),
+        patch.object(ai_mod, "router", SimpleNamespace(generate_chat_completion=_fake_router_typing)),
+    ):
+        run_coro(typing_ai.on_message(typing_msg))
+
+    check(
+        typing_events == ["enter", "exit"]
+        and exited_before_finish == [True]
+        and len(typing_msg_replies) == 1
+        and typing_msg_replies[0].get("allowed_mentions").to_dict() == no_mentions_dict,
+        "on_message 送出工具進度後立即停止 channel.typing() 背景輸入指示且不重複呼叫",
+    )
+
+
+def test_use_container_setting_and_plain_mode():
+    print("\n--- [14] AI 回覆格式切換 (use_container 資料庫遷移、/ai 臨時覆蓋與純文字模式) ---")
+    import sqlite3
+    import shutil
+    import tempfile
+    import cogs.database as db_mod
+    import cogs.ai as ai_mod
+
+    # 14.1 暫存 SQLite 資料庫舊版 ai_settings 缺欄遷移與 CRUD（不碰觸真實 bot_database.db）
+    tmp_dir = tempfile.mkdtemp(prefix="ai_container_test_")
+    tmp_db_path = os.path.join(tmp_dir, "test_ai_container.db")
+    try:
+        conn = sqlite3.connect(tmp_db_path)
+        conn.execute("""
+            CREATE TABLE ai_settings (
+                guild_id TEXT PRIMARY KEY,
+                is_enabled INTEGER NOT NULL DEFAULT 1,
+                model TEXT NOT NULL DEFAULT 'openrouter/auto',
+                instruction TEXT,
+                channel_id INTEGER,
+                temperature REAL NOT NULL DEFAULT 0.7,
+                max_tokens INTEGER NOT NULL DEFAULT 3000
+            );
+        """)
+        conn.execute(
+            "INSERT INTO ai_settings (guild_id, is_enabled, model) VALUES (?, ?, ?)",
+            ("888001", 1, "gemini-3.5-flash-lite"),
+        )
+        conn.commit()
+        conn.close()
+
+        with (
+            patch.object(db_mod, "DB_FILE", tmp_db_path),
+            patch.object(db_mod, "_db_initialized", False),
+            patch.object(db_mod, "_wal_initialized", False),
+        ):
+            db_mod.init_db()
+            migrated_cfg = db_mod.get_guild_ai_settings("888001")
+            default_new_cfg = db_mod.get_guild_ai_settings("888002")
+            db_mod.save_guild_ai_settings(
+                "888001",
+                {
+                    "is_enabled": True,
+                    "model": "gemini-3.5-flash-lite",
+                    "instruction": "測試人設",
+                    "channel_id": None,
+                    "temperature": 0.6,
+                    "max_tokens": 2000,
+                    "use_container": False,
+                },
+            )
+            saved_cfg = db_mod.get_guild_ai_settings("888001")
+            all_loaded = db_mod.load_ai_settings()
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    check(
+        migrated_cfg.get("use_container") is True
+        and default_new_cfg.get("use_container") is True
+        and saved_cfg.get("use_container") is False
+        and all_loaded.get("888001", {}).get("use_container") is False,
+        "舊版 ai_settings 表平滑遷移補上 use_container 欄位並正確讀寫 True/False",
+    )
+
+    # 14.2 _send_ai_response_chunks(use_container=False) 純文字送出、分段、附件關閉、原地編輯與置底通知
+    bot = make_fake_bot()
+    guild = make_fake_guild(guild_id=44401)
+    ch = make_fake_channel(44402, "general", guild)
+    role = FakeRole(2, "Member", 1, guild)
+    member = make_fake_member(44403, "PlainUser", guild, role, perms=make_perms(view_channel=True))
+    music_bumps = []
+    fake_music = SimpleNamespace(notify_panel_bump_message=lambda msg, allow_self_bot=False: music_bumps.append((msg.id, allow_self_bot)))
+    bot.get_cog = lambda name: fake_music if name == "Music" else None
+
+    cog = ai_mod.AI.__new__(ai_mod.AI)
+    cog.bot = bot
+    cog._sent_ai_message_ids = deque(maxlen=500)
+    cog._ai_message_ids = deque(maxlen=500)
+    cog._channel_locks = {}
+    cog._channel_pending_counts = {}
+    cog._channel_slots_max = 5
+
+    plain_edits = []
+    plain_sends = []
+
+    async def _plain_edit(**kw):
+        plain_edits.append(dict(kw))
+        return SimpleNamespace(id=70101, guild=guild, channel=ch)
+
+    async def _plain_ch_send(content=None, **kw):
+        plain_sends.append({"content": content, **kw})
+        return SimpleNamespace(id=70102, guild=guild, channel=ch)
+
+    ch.send = _plain_ch_send
+    status_msg = SimpleNamespace(id=70101, guild=guild, channel=ch, edit=_plain_edit)
+    msg_target = SimpleNamespace(id=70100, guild=guild, channel=ch, author=member)
+    long_text = ("這是一段很長的測試回答。\n" * 220) + "[[TABLE_IMAGE:tbl.png]]\n結尾重點。"
+    img_fp = io.BytesIO(b"\x89PNG\r\n\x1a\nFAKEPNG")
+    img_file = discord.File(img_fp, filename="tbl.png")
+    no_mentions_dict = discord.AllowedMentions.none().to_dict()
+
+    run_coro(
+        cog._send_ai_response_chunks(
+            target=msg_target,
+            clean_response=long_text,
+            footer_text="Tokens: 120 (In 80 / Out 40) | gemini-3.5-flash-lite | 0.90s",
+            files=[img_file],
+            is_interaction=False,
+            existing_status_message=status_msg,
+            use_container=False,
+        )
+    )
+    all_plain_contents = [p.get("content") or "" for p in plain_edits + plain_sends]
+    check(
+        len(plain_edits) == 1
+        and len(plain_sends) >= 1
+        and "view" not in plain_edits[0]
+        and "embed" not in plain_edits[0]
+        and "[[TABLE_IMAGE:" not in "".join(all_plain_contents)
+        and all(len(c) <= 2000 for c in all_plain_contents)
+        and "-# Tokens: 120" in all_plain_contents[-1]
+        and len(plain_edits[0].get("attachments") or []) == 1
+        and img_fp.closed is True
+        and plain_edits[0].get("allowed_mentions").to_dict() == no_mentions_dict
+        and (70101, True) in music_bumps
+        and (70102, True) in music_bumps,
+        "停用 Container 時正確以純文字分段、去除圖片標記、附加附件、原地編輯進度、關閉通知並觸發音樂置底",
+    )
+
+    # 14.3 重啟後未快取 ID 仍可透過純文字 Footer 識別為 AI 訊息
+    plain_restart_msg = SimpleNamespace(
+        id=987654321,
+        author=SimpleNamespace(id=bot.user.id),
+        guild=guild,
+        channel=ch,
+        content="純文字回答內容\n\n-# Tokens: 100 (In 80 / Out 20) | gemini-flash-lite-latest | 0.50s",
+        components=[],
+        embeds=[],
+        flags=SimpleNamespace(forwarded=False),
+        message_snapshots=[],
+        interaction_metadata=None,
+    )
+    check(
+        cog._is_ai_generated_message(plain_restart_msg) is True,
+        "_is_ai_generated_message 可於重啟後透過純文字訊息尾端 -# Tokens 統計列正確識別 AI 訊息",
+    )
+
+    # 14.4 /ai 臨時 use_container 覆蓋 vs 留空跟隨伺服器設定，及 on_message 跟隨伺服器設定
+    captured_turn_uc = []
+
+    async def _cap_run_turn(**kw):
+        captured_turn_uc.append((kw.get("is_interaction"), kw.get("use_container")))
+
+    cog._run_ai_turn = _cap_run_turn
+    cog._emoji_manager = SimpleNamespace(get_emojis=AsyncMock(return_value=[]), build_prompt_section=lambda e: "")
+    cog._get_emoji_manager = lambda: cog._emoji_manager
+    cog._build_context_history = lambda **kw: []
+    cog._get_guild_cfg = lambda gid: {
+        "is_enabled": True,
+        "model": "auto",
+        "system_instruction": "預設人設",
+        "channel_id": None,
+        "temperature": 0.7,
+        "max_tokens": 1000,
+        "use_container": True,
+    }
+    inter_override = make_fake_interaction(member, guild, ch, bot)
+    with patch.object(ai_mod, "is_guild_ai_authorized", return_value=True):
+        # 伺服器為 True，/ai 臨時覆蓋為 False
+        run_coro(cog.ai_command.callback(cog, inter_override, "hi", use_container=False))
+        # 伺服器為 True，/ai 留空 None -> 跟隨伺服器 True
+        inter_follow = make_fake_interaction(member, guild, ch, bot)
+        run_coro(cog.ai_command.callback(cog, inter_follow, "hi", use_container=None))
+        # 伺服器改為 False，/ai 臨時覆蓋為 True；on_message 則跟隨伺服器 False
+        cog._get_guild_cfg = lambda gid: {
+            "is_enabled": True,
+            "model": "auto",
+            "system_instruction": "預設人設",
+            "channel_id": None,
+            "temperature": 0.7,
+            "max_tokens": 1000,
+            "use_container": False,
+        }
+        inter_override_true = make_fake_interaction(member, guild, ch, bot)
+        run_coro(cog.ai_command.callback(cog, inter_override_true, "hi", use_container=True))
+
+        msg_ch = make_fake_channel(44409, "ai-chat", guild)
+        msg_ch.typing = lambda: SimpleNamespace(
+            __aenter__=AsyncMock(return_value=None),
+            __aexit__=AsyncMock(return_value=False),
+        )
+        fake_mention_msg = SimpleNamespace(
+            id=70200,
+            author=member,
+            guild=guild,
+            channel=msg_ch,
+            content=f"<@{bot.user.id}> 你好",
+            clean_content="你好",
+            mentions=[bot.user],
+            attachments=[],
+            reference=None,
+            flags=SimpleNamespace(forwarded=False),
+            message_snapshots=[],
+        )
+        run_coro(cog.on_message(fake_mention_msg))
+
+    check(
+        captured_turn_uc == [
+            (True, False),
+            (True, True),
+            (True, True),
+            (False, False),
+        ],
+        "/ai 可單次臨時覆蓋 use_container（留空跟隨伺服器），@機器人則一律依伺服器設定決定",
+    )
+
+
 def main():
     test_application_emojis_and_bot_steal()
     test_llm_router_tool_calling()
@@ -4445,6 +5758,8 @@ def main():
     test_free_web_search_service_and_ai_tool()
     test_ai_deprecation_guard_memory_epoch_and_router_stability()
     test_ai_sticky_bump_and_memory_optimizations()
+    test_image_generation_service_and_ai_tool()
+    test_use_container_setting_and_plain_mode()
 
     total = len(PASS) + len(FAIL)
     print(f"\n共 {total} 項測試：{len(PASS)} 通過，{len(FAIL)} 失敗")
