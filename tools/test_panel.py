@@ -4170,6 +4170,22 @@ def test_support_ticket_category_whitelist_and_rate_limit():
         restore()
 
 
+def test_all_pages_use_shared_site_shell():
+    """全站頂部導覽列只能來自 _site_shell.html，避免各頁複製後逐漸漂移。"""
+    import os
+    tpl_dir = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), 'templates')
+    for name in ['index', 'commit', 'login_error', 'privacy', 'terms', 'panel', 'profile', 'docs', 'support', 'profile_404', 'profile_prompt']:
+        src = open(os.path.join(tpl_dir, f'{name}.html'), encoding='utf-8').read()
+        assert "{% include '_site_shell.html' %}" in src, name
+        assert '<header class="site-topbar"' not in src, f'{name} 不可再內嵌頂部導覽列'
+        assert 'id="site-nav-drawer"' not in src, f'{name} 不可再內嵌導覽抽屜'
+
+    client = app.test_client()
+    html = client.get('/api/auth?error=access_denied').get_data(as_text=True)
+    assert "window.location.href='/login?next='" in html
+    assert 'class="topbar-logo"' in html and 'width="32" height="32"' in html
+
+
 def test_support_confirm_modal_layering_and_limits():
     tpl = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), 'templates', 'support.html')
     src = open(tpl, encoding='utf-8').read()
