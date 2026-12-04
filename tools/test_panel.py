@@ -4196,6 +4196,21 @@ def test_panel_form_rules_autocomplete_and_danger():
         assert f'id="{bid}" class="btn btn-clear-setting danger"' in html, bid
 
 
+def test_bot_default_ai_ranges_match_guild_ranges():
+    import cogs.database as db
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    html = open(_os.path.join(base, 'templates', 'panel.html'), encoding='utf-8').read()
+    assert 'min="0.0" max="1.0"' in html and 'id="bot-default-ai-max-tokens" class="form-control" min="100"' in html
+    _tmp, restore = _phase2_temp_db()
+    try:
+        db.save_bot_default_settings({'ai_temperature': 1.8, 'ai_max_tokens': 120})
+        defs = db.get_bot_default_settings()
+        assert defs['ai_temperature'] == 1.0
+        assert defs['ai_max_tokens'] == 120
+    finally:
+        restore()
+
+
 def test_web_server_loads_dotenv_before_reading_secret_key():
     """main.py 於 import web_server 之後才載入 .env，web_server 須自行先載入，否則密鑰會被誤判為未設定。"""
     base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))

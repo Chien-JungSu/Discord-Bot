@@ -754,12 +754,13 @@ def get_bot_default_settings() -> dict:
             is_enabled = (is_enabled_val == '1' or str(is_enabled_val).lower() == 'true')
             model = raw.get('ai_model', DEFAULT_AI_MODEL)
             instruction = raw.get('ai_instruction', DEFAULT_AI_INSTRUCTION)
+            # 與各伺服器 AI 設定採用相同範圍（溫度 0.0~1.0、Tokens 100~4000），讀取舊資料時一併夾限
             try:
-                temperature = float(raw.get('ai_temperature', DEFAULT_AI_TEMPERATURE))
+                temperature = max(0.0, min(1.0, float(raw.get('ai_temperature', DEFAULT_AI_TEMPERATURE))))
             except (ValueError, TypeError):
                 temperature = DEFAULT_AI_TEMPERATURE
             try:
-                max_tokens = int(raw.get('ai_max_tokens', DEFAULT_AI_MAX_TOKENS))
+                max_tokens = max(100, min(4000, int(raw.get('ai_max_tokens', DEFAULT_AI_MAX_TOKENS))))
             except (ValueError, TypeError):
                 max_tokens = DEFAULT_AI_MAX_TOKENS
 
@@ -787,12 +788,12 @@ def save_bot_default_settings(data: dict, apply_to_all_guilds: bool = False) -> 
             ai_instruction = str(data.get('ai_instruction') if data.get('ai_instruction') is not None else DEFAULT_AI_INSTRUCTION).strip()
 
             try:
-                ai_temp = max(0.0, min(2.0, float(data.get('ai_temperature', DEFAULT_AI_TEMPERATURE))))
+                ai_temp = max(0.0, min(1.0, float(data.get('ai_temperature', DEFAULT_AI_TEMPERATURE))))
             except (ValueError, TypeError):
                 ai_temp = DEFAULT_AI_TEMPERATURE
 
             try:
-                ai_tokens = max(500, min(4000, int(data.get('ai_max_tokens', DEFAULT_AI_MAX_TOKENS))))
+                ai_tokens = max(100, min(4000, int(data.get('ai_max_tokens', DEFAULT_AI_MAX_TOKENS))))
             except (ValueError, TypeError):
                 ai_tokens = DEFAULT_AI_MAX_TOKENS
 
