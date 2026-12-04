@@ -26,6 +26,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 import discord
+from dotenv import load_dotenv
 from flask import Flask, jsonify, redirect, render_template, request, url_for as flask_url_for
 from waitress import serve
 
@@ -62,10 +63,17 @@ app.config['TEMPLATES_AUTO_RELOAD'] = os.environ.get('TEMPLATES_AUTO_RELOAD', 't
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 86400
 
 # Session 密鑰與 Cookie 安全設定（供控制面板 OAuth2 登入與權限管理使用）
+# main.py 於 import 本模組之後才載入 .env，故讀取密鑰等設定前須先自行載入（不覆寫已存在的環境變數）
+load_dotenv(os.path.join(BASE_DIR, '.env'))
 # 未設定密鑰時改用每次啟動隨機產生之密鑰（重啟後需重新登入），絕不使用寫死於原始碼的固定值，避免 Session 遭偽造
 _configured_secret = (os.getenv('FLASK_SECRET_KEY') or os.getenv('SECRET_KEY') or '').strip()
 if not _configured_secret:
-    print('⚠️ [WebServer] 未設定 FLASK_SECRET_KEY，已改用隨機產生的暫時密鑰；重新啟動後所有登入狀態將失效，請於 .env 設定固定密鑰。')
+    _secret_warning = '⚠️ [WebServer] 未設定 FLASK_SECRET_KEY，已改用隨機產生的暫時密鑰；重新啟動後所有登入狀態將失效，請於 .env 設定固定密鑰。'
+    try:
+        print(_secret_warning)
+    except UnicodeEncodeError:
+        # Windows cp950 等主控台無法輸出 emoji 時改輸出 ASCII 版本，避免啟動失敗
+        print('[WebServer] WARNING: FLASK_SECRET_KEY is not set; using a temporary random secret key.')
 app.secret_key = _configured_secret or secrets.token_hex(32)
 app.config['SESSION_COOKIE_NAME'] = 'ji_robot_session'
 app.config['SESSION_COOKIE_HTTPONLY'] = True

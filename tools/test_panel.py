@@ -4168,3 +4168,13 @@ def test_support_ticket_category_whitelist_and_rate_limit():
     finally:
         profile_bp_mod._rate_limit_hits.clear()
         restore()
+
+
+def test_web_server_loads_dotenv_before_reading_secret_key():
+    """main.py 於 import web_server 之後才載入 .env，web_server 須自行先載入，否則密鑰會被誤判為未設定。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    src = open(_os.path.join(base, 'cogs', 'web_server.py'), encoding='utf-8').read()
+    load_pos = src.find("load_dotenv(os.path.join(BASE_DIR, '.env'))")
+    secret_pos = src.find("_configured_secret = ")
+    assert 0 <= load_pos < secret_pos
+    assert 'except UnicodeEncodeError' in src
