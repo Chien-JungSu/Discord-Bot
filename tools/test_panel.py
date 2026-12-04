@@ -3986,6 +3986,39 @@ def test_oauth_callback_requires_matching_state():
         assert 'user' not in sess
 
 
+def test_settings_api_rejects_ids_from_other_guilds():
+    """機器人在線時，頻道與身分組 ID 必須屬於目標伺服器。"""
+    from types import SimpleNamespace
+
+    _tmp, restore = _phase2_temp_db()
+    orig_bot = app.config.get('BOT')
+    try:
+        gid = '222222222222222222'
+        own_channel = SimpleNamespace(id=500000000000000001)
+        fake_guild = SimpleNamespace(
+            id=int(gid),
+            get_channel=lambda cid: own_channel if int(cid) == own_channel.id else None,
+            get_role=lambda rid: None,
+        )
+        app.config['BOT'] = SimpleNamespace(
+            guilds=[fake_guild],
+            get_guild=lambda g: fake_guild if int(g) == int(gid) else None,
+            get_cog=lambda name: None,
+        )
+        client = app.test_client()
+        client.get('/api/auth/dev-login?role=admin')
+
+        res = client.post(f'/api/panel/guild/{gid}/music', json={'music_channel_id': '999999999999999999'})
+        assert res.status_code == 400 and '不屬於此伺服器' in res.get_json()['message']
+        res = client.post(f'/api/panel/guild/{gid}/music', json={'music_channel_id': str(own_channel.id)})
+        assert res.status_code == 200
+        res = client.post(f'/api/panel/guild/{gid}/welcome', json={'auto_role_id': '123456789012345678'})
+        assert res.status_code == 400
+    finally:
+        app.config['BOT'] = orig_bot
+        restore()
+
+
 def test_reaction_role_validation_blocks_privilege_escalation():
     """表符身分組不可設定 @everyone、整合身分組，或位階不低於機器人／操作者最高身分組的身分組；
     且頻道查詢不得取得其他伺服器的頻道。"""

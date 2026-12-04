@@ -885,6 +885,39 @@ def get_guild_data(guild_id: str):
     })
 
 
+def _parse_optional_snowflake(raw: Any, label: str) -> Optional[int]:
+    """解析選填之 Discord ID（頻道／身分組／規則等）：空值回傳 None，格式錯誤拋出帶繁中說明的 ValueError。"""
+    if raw is None or raw == '' or raw is False:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    if not text.isdigit() or len(text) > 20:
+        raise ValueError(f'{label}格式無效')
+    return int(text)
+
+
+def _check_ids_belong_to_guild(
+    guild_id: str,
+    channel_ids: tuple = (),
+    role_ids: tuple = (),
+) -> Optional[str]:
+    """確認頻道與身分組 ID 皆屬於指定伺服器，避免寫入其他伺服器的 ID。
+
+    機器人離線或未快取該伺服器（單機測試）時略過檢查並回傳 None；不符時回傳錯誤訊息。
+    """
+    guild_obj = _get_live_guild(guild_id)
+    if guild_obj is None:
+        return None
+    for cid in channel_ids:
+        if cid is not None and guild_obj.get_channel(int(cid)) is None:
+            return f'❌ 頻道 ID {cid} 不屬於此伺服器'
+    for rid in role_ids:
+        if rid is not None and guild_obj.get_role(int(rid)) is None:
+            return f'❌ 身分組 ID {rid} 不屬於此伺服器'
+    return None
+
+
 @panel_bp.route('/api/panel/guild/<guild_id>/ai', methods=['POST'])
 def save_guild_ai(guild_id: str):
     """儲存或重設伺服器的 AI 智慧助手與人設配置 (OpenRouter)。"""
@@ -924,7 +957,13 @@ def save_guild_ai(guild_id: str):
     )
     model = str(payload.get('model') or '').strip()
     instruction = payload.get('instruction')
-    channel_id = payload.get('channel_id')
+    try:
+        channel_id = _parse_optional_snowflake(payload.get('channel_id'), 'AI 對話頻道')
+    except ValueError as exc:
+        return jsonify({'status': 'error', 'message': f'❌ {exc}'}), 400
+    ids_error = _check_ids_belong_to_guild(guild_id, channel_ids=(channel_id,))
+    if ids_error:
+        return jsonify({'status': 'error', 'message': ids_error}), 400
     temperature = payload.get('temperature')
     max_tokens = payload.get('max_tokens')
 
@@ -983,16 +1022,27 @@ def save_guild_welcome(guild_id: str):
             save_welcome_settings(all_data)
         return jsonify({'status': 'ok', 'message': '歡迎訊息設定已停用並清除'})
 
-    welcome_channel_id = payload.get('welcome_channel_id')
-    rules_channel_id = payload.get('rules_channel_id')
-    role_channel_id = payload.get('role_channel_id')
-    auto_role_id = payload.get('auto_role_id')
+    try:
+        welcome_channel_id = _parse_optional_snowflake(payload.get('welcome_channel_id'), '歡迎頻道')
+        rules_channel_id = _parse_optional_snowflake(payload.get('rules_channel_id'), '規則頻道')
+        role_channel_id = _parse_optional_snowflake(payload.get('role_channel_id'), '身分組領取頻道')
+        auto_role_id = _parse_optional_snowflake(payload.get('auto_role_id'), '自動身分組')
+    except ValueError as exc:
+        return jsonify({'status': 'error', 'message': f'❌ {exc}'}), 400
+
+    ids_error = _check_ids_belong_to_guild(
+        guild_id,
+        channel_ids=(welcome_channel_id, rules_channel_id, role_channel_id),
+        role_ids=(auto_role_id,),
+    )
+    if ids_error:
+        return jsonify({'status': 'error', 'message': ids_error}), 400
 
     all_data[str(guild_id)] = {
-        'welcome_channel_id': int(welcome_channel_id) if welcome_channel_id else None,
-        'rules_channel_id': int(rules_channel_id) if rules_channel_id else None,
-        'role_channel_id': int(role_channel_id) if role_channel_id else None,
-        'auto_role_id': int(auto_role_id) if auto_role_id else None,
+        'welcome_channel_id': welcome_channel_id,
+        'rules_channel_id': rules_channel_id,
+        'role_channel_id': role_channel_id,
+        'auto_role_id': auto_role_id,
     }
     save_welcome_settings(all_data)
     return jsonify({'status': 'ok', 'message': '歡迎訊息設定已成功儲存！'})
@@ -1005,7 +1055,13 @@ def save_guild_music(guild_id: str):
         return jsonify({'status': 'error', 'message': '權限不足'}), 403
 
     payload = request.get_json(silent=True) or {}
-    music_channel_id = payload.get('music_channel_id')
+    try:
+        music_channel_id = _parse_optional_snowflake(payload.get('music_channel_id'), '點歌頻道')
+    except ValueError as exc:
+        return jsonify({'status': 'error', 'message': f'❌ {exc}'}), 400
+    ids_error = _check_ids_belong_to_guild(guild_id, channel_ids=(music_channel_id,))
+    if ids_error:
+        return jsonify({'status': 'error', 'message': ids_error}), 400
 
     all_data = load_music_settings()
     if not music_channel_id:
@@ -1014,7 +1070,7 @@ def save_guild_music(guild_id: str):
             save_music_settings(all_data)
         return jsonify({'status': 'ok', 'message': '專屬點歌頻道已解除綁定（所有文字頻道皆可使用點歌指令）'})
 
-    all_data[str(guild_id)] = {'music_channel_id': int(music_channel_id)}
+    all_data[str(guild_id)] = {'music_channel_id': music_channel_id}
     save_music_settings(all_data)
     return jsonify({'status': 'ok', 'message': '專屬點歌文字頻道已成功設定！'})
 
@@ -2470,18 +2526,26 @@ def save_guild_auto_reply_rule(guild_id: str):
     if not replies:
         return jsonify({'status': 'error', 'message': '至少需要設定一則回覆內容'}), 400
 
+    try:
+        chan_val = _parse_optional_snowflake(channel_id, '生效頻道')
+        rule_id_val = _parse_optional_snowflake(rule_id, '規則 ID')
+    except ValueError as exc:
+        return jsonify({'status': 'error', 'message': f'❌ {exc}'}), 400
+    ids_error = _check_ids_belong_to_guild(guild_id, channel_ids=(chan_val,))
+    if ids_error:
+        return jsonify({'status': 'error', 'message': ids_error}), 400
+
     all_data = load_auto_reply_settings()
     guild_data = all_data.setdefault(str(guild_id), {'rules': []})
     rules = guild_data.setdefault('rules', [])
 
-    chan_val = int(channel_id) if channel_id else None
     scope_val = str(chan_val) if chan_val else 'all'
 
-    if rule_id is not None:
+    if rule_id_val is not None:
         # 修改現有規則
         updated = False
         for r in rules:
-            if r.get('id') == int(rule_id):
+            if str(r.get('id')) == str(rule_id_val):
                 r['name'] = name[:40]
                 r['keywords'] = keywords[:10]
                 r['keyword'] = keywords[0]
@@ -2563,7 +2627,7 @@ def toggle_guild_auto_reply_rule(guild_id: str):
 
     found = None
     for r in rules:
-        if r.get('id') == int(rule_id):
+        if str(r.get('id')) == str(rule_id).strip():
             currently_paused = bool(r.get('is_paused')) or not bool(r.get('enabled', True))
             new_paused = 0 if currently_paused else 1
             r['is_paused'] = new_paused
