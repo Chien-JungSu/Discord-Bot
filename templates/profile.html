@@ -10,7 +10,7 @@
   <meta property="og:type" content="profile" />
   <meta property="og:title" content="{{ profile.display_name }} (@{{ profile.username }}) - 個人主頁" />
   <meta property="og:description" content="{{ profile.bio or '查看我的炙彗JI機器人專屬 Bento Grid 個人名片與社群連動！' }}" />
-  <meta property="og:image" content="{{ profile.avatar_url if profile.avatar_url.startswith('http') else url_for('static', filename='logo.png', _external=True) }}" />
+  <meta property="og:image" content="{{ profile.avatar_url if (profile.avatar_url or '').startswith('http') else url_for('static', filename='logo.png', _external=True) }}" />
   <meta property="og:url" content="{{ canonical_url }}" />
   <meta name="theme-color" content="{{ profile.theme_config.get('glow_color', '#7dd3fc') }}" />
   <meta name="twitter:card" content="summary" />
