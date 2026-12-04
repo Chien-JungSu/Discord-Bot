@@ -10,6 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Bangers&family=BioRhyme:wght@700&family=Cherry+Bomb+One&family=Chicle&family=Courier+Prime:wght@700&family=Grenze+Gotisch:wght@700&family=Modak&family=MuseoModerno:wght@700&family=Pirata+One&family=Pixelify+Sans:wght@700&family=Zilla+Slab:wght@700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/common.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/index.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/panel.css') }}" />
@@ -356,6 +357,10 @@
             <span class="tab-icon">🛡️</span>
             <span>伺服器管理</span>
           </button>
+          <button class="nav-tab" data-tab="tab-bot-profile" type="button">
+            <span class="tab-icon">🎨</span>
+            <span>機器人檔案設定</span>
+          </button>
           <button class="nav-tab" data-tab="tab-commands">
             <span class="tab-icon">📜</span>
             <span>可用指令狀態</span>
@@ -589,6 +594,12 @@
                 <span>啟用 AI 智慧問答功能（包含 <code>/ai</code> 指令、圖片辨識與 <code>@機器人</code> 提及對話）</span>
               </label>
             </div>
+            <div class="form-group checkbox-group">
+              <label class="custom-checkbox-label">
+                <input type="checkbox" id="ai-use-container" checked />
+                <span>使用 Container 卡片格式回覆（關閉則改以一般純文字訊息回覆；<code>/ai</code> 指令可單次臨時覆蓋）</span>
+              </label>
+            </div>
 
             <div class="form-group">
               <label for="select-ai-model">預設免費 AI 引擎 (Multi-Provider LLM)</label>
@@ -728,6 +739,390 @@
                 <div class="empty-rules-hint">載入中...</div>
               </div>
             </section>
+          </div>
+        </div>
+
+        <!-- Tab: 機器人伺服器檔案設定 (Bot Profile) -->
+        <div id="tab-bot-profile" class="tab-pane">
+          <div class="pane-header">
+            <div class="tag">Bot Profile</div>
+            <h2 id="bot-profile-heading">🎨 機器人伺服器檔案設定</h2>
+          </div>
+
+          <div class="bp-cards-stack">
+            <!-- 即時 Discord 外觀預覽主卡片（點擊預覽頭像與橫幅可直接上傳） -->
+            <section id="bot-profile-visual-card" class="rr-card bp-hero-card" aria-label="機器人伺服器檔案即時預覽">
+              <div id="bot-profile-status-badges" class="bot-profile-status-badges" role="status" aria-live="polite"></div>
+
+              <div class="bp-preview-stage">
+                <!-- 左欄：Discord 個人檔案卡片預覽（可點擊或拖曳更換頭像與橫幅） -->
+                <div class="bp-discord-profile-card">
+                  <div
+                    id="bot-profile-banner-preview-box"
+                    class="bp-discord-banner-wrap is-interactive"
+                    role="button"
+                    tabindex="0"
+                    aria-label="點擊或拖曳上傳伺服器橫幅"
+                  >
+                    <img
+                      id="bot-profile-hero-banner"
+                      class="bp-discord-banner-img"
+                      src=""
+                      alt="機器人橫幅預覽"
+                      hidden
+                    />
+                    <span class="bp-media-hover-overlay" aria-hidden="true">📷 更換橫幅</span>
+                    <button
+                      type="button"
+                      id="btn-reset-bot-banner"
+                      class="bp-preview-media-reset"
+                      title="清除伺服器橫幅"
+                      aria-label="清除伺服器橫幅"
+                      hidden
+                    >✕</button>
+                  </div>
+                  <div class="bp-discord-profile-body">
+                    <div
+                      id="bot-profile-avatar-dropzone"
+                      class="bp-discord-avatar-ring is-interactive"
+                      role="button"
+                      tabindex="0"
+                      aria-label="點擊或拖曳上傳伺服器頭像"
+                    >
+                      <img
+                        id="bot-profile-hero-avatar"
+                        class="bp-discord-avatar-img"
+                        src="{{ url_for('static', filename='logo.png') }}"
+                        width="68"
+                        height="68"
+                        alt="機器人頭像預覽"
+                      />
+                      <span class="bp-avatar-hover-overlay" aria-hidden="true">📷</span>
+                      <span class="bp-discord-status-dot" aria-hidden="true"></span>
+                      <button
+                        type="button"
+                        id="btn-reset-bot-avatar"
+                        class="bp-preview-media-reset is-avatar"
+                        title="還原預設頭像"
+                        aria-label="還原預設頭像"
+                        hidden
+                      >✕</button>
+                    </div>
+                    <div class="bp-discord-identity">
+                      <div class="bp-discord-name-line">
+                        <span id="bot-profile-name-preview-text" class="bp-discord-display-name">炙彗JI器人</span>
+                        <span class="bp-discord-app-tag">APP</span>
+                      </div>
+                      <div id="bot-profile-hero-handle" class="bp-discord-handle">@JiRobot</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 右欄：Discord 聊天室訊息與成員名單預覽 -->
+                <div class="bp-discord-context-stack">
+                  <div class="bp-discord-chat-box">
+                    <div class="bp-preview-micro-label">💬 聊天室訊息預覽</div>
+                    <div class="bp-discord-chat-row">
+                      <img
+                        id="bot-profile-chat-avatar"
+                        class="bp-discord-chat-avatar"
+                        src="{{ url_for('static', filename='logo.png') }}"
+                        width="40"
+                        height="40"
+                        alt=""
+                      />
+                      <div class="bp-discord-chat-body">
+                        <div class="bp-discord-chat-meta">
+                          <span id="bot-profile-chat-name" class="bp-discord-chat-name">炙彗JI器人</span>
+                          <span class="bp-discord-app-tag">APP</span>
+                          <span class="bp-discord-chat-time">今天 19:45</span>
+                        </div>
+                        <div class="bp-discord-chat-text">哈囉！這是機器人在本伺服器的即時外觀預覽。</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="bp-discord-member-box">
+                    <div class="bp-preview-micro-label">👥 成員名單預覽</div>
+                    <div class="bp-discord-member-row">
+                      <div class="bp-discord-member-avatar-wrap">
+                        <img
+                          id="bot-profile-member-avatar"
+                          class="bp-discord-member-avatar"
+                          src="{{ url_for('static', filename='logo.png') }}"
+                          width="30"
+                          height="30"
+                          alt=""
+                        />
+                        <span class="bp-discord-status-dot is-sm" aria-hidden="true"></span>
+                      </div>
+                      <span id="bot-profile-member-name" class="bp-discord-member-name">炙彗JI器人</span>
+                      <span class="bp-discord-app-tag is-sm">APP</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <form id="form-bot-profile" class="panel-form bp-cards-stack" aria-labelledby="bot-profile-heading" autocomplete="off">
+              <input
+                type="file"
+                id="input-bot-profile-avatar-file"
+                class="visually-hidden"
+                accept="image/png,image/jpeg,image/gif,image/webp"
+              />
+              <input
+                type="file"
+                id="input-bot-profile-banner-file"
+                class="visually-hidden"
+                accept="image/png,image/jpeg,image/gif,image/webp"
+              />
+
+              <!-- Card 1: 名稱與精簡 Gg 字體預覽格 -->
+              <fieldset class="rr-card bp-card bot-profile-fieldset">
+                <legend class="visually-hidden">名稱與字體</legend>
+                <div class="rr-card-header">
+                  <div class="rr-meta-group">
+                    <span class="bp-card-title">🏷️ 伺服器名稱與字體</span>
+                    <span id="bot-profile-nick-meta" class="rr-meta-pill">0 / 32 字元</span>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="input-bot-profile-nick">伺服器暱稱</label>
+                  <input
+                    type="text"
+                    id="input-bot-profile-nick"
+                    name="raw_nickname"
+                    class="form-control"
+                    maxlength="32"
+                    autocomplete="off"
+                    spellcheck="false"
+                    enterkeyhint="done"
+                    aria-describedby="bot-profile-nick-meta"
+                    placeholder="輸入伺服器專屬暱稱（留空則使用預設名稱）"
+                  />
+                </div>
+
+                <div class="form-group">
+                  <label for="select-bot-profile-font">名稱字體樣式</label>
+                  <select id="select-bot-profile-font" name="name_font" class="visually-hidden" aria-hidden="true" tabindex="-1">
+                    <option value="default">預設字體（gg sans）</option>
+                  </select>
+                  <div id="bot-profile-font-grid" class="bp-font-picker-grid" role="group" aria-label="名稱字體樣式選擇"></div>
+                </div>
+              </fieldset>
+
+              <!-- Card 2: 名稱顏色模式與互動式色譜 -->
+              <fieldset class="rr-card bp-card bot-profile-fieldset">
+                <legend class="visually-hidden">名稱顏色</legend>
+                <div class="rr-card-header">
+                  <div class="rr-meta-group">
+                    <span class="bp-card-title">🎨 機器人名稱顏色</span>
+                    <span id="bot-profile-color-header-pill" class="rr-meta-pill">
+                      <span id="bot-profile-color-header-dot" class="rr-role-dot" style="background: #94a3b8;"></span>
+                      <span id="bot-profile-color-header-text">預設無色</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div class="bot-color-mode-grid" role="radiogroup" aria-label="名稱顏色效果">
+                  <div class="bot-color-mode-item">
+                    <input
+                      type="radio"
+                      id="bot-color-mode-solid"
+                      name="bot_profile_color_mode"
+                      value="solid"
+                      class="visually-hidden"
+                      aria-label="單一顏色"
+                    />
+                    <label for="bot-color-mode-solid" class="bot-color-mode-pill" title="單一顏色（Solid）">
+                      <span id="bot-mode-preview-solid" class="bp-mode-name-preview is-solid">Solid</span>
+                    </label>
+                  </div>
+
+                  <div class="bot-color-mode-item">
+                    <input
+                      type="radio"
+                      id="bot-color-mode-gradient"
+                      name="bot_profile_color_mode"
+                      value="gradient"
+                      class="visually-hidden"
+                      aria-label="雙色漸層"
+                    />
+                    <label for="bot-color-mode-gradient" class="bot-color-mode-pill" title="雙色漸層（Gradient）">
+                      <span id="bot-mode-preview-gradient" class="bp-mode-name-preview is-gradient">Gradient</span>
+                    </label>
+                  </div>
+
+                  <div class="bot-color-mode-item">
+                    <input
+                      type="radio"
+                      id="bot-color-mode-neon"
+                      name="bot_profile_color_mode"
+                      value="neon"
+                      class="visually-hidden"
+                      aria-label="霓虹光暈"
+                    />
+                    <label for="bot-color-mode-neon" class="bot-color-mode-pill" title="霓虹光暈（Neon）">
+                      <span id="bot-mode-preview-neon" class="bp-mode-name-preview is-neon">Neon</span>
+                    </label>
+                  </div>
+
+                  <div class="bot-color-mode-item">
+                    <input
+                      type="radio"
+                      id="bot-color-mode-toon"
+                      name="bot_profile_color_mode"
+                      value="toon"
+                      class="visually-hidden"
+                      aria-label="卡通描邊"
+                    />
+                    <label for="bot-color-mode-toon" class="bot-color-mode-pill" title="卡通描邊（Toon）">
+                      <span id="bot-mode-preview-toon" class="bp-mode-name-preview is-toon">Toon</span>
+                    </label>
+                  </div>
+
+                  <div class="bot-color-mode-item">
+                    <input
+                      type="radio"
+                      id="bot-color-mode-pop"
+                      name="bot_profile_color_mode"
+                      value="pop"
+                      class="visually-hidden"
+                      aria-label="立體陰影"
+                    />
+                    <label for="bot-color-mode-pop" class="bot-color-mode-pill" title="立體陰影（Pop）">
+                      <span id="bot-mode-preview-pop" class="bp-mode-name-preview is-pop">Pop</span>
+                    </label>
+                  </div>
+
+                  <div class="bot-color-mode-item">
+                    <input
+                      type="radio"
+                      id="bot-color-mode-glow"
+                      name="bot_profile_color_mode"
+                      value="glow"
+                      class="visually-hidden"
+                      aria-label="柔光發亮"
+                    />
+                    <label for="bot-color-mode-glow" class="bot-color-mode-pill" title="柔光發亮（Glow）">
+                      <span id="bot-mode-preview-glow" class="bp-mode-name-preview is-glow">Glow</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div id="bot-profile-color-inputs" class="rr-add-pair-box bot-profile-color-inputs" hidden>
+                  <div id="bp-gradient-stop-tabs" class="bp-gradient-stop-tabs" role="group" aria-label="漸層色票編輯對象" hidden>
+                    <button type="button" id="bp-stop-btn-primary" class="bp-gradient-stop-btn is-active" aria-pressed="true">
+                      <span id="bp-stop-dot-primary" class="bp-stop-dot" style="background: #38bdf8;"></span>
+                      <span>主要顏色</span>
+                    </button>
+                    <button type="button" id="bp-stop-btn-secondary" class="bp-gradient-stop-btn" aria-pressed="false">
+                      <span id="bp-stop-dot-secondary" class="bp-stop-dot" style="background: #a855f7;"></span>
+                      <span>次要顏色</span>
+                    </button>
+                  </div>
+
+                  <!-- 互動式 2D 色彩光譜＋色相條 -->
+                  <div class="bp-color-spectrum-wrap">
+                    <div
+                      id="bp-color-sv-pad"
+                      class="bp-color-sv-pad"
+                      role="application"
+                      aria-label="色彩飽和度與明度選擇區"
+                    >
+                      <div id="bp-color-sv-cursor" class="bp-color-sv-cursor"></div>
+                    </div>
+                    <div class="bp-color-hue-row">
+                      <button
+                        type="button"
+                        id="btn-bot-color-eyedropper"
+                        class="bp-eyedropper-btn"
+                        title="從頁面吸取顏色"
+                        aria-label="從頁面吸取顏色"
+                      >
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="m2 22 1-1h3l9-9" />
+                          <path d="M3 21v-3l9-9" />
+                          <path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z" />
+                        </svg>
+                      </button>
+                      <div
+                        id="bp-color-hue-bar"
+                        class="bp-color-hue-bar"
+                        role="slider"
+                        tabindex="0"
+                        aria-label="色相滑桿"
+                        aria-valuemin="0"
+                        aria-valuemax="360"
+                        aria-valuenow="199"
+                      >
+                        <div id="bp-color-hue-thumb" class="bp-color-hue-thumb"></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="bot-profile-color-row">
+                    <div class="form-group">
+                      <label for="input-bot-profile-primary-hex">主要顏色</label>
+                      <input
+                        type="text"
+                        id="input-bot-profile-primary-hex"
+                        name="primary_color"
+                        class="form-control bot-profile-hex-input"
+                        maxlength="7"
+                        autocomplete="off"
+                        autocorrect="off"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        pattern="^#[0-9a-fA-F]{6}$"
+                        placeholder="#38bdf8"
+                      />
+                    </div>
+
+                    <div id="bot-profile-secondary-color-group" class="form-group" hidden>
+                      <label for="input-bot-profile-secondary-hex">次要顏色</label>
+                      <input
+                        type="text"
+                        id="input-bot-profile-secondary-hex"
+                        name="secondary_color"
+                        class="form-control bot-profile-hex-input"
+                        maxlength="7"
+                        autocomplete="off"
+                        autocorrect="off"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        pattern="^#[0-9a-fA-F]{6}$"
+                        placeholder="#a855f7"
+                      />
+                    </div>
+                  </div>
+
+                  <div id="bot-profile-color-swatches" class="bot-profile-color-swatches" role="group" aria-label="預設推薦色票">
+                    <button type="button" class="bot-color-swatch" data-color="#38bdf8" style="background: #38bdf8;" aria-label="套用天藍色 #38bdf8" aria-pressed="false"></button>
+                    <button type="button" class="bot-color-swatch" data-color="#5865f2" style="background: #5865f2;" aria-label="套用 Discord 藍紫 #5865f2" aria-pressed="false"></button>
+                    <button type="button" class="bot-color-swatch" data-color="#818cf8" style="background: #818cf8;" aria-label="套用靛藍色 #818cf8" aria-pressed="false"></button>
+                    <button type="button" class="bot-color-swatch" data-color="#a855f7" style="background: #a855f7;" aria-label="套用紫羅蘭 #a855f7" aria-pressed="false"></button>
+                    <button type="button" class="bot-color-swatch" data-color="#f472b6" style="background: #f472b6;" aria-label="套用櫻花粉 #f472b6" aria-pressed="false"></button>
+                    <button type="button" class="bot-color-swatch" data-color="#fb7185" style="background: #fb7185;" aria-label="套用珊瑚紅 #fb7185" aria-pressed="false"></button>
+                    <button type="button" class="bot-color-swatch" data-color="#f59e0b" style="background: #f59e0b;" aria-label="套用琥珀金 #f59e0b" aria-pressed="false"></button>
+                    <button type="button" class="bot-color-swatch" data-color="#34d399" style="background: #34d399;" aria-label="套用翡翠綠 #34d399" aria-pressed="false"></button>
+                    <button type="button" class="bot-color-swatch" data-color="#2dd4bf" style="background: #2dd4bf;" aria-label="套用碧綠色 #2dd4bf" aria-pressed="false"></button>
+                    <button type="button" class="bot-color-swatch" data-color="#e2e8f0" style="background: #e2e8f0;" aria-label="套用星光銀 #e2e8f0" aria-pressed="false"></button>
+                  </div>
+                </div>
+              </fieldset>
+
+              <div class="form-actions">
+                <button type="submit" id="btn-save-bot-profile" class="btn btn-save-setting">
+                  <span>儲存設定</span>
+                </button>
+                <button type="button" id="btn-reset-bot-profile" class="btn btn-clear-setting danger">
+                  <span>重設全部檔案</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
 

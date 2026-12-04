@@ -15,6 +15,7 @@
   let currentCommands = [];
   let currentReactionRoles = [];
   let currentManageData = { msg_history: {}, warnings: [] };
+  let currentBotProfile = null;
   let currentGuildAiAuthorized = true;
 
   // DOM 元素快取
@@ -213,6 +214,7 @@
     music: null,
     ai: null,
     manage: null,
+    botProfile: null,
     ownerEconomy: null,
     ownerBotDefaults: null,
     ownerStatusRotation: null,
@@ -322,7 +324,8 @@
         isFormDirty(fWelcome, savedFormState.welcome) ||
         isFormDirty(fMusic, savedFormState.music) ||
         isFormDirty(fAi, savedFormState.ai) ||
-        isFormDirty(fManageMsg, savedFormState.manage);
+        isFormDirty(fManageMsg, savedFormState.manage) ||
+        isBotProfileDirty();
     }
     setUnsavedBarVisible(dirty);
   }
@@ -335,6 +338,7 @@
     'tab-reaction-roles': 'reaction-roles',
     'tab-ai': 'ai',
     'tab-manage': 'manage',
+    'tab-bot-profile': 'bot-profile',
     'tab-commands': 'commands',
   };
   const SLUG_TO_GUILD_TAB = Object.fromEntries(
@@ -751,9 +755,11 @@
       currentCommands = data.commands || [];
       currentReactionRoles = data.reaction_roles_messages || [];
       currentManageData = data.manage || { msg_history: {}, warnings: [] };
+      currentBotProfile = data.bot_profile || null;
 
       // 1. 填入下拉選單 (歡迎頻道、身分組與管理模組等)
       populateDropdowns(data.welcome, data.music, data.ai, currentManageData);
+      populateBotProfile(currentBotProfile || {});
 
       // 2. 渲染自動回覆規則清單
       renderAutoReplyRules(data.auto_reply_rules || []);
@@ -1132,6 +1138,7 @@
 
     // 填入 AI 智慧助手表單
     const aiEnabled = document.getElementById('ai-enabled');
+    const aiUseContainer = document.getElementById('ai-use-container');
     const aiModelSelect = document.getElementById('select-ai-model');
     const aiCustomWrap = document.getElementById('ai-custom-model-wrap');
     const aiCustomInput = document.getElementById('ai-custom-model-input');
@@ -1140,6 +1147,7 @@
     const aiTokens = document.getElementById('ai-max-tokens');
 
     if (aiEnabled) aiEnabled.checked = aiCfg.is_enabled !== false;
+    if (aiUseContainer) aiUseContainer.checked = aiCfg.use_container !== false;
     if (aiModelSelect) {
       const presetModels = Array.from(aiModelSelect.options)
         .map((opt) => opt.value)
@@ -1359,6 +1367,7 @@
       const payload = {
         action: 'save',
         is_enabled: document.getElementById('ai-enabled').checked,
+        use_container: document.getElementById('ai-use-container')?.checked ?? true,
         model: finalModel,
         channel_id: document.getElementById('select-ai-channel').value || null,
         instruction: document.getElementById('ai-instruction').value,
@@ -1410,6 +1419,8 @@
             if (res.ok && data.ai) {
               const ai = data.ai;
               document.getElementById('ai-enabled').checked = ai.is_enabled;
+              const chkUseContainer = document.getElementById('ai-use-container');
+              if (chkUseContainer) chkUseContainer.checked = ai.use_container !== false;
               document.getElementById('select-ai-model').value = ai.model || 'auto';
               if (aiCustomWrap) aiCustomWrap.style.display = 'none';
               document.getElementById('select-ai-channel').value = ai.channel_id || '';
@@ -1839,6 +1850,1122 @@
         loading.dismiss();
         if (submitBtn) submitBtn.disabled = false;
       }
+    });
+  }
+
+  // ---------- 伺服器機器人檔案設定 (Bot Profile Settings) ----------
+  const BOT_PROFILE_MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+  const BOT_PROFILE_ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+  const BOT_PROFILE_COLOR_MODE_IDS = [
+    'bot-color-mode-solid',
+    'bot-color-mode-gradient',
+    'bot-color-mode-neon',
+    'bot-color-mode-toon',
+    'bot-color-mode-pop',
+    'bot-color-mode-glow',
+  ];
+  const BOT_PROFILE_SINGLE_COLOR_MODES = ['solid', 'neon', 'toon', 'pop', 'glow'];
+  const BOT_PROFILE_EFFECT_META = [
+    { id: 'solid', elId: 'bot-mode-preview-solid', label: '單色' },
+    { id: 'gradient', elId: 'bot-mode-preview-gradient', label: '漸層' },
+    { id: 'neon', elId: 'bot-mode-preview-neon', label: '霓虹' },
+    { id: 'toon', elId: 'bot-mode-preview-toon', label: '卡通' },
+    { id: 'pop', elId: 'bot-mode-preview-pop', label: '立體' },
+    { id: 'glow', elId: 'bot-mode-preview-glow', label: '柔光' },
+  ];
+  const BOT_PROFILE_CJK_SANS_FALLBACK = "'Roboto', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif";
+  const BOT_PROFILE_DEFAULT_FONTS = [
+    { id: 'default', discord_id: 11, label: '預設字體（gg sans）', css_family: BOT_PROFILE_CJK_SANS_FALLBACK, sample: 'Gg' },
+    { id: 'bangers', discord_id: 1, label: 'Bangers', css_family: `'Bangers', ${BOT_PROFILE_CJK_SANS_FALLBACK}`, sample: 'Gg' },
+    { id: 'bio_rhyme', discord_id: 2, label: 'BioRhyme', css_family: `'BioRhyme', ${BOT_PROFILE_CJK_SANS_FALLBACK}`, sample: 'Gg' },
+    { id: 'cherry_bomb', discord_id: 3, label: 'Sakura（Cherry Bomb）', css_family: `'Cherry Bomb One', ${BOT_PROFILE_CJK_SANS_FALLBACK}`, sample: 'Gg' },
+    { id: 'chicle', discord_id: 4, label: 'Jellybean（Chicle）', css_family: `'Chicle', ${BOT_PROFILE_CJK_SANS_FALLBACK}`, sample: 'Gg' },
+    { id: 'compagnon', discord_id: 5, label: 'Compagnon', css_family: `'Courier Prime', ${BOT_PROFILE_CJK_SANS_FALLBACK}`, sample: 'Gg' },
+    { id: 'museo_moderno', discord_id: 6, label: 'Modern（MuseoModerno）', css_family: `'MuseoModerno', ${BOT_PROFILE_CJK_SANS_FALLBACK}`, sample: 'Gg' },
+    { id: 'neo_castel', discord_id: 7, label: 'Medieval（Néo-Castel）', css_family: `'Grenze Gotisch', ${BOT_PROFILE_CJK_SANS_FALLBACK}`, sample: 'Gg' },
+    { id: 'pixelify', discord_id: 8, label: '8Bit（Pixelify Sans）', css_family: `'Pixelify Sans', ${BOT_PROFILE_CJK_SANS_FALLBACK}`, sample: 'Gg' },
+    { id: 'ribes', discord_id: 9, label: 'Ribes', css_family: `'Modak', ${BOT_PROFILE_CJK_SANS_FALLBACK}`, sample: 'Gg' },
+    { id: 'sinistre', discord_id: 10, label: 'Vampyre（Sinistre）', css_family: `'Pirata One', ${BOT_PROFILE_CJK_SANS_FALLBACK}`, sample: 'Gg' },
+    { id: 'zilla_slab', discord_id: 12, label: 'Tempo（Zilla Slab）', css_family: `'Zilla Slab', ${BOT_PROFILE_CJK_SANS_FALLBACK}`, sample: 'Gg' },
+  ];
+
+  function applyBotNameFont(text) {
+    return String(text ?? '');
+  }
+
+  function getBotFontCssFamily(fontId) {
+    const fid = String(fontId || 'default').trim().toLowerCase();
+    if (!fid || fid === 'default') return '';
+    const source = (currentBotProfile && Array.isArray(currentBotProfile.fonts) && currentBotProfile.fonts.length > 0)
+      ? currentBotProfile.fonts
+      : BOT_PROFILE_DEFAULT_FONTS;
+    const found = source.find((f) => String(f.id || '').toLowerCase() === fid)
+      || BOT_PROFILE_DEFAULT_FONTS.find((f) => String(f.id || '').toLowerCase() === fid);
+    return found ? String(found.css_family || '') : '';
+  }
+
+  let botProfileMediaDraft = {
+    avatarAction: 'keep',
+    avatarData: '',
+    avatarUrl: '',
+    bannerAction: 'keep',
+    bannerData: '',
+    bannerUrl: '',
+  };
+  let lastFocusedBotColorTarget = 'primary';
+  let isSavingBotProfile = false;
+  let botProfileFontTiles = [];
+  let botColorHsv = { h: 199, s: 0.77, v: 0.97 };
+  let botProfileColorDraft = {
+    single: '#38bdf8',
+    gradPrimary: '#38bdf8',
+    gradSecondary: '#a855f7',
+  };
+
+  function syncActiveInputsToColorDraft() {
+    const mode = getSelectedBotColorMode();
+    const pEl = document.getElementById('input-bot-profile-primary-hex');
+    const sEl = document.getElementById('input-bot-profile-secondary-hex');
+    const pHex = normalizeHexColor(pEl ? pEl.value : '');
+    const sHex = normalizeHexColor(sEl ? sEl.value : '');
+    if (mode === 'gradient') {
+      if (pHex) botProfileColorDraft.gradPrimary = pHex;
+      if (sHex) botProfileColorDraft.gradSecondary = sHex;
+    } else if (BOT_PROFILE_SINGLE_COLOR_MODES.includes(mode)) {
+      if (pHex) botProfileColorDraft.single = pHex;
+    }
+  }
+
+  function normalizeHexColor(raw) {
+    const text = String(raw ?? '').trim().replace(/^#/, '');
+    if (!text) return '';
+    if (!/^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(text)) return null;
+    const expanded = text.length === 3
+      ? text.split('').map((c) => c + c).join('')
+      : text;
+    return `#${expanded.toLowerCase()}`;
+  }
+
+  function hexToHsv(hex) {
+    const norm = normalizeHexColor(hex);
+    if (!norm) return null;
+    const r = parseInt(norm.slice(1, 3), 16) / 255;
+    const g = parseInt(norm.slice(3, 5), 16) / 255;
+    const b = parseInt(norm.slice(5, 7), 16) / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    let h = 0;
+    const s = max === 0 ? 0 : d / max;
+    const v = max;
+    if (d !== 0) {
+      if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+      else if (max === g) h = ((b - r) / d + 2) / 6;
+      else h = ((r - g) / d + 4) / 6;
+    }
+    return { h: h * 360, s, v };
+  }
+
+  function hsvToHex(h, s, v) {
+    const hue = ((Number(h) % 360) + 360) % 360;
+    const sat = Math.max(0, Math.min(1, Number(s)));
+    const val = Math.max(0, Math.min(1, Number(v)));
+    const c = val * sat;
+    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+    const m = val - c;
+    let rp = 0;
+    let gp = 0;
+    let bp = 0;
+    if (hue < 60) {
+      rp = c; gp = x; bp = 0;
+    } else if (hue < 120) {
+      rp = x; gp = c; bp = 0;
+    } else if (hue < 180) {
+      rp = 0; gp = c; bp = x;
+    } else if (hue < 240) {
+      rp = 0; gp = x; bp = c;
+    } else if (hue < 300) {
+      rp = x; gp = 0; bp = c;
+    } else {
+      rp = c; gp = 0; bp = x;
+    }
+    const toHex = (n) => Math.round((n + m) * 255).toString(16).padStart(2, '0');
+    return `#${toHex(rp)}${toHex(gp)}${toHex(bp)}`;
+  }
+
+  function getSelectedBotColorMode() {
+    for (let i = 0; i < BOT_PROFILE_COLOR_MODE_IDS.length; i += 1) {
+      const el = document.getElementById(BOT_PROFILE_COLOR_MODE_IDS[i]);
+      if (el && el.checked) return String(el.value || 'default');
+    }
+    return 'default';
+  }
+
+  function setSelectedBotColorMode(mode) {
+    const targetMode = String(mode || 'default');
+    BOT_PROFILE_COLOR_MODE_IDS.forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.checked = (String(el.value) === targetMode);
+    });
+  }
+
+  function getBotProfileSnapshot() {
+    const nickEl = document.getElementById('input-bot-profile-nick');
+    const fontEl = document.getElementById('select-bot-profile-font');
+    const primaryHexEl = document.getElementById('input-bot-profile-primary-hex');
+    const secondaryHexEl = document.getElementById('input-bot-profile-secondary-hex');
+    return {
+      raw_nickname: nickEl ? String(nickEl.value ?? '') : '',
+      name_font: fontEl ? String(fontEl.value || 'default') : 'default',
+      color_mode: getSelectedBotColorMode(),
+      primary_color: primaryHexEl ? String(primaryHexEl.value ?? '').trim().toLowerCase() : '',
+      secondary_color: secondaryHexEl ? String(secondaryHexEl.value ?? '').trim().toLowerCase() : '',
+      avatarAction: botProfileMediaDraft.avatarAction,
+      avatarData: botProfileMediaDraft.avatarData,
+      avatarUrl: botProfileMediaDraft.avatarUrl,
+      bannerAction: botProfileMediaDraft.bannerAction,
+      bannerData: botProfileMediaDraft.bannerData,
+      bannerUrl: botProfileMediaDraft.bannerUrl,
+    };
+  }
+
+  function isBotProfileDirty() {
+    if (!savedFormState.botProfile) return false;
+    const current = getBotProfileSnapshot();
+    const keys = Object.keys(savedFormState.botProfile);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (current[k] !== savedFormState.botProfile[k]) return true;
+    }
+    return false;
+  }
+
+  function applyPreviewColorStyles(el, mode, c1, c2) {
+    if (!el) return;
+    el.classList.remove('is-gradient', 'is-neon', 'is-toon', 'is-pop', 'is-glow');
+    if (mode === 'gradient') {
+      el.classList.add('is-gradient');
+      el.style.color = '';
+      if (el.style && typeof el.style.setProperty === 'function') {
+        el.style.setProperty('--bot-preview-c1', c1);
+        el.style.setProperty('--bot-preview-c2', c2);
+      }
+    } else if (mode === 'neon' || mode === 'toon' || mode === 'pop' || mode === 'glow') {
+      el.classList.add(`is-${mode}`);
+      el.style.color = '';
+      if (el.style && typeof el.style.setProperty === 'function') {
+        el.style.setProperty('--bot-preview-c1', c1);
+        el.style.setProperty('--bot-preview-c2', c2 || c1);
+      }
+    } else if (mode === 'solid') {
+      el.style.color = c1;
+    } else {
+      el.style.color = '';
+    }
+  }
+
+  function getActiveBotColorHex() {
+    const mode = getSelectedBotColorMode();
+    const useSecondary = mode === 'gradient' && lastFocusedBotColorTarget === 'secondary';
+    const targetEl = document.getElementById(
+      useSecondary ? 'input-bot-profile-secondary-hex' : 'input-bot-profile-primary-hex',
+    );
+    const fallback = useSecondary ? '#a855f7' : '#38bdf8';
+    return normalizeHexColor(targetEl ? targetEl.value : '') || fallback;
+  }
+
+  function renderSpectrumControls() {
+    const svPad = document.getElementById('bp-color-sv-pad');
+    const svCursor = document.getElementById('bp-color-sv-cursor');
+    const hueBar = document.getElementById('bp-color-hue-bar');
+    const hueThumb = document.getElementById('bp-color-hue-thumb');
+    const hueHex = hsvToHex(botColorHsv.h, 1, 1);
+    const curHex = hsvToHex(botColorHsv.h, botColorHsv.s, botColorHsv.v);
+
+    if (svPad && svPad.style && typeof svPad.style.setProperty === 'function') {
+      svPad.style.setProperty('--bp-hue-color', hueHex);
+    }
+    if (svCursor && svCursor.style) {
+      svCursor.style.left = `${Math.max(0, Math.min(100, botColorHsv.s * 100)).toFixed(2)}%`;
+      svCursor.style.top = `${Math.max(0, Math.min(100, (1 - botColorHsv.v) * 100)).toFixed(2)}%`;
+      svCursor.style.backgroundColor = curHex;
+    }
+    if (hueBar) {
+      hueBar.setAttribute('aria-valuenow', String(Math.round(botColorHsv.h)));
+    }
+    if (hueThumb && hueThumb.style) {
+      hueThumb.style.left = `${Math.max(0, Math.min(100, (botColorHsv.h / 360) * 100)).toFixed(2)}%`;
+    }
+  }
+
+  function syncSpectrumFromActiveHex() {
+    const hex = getActiveBotColorHex();
+    const parsed = hexToHsv(hex);
+    if (parsed) {
+      botColorHsv = {
+        h: parsed.s > 0.001 && parsed.v > 0.001 ? parsed.h : botColorHsv.h,
+        s: parsed.s,
+        v: parsed.v,
+      };
+    }
+    renderSpectrumControls();
+  }
+
+  function syncHsvToActiveHex() {
+    const mode = getSelectedBotColorMode();
+    const useSecondary = mode === 'gradient' && lastFocusedBotColorTarget === 'secondary';
+    const targetEl = document.getElementById(
+      useSecondary ? 'input-bot-profile-secondary-hex' : 'input-bot-profile-primary-hex',
+    );
+    const hex = hsvToHex(botColorHsv.h, botColorHsv.s, botColorHsv.v);
+    if (targetEl) {
+      targetEl.value = hex;
+      targetEl.removeAttribute('aria-invalid');
+    }
+    syncActiveInputsToColorDraft();
+    renderSpectrumControls();
+    updateBotProfileNamePreview();
+    checkUnsavedChanges();
+  }
+
+  function renderGradientStopTabs() {
+    const mode = getSelectedBotColorMode();
+    const tabsWrap = document.getElementById('bp-gradient-stop-tabs');
+    const pBtn = document.getElementById('bp-stop-btn-primary');
+    const sBtn = document.getElementById('bp-stop-btn-secondary');
+    const pDot = document.getElementById('bp-stop-dot-primary');
+    const sDot = document.getElementById('bp-stop-dot-secondary');
+    const pHexEl = document.getElementById('input-bot-profile-primary-hex');
+    const sHexEl = document.getElementById('input-bot-profile-secondary-hex');
+
+    if (tabsWrap) {
+      tabsWrap.hidden = (mode !== 'gradient');
+    }
+    const isSecondary = mode === 'gradient' && lastFocusedBotColorTarget === 'secondary';
+    if (pBtn) {
+      pBtn.classList.toggle('is-active', !isSecondary);
+      pBtn.setAttribute('aria-pressed', isSecondary ? 'false' : 'true');
+    }
+    if (sBtn) {
+      sBtn.classList.toggle('is-active', isSecondary);
+      sBtn.setAttribute('aria-pressed', isSecondary ? 'true' : 'false');
+    }
+    const c1 = normalizeHexColor(pHexEl ? pHexEl.value : '') || '#38bdf8';
+    const c2 = normalizeHexColor(sHexEl ? sHexEl.value : '') || '#a855f7';
+    if (pDot) pDot.style.background = c1;
+    if (sDot) sDot.style.background = c2;
+  }
+
+  function updateBotProfileFontGridState() {
+    const fontEl = document.getElementById('select-bot-profile-font');
+    const activeFont = fontEl ? String(fontEl.value || 'default') : 'default';
+
+    botProfileFontTiles.forEach((tile) => {
+      const selected = tile.id === activeFont;
+      tile.btn.classList.toggle('is-selected', selected);
+      tile.btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    });
+  }
+
+  function renderBotProfileFontGrid(fontsList) {
+    const gridEl = document.getElementById('bot-profile-font-grid');
+    if (!gridEl) return;
+    const list = Array.isArray(fontsList) && fontsList.length > 0 ? fontsList : BOT_PROFILE_DEFAULT_FONTS;
+    gridEl.innerHTML = '';
+    botProfileFontTiles = [];
+
+    const frag = document.createDocumentFragment();
+    list.forEach((f) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bp-font-tile';
+      btn.setAttribute('data-font-id', f.id);
+      btn.setAttribute('aria-pressed', 'false');
+      btn.setAttribute('aria-label', f.label || f.id);
+      btn.title = f.label || f.id;
+
+      const sampleSpan = document.createElement('span');
+      sampleSpan.className = 'bp-font-tile-sample';
+      sampleSpan.textContent = f.sample || 'Gg';
+      if (sampleSpan.style) {
+        sampleSpan.style.fontFamily = f.css_family || '';
+      }
+
+      btn.appendChild(sampleSpan);
+
+      btn.addEventListener('click', () => {
+        const fontEl = document.getElementById('select-bot-profile-font');
+        if (fontEl) fontEl.value = f.id;
+        updateBotProfileNamePreview();
+        checkUnsavedChanges();
+      });
+
+      frag.appendChild(btn);
+      botProfileFontTiles.push({ id: f.id, btn, sampleEl: sampleSpan });
+    });
+    gridEl.appendChild(frag);
+    updateBotProfileFontGridState();
+  }
+
+  function renderBotProfileStatusBadges(cfg = {}) {
+    const container = document.getElementById('bot-profile-status-badges');
+    if (!container) return;
+    const badges = [];
+    if (cfg.bot_in_guild === false) {
+      badges.push('<span class="rr-meta-pill bp-warn-pill">⚠️ 機器人尚未加入此伺服器</span>');
+    } else if (cfg.can_change_nick === false) {
+      badges.push('<span class="rr-meta-pill bp-warn-pill">⚠️ 缺少「更改暱稱」權限</span>');
+    }
+    container.innerHTML = badges.join('');
+  }
+
+  function updateBotProfileColorControlsVisibility() {
+    const mode = getSelectedBotColorMode();
+    const inputsBox = document.getElementById('bot-profile-color-inputs');
+    const secGroup = document.getElementById('bot-profile-secondary-color-group');
+    if (inputsBox) {
+      inputsBox.hidden = (mode === 'default');
+    }
+    if (secGroup) {
+      secGroup.hidden = (mode !== 'gradient');
+    }
+    if (mode !== 'gradient') {
+      lastFocusedBotColorTarget = 'primary';
+    }
+    renderGradientStopTabs();
+    syncSpectrumFromActiveHex();
+    renderBotProfileStatusBadges(currentBotProfile || {});
+  }
+
+  function updateBotProfileNamePreview() {
+    const nickEl = document.getElementById('input-bot-profile-nick');
+    const fontEl = document.getElementById('select-bot-profile-font');
+    const previewEl = document.getElementById('bot-profile-name-preview-text');
+    const chatNameEl = document.getElementById('bot-profile-chat-name');
+    const memberNameEl = document.getElementById('bot-profile-member-name');
+    const heroHandleEl = document.getElementById('bot-profile-hero-handle');
+    const metaEl = document.getElementById('bot-profile-nick-meta');
+    const headerColorDot = document.getElementById('bot-profile-color-header-dot');
+    const headerColorText = document.getElementById('bot-profile-color-header-text');
+    const primaryHexEl = document.getElementById('input-bot-profile-primary-hex');
+    const secondaryHexEl = document.getElementById('input-bot-profile-secondary-hex');
+
+    const rawNick = nickEl ? String(nickEl.value ?? '').trim() : '';
+    const fontId = fontEl ? String(fontEl.value || 'default') : 'default';
+    const fallbackName = (currentBotProfile && currentBotProfile.bot_display_name) || '炙彗JI器人';
+    const displayText = rawNick || fallbackName;
+    const styledLen = Array.from(rawNick).length;
+    const fontFamily = getBotFontCssFamily(fontId);
+
+    if (metaEl) {
+      metaEl.textContent = `${styledLen} / 32 字元`;
+      metaEl.style.color = styledLen > 32 ? '#f87171' : '';
+    }
+
+    if (heroHandleEl) {
+      const uname = (currentBotProfile && currentBotProfile.bot_username) || 'JiRobot';
+      heroHandleEl.textContent = `@${uname}`;
+    }
+
+    const mode = getSelectedBotColorMode();
+    const singleHex = botProfileColorDraft.single || '#38bdf8';
+    const gradC1 = botProfileColorDraft.gradPrimary || '#38bdf8';
+    const gradC2 = botProfileColorDraft.gradSecondary || '#a855f7';
+    const c1 = mode === 'gradient'
+      ? (normalizeHexColor(primaryHexEl ? primaryHexEl.value : '') || gradC1)
+      : (normalizeHexColor(primaryHexEl ? primaryHexEl.value : '') || singleHex);
+    const c2 = normalizeHexColor(secondaryHexEl ? secondaryHexEl.value : '') || gradC2;
+
+    [previewEl, chatNameEl, memberNameEl].forEach((el) => {
+      if (!el) return;
+      el.textContent = displayText;
+      if (el.style) el.style.fontFamily = fontFamily;
+      applyPreviewColorStyles(el, mode, c1, c2);
+    });
+
+    let colorDesc = '預設無色';
+    let dotBg = '#94a3b8';
+    if (mode === 'gradient') {
+      colorDesc = `漸層 ${c1} → ${c2}`;
+      dotBg = `linear-gradient(135deg, ${c1}, ${c2})`;
+    } else if (BOT_PROFILE_SINGLE_COLOR_MODES.includes(mode)) {
+      const meta = BOT_PROFILE_EFFECT_META.find((item) => item.id === mode);
+      colorDesc = `${meta ? meta.label : mode} ${c1}`;
+      dotBg = c1;
+    }
+
+    if (headerColorDot) headerColorDot.style.background = dotBg;
+    if (headerColorText) headerColorText.textContent = colorDesc;
+
+    const swatchesWrap = document.getElementById('bot-profile-color-swatches');
+    if (swatchesWrap && typeof swatchesWrap.querySelectorAll === 'function') {
+      const activeSwatchHex = (mode === 'gradient' && lastFocusedBotColorTarget === 'secondary') ? c2 : c1;
+      swatchesWrap.querySelectorAll('.bot-color-swatch').forEach((btn) => {
+        const swHex = normalizeHexColor(btn.getAttribute('data-color'));
+        const isMatch = (mode !== 'default') && swHex === activeSwatchHex;
+        btn.classList.toggle('is-selected', isMatch);
+        btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+      });
+    }
+
+    renderGradientStopTabs();
+    updateBotProfileFontGridState();
+  }
+
+  function updateBotProfileMediaPreviews() {
+    const cfg = currentBotProfile || {};
+    const heroAvatar = document.getElementById('bot-profile-hero-avatar');
+    const chatAvatar = document.getElementById('bot-profile-chat-avatar');
+    const memberAvatar = document.getElementById('bot-profile-member-avatar');
+    const heroBanner = document.getElementById('bot-profile-hero-banner');
+    const bannerWrap = document.getElementById('bot-profile-banner-preview-box');
+    const btnResetAv = document.getElementById('btn-reset-bot-avatar');
+    const btnResetBn = document.getElementById('btn-reset-bot-banner');
+
+    const fallbackAvatar = cfg.default_avatar_url || '/static/logo.png';
+    let resolvedAvatarSrc = cfg.effective_avatar_url || fallbackAvatar;
+    if (botProfileMediaDraft.avatarAction === 'set') {
+      resolvedAvatarSrc = botProfileMediaDraft.avatarData || fallbackAvatar;
+    } else if (botProfileMediaDraft.avatarAction === 'reset') {
+      resolvedAvatarSrc = fallbackAvatar;
+    }
+
+    [heroAvatar, chatAvatar, memberAvatar].forEach((imgEl) => {
+      if (imgEl) imgEl.src = resolvedAvatarSrc;
+    });
+
+    if (btnResetAv) {
+      const showAvatarReset = botProfileMediaDraft.avatarAction === 'set'
+        || (botProfileMediaDraft.avatarAction === 'keep' && Boolean(cfg.has_custom_avatar));
+      btnResetAv.hidden = !showAvatarReset;
+    }
+
+    let bannerSrc = '';
+    if (botProfileMediaDraft.bannerAction === 'set') {
+      bannerSrc = botProfileMediaDraft.bannerData || '';
+    } else if (botProfileMediaDraft.bannerAction === 'reset') {
+      bannerSrc = cfg.default_banner_url || '';
+    } else {
+      bannerSrc = cfg.effective_banner_url || cfg.default_banner_url || '';
+    }
+
+    if (heroBanner) {
+      if (bannerSrc) {
+        heroBanner.src = bannerSrc;
+        heroBanner.hidden = false;
+      } else {
+        heroBanner.src = '';
+        heroBanner.hidden = true;
+      }
+    }
+    if (bannerWrap && bannerWrap.style) {
+      bannerWrap.style.background = (!bannerSrc && cfg.default_banner_color) ? cfg.default_banner_color : '';
+    }
+
+    if (btnResetBn) {
+      const showBannerReset = botProfileMediaDraft.bannerAction === 'set'
+        || (botProfileMediaDraft.bannerAction === 'keep' && Boolean(cfg.has_custom_banner));
+      btnResetBn.hidden = !showBannerReset;
+    }
+  }
+
+  function applyBotProfileSnapshot(snapshot) {
+    if (!snapshot) return;
+    const nickEl = document.getElementById('input-bot-profile-nick');
+    const fontEl = document.getElementById('select-bot-profile-font');
+    const primaryHexEl = document.getElementById('input-bot-profile-primary-hex');
+    const secondaryHexEl = document.getElementById('input-bot-profile-secondary-hex');
+    const avatarFileEl = document.getElementById('input-bot-profile-avatar-file');
+    const bannerFileEl = document.getElementById('input-bot-profile-banner-file');
+
+    if (nickEl) {
+      nickEl.value = snapshot.raw_nickname || '';
+      nickEl.removeAttribute('aria-invalid');
+    }
+    if (fontEl) fontEl.value = snapshot.name_font || 'default';
+    setSelectedBotColorMode(snapshot.color_mode || 'default');
+
+    const snapMode = snapshot.color_mode || 'default';
+    const snapPrimary = normalizeHexColor(snapshot.primary_color) || '';
+    const snapSecondary = normalizeHexColor(snapshot.secondary_color) || '';
+    botProfileColorDraft = {
+      single: (BOT_PROFILE_SINGLE_COLOR_MODES.includes(snapMode) && snapPrimary) ? snapPrimary : '#38bdf8',
+      gradPrimary: (snapMode === 'gradient' && snapPrimary) ? snapPrimary : '#38bdf8',
+      gradSecondary: (snapMode === 'gradient' && snapSecondary) ? snapSecondary : '#a855f7',
+    };
+
+    if (primaryHexEl) {
+      primaryHexEl.value = snapshot.primary_color || '';
+      primaryHexEl.removeAttribute('aria-invalid');
+    }
+    if (secondaryHexEl) {
+      secondaryHexEl.value = snapshot.secondary_color || '';
+      secondaryHexEl.removeAttribute('aria-invalid');
+    }
+
+    botProfileMediaDraft = {
+      avatarAction: snapshot.avatarAction || 'keep',
+      avatarData: snapshot.avatarData || '',
+      avatarUrl: '',
+      bannerAction: snapshot.bannerAction || 'keep',
+      bannerData: snapshot.bannerData || '',
+      bannerUrl: '',
+    };
+    if (avatarFileEl) avatarFileEl.value = '';
+    if (bannerFileEl) bannerFileEl.value = '';
+
+    lastFocusedBotColorTarget = 'primary';
+    updateBotProfileColorControlsVisibility();
+    updateBotProfileNamePreview();
+    updateBotProfileMediaPreviews();
+  }
+
+  function populateBotProfile(profileCfg = {}) {
+    currentBotProfile = profileCfg || {};
+    const fontEl = document.getElementById('select-bot-profile-font');
+    const fontsList = Array.isArray(currentBotProfile.fonts) && currentBotProfile.fonts.length > 0
+      ? currentBotProfile.fonts
+      : BOT_PROFILE_DEFAULT_FONTS;
+
+    if (fontEl) {
+      fontEl.innerHTML = '';
+      const frag = document.createDocumentFragment();
+      fontsList.forEach((f) => {
+        const opt = document.createElement('option');
+        opt.value = f.id;
+        opt.textContent = f.label || f.id;
+        frag.appendChild(opt);
+      });
+      fontEl.appendChild(frag);
+    }
+
+    renderBotProfileFontGrid(fontsList);
+
+    const colorMode = String(currentBotProfile.color_mode || 'default');
+
+    const initialSnapshot = {
+      raw_nickname: String(currentBotProfile.raw_nickname || ''),
+      name_font: String(currentBotProfile.name_font || 'default'),
+      color_mode: colorMode,
+      primary_color: String(currentBotProfile.primary_color || '').trim().toLowerCase(),
+      secondary_color: String(currentBotProfile.secondary_color || '').trim().toLowerCase(),
+      avatarAction: 'keep',
+      avatarData: '',
+      avatarUrl: '',
+      bannerAction: 'keep',
+      bannerData: '',
+      bannerUrl: '',
+    };
+    applyBotProfileSnapshot(initialSnapshot);
+    savedFormState.botProfile = getBotProfileSnapshot();
+    checkUnsavedChanges();
+  }
+
+  const formBotProfile = document.getElementById('form-bot-profile');
+  const inputBotNick = document.getElementById('input-bot-profile-nick');
+  const selectBotFont = document.getElementById('select-bot-profile-font');
+  const inputBotPrimaryHex = document.getElementById('input-bot-profile-primary-hex');
+  const inputBotSecondaryHex = document.getElementById('input-bot-profile-secondary-hex');
+  const stopBtnPrimary = document.getElementById('bp-stop-btn-primary');
+  const stopBtnSecondary = document.getElementById('bp-stop-btn-secondary');
+  const svPadEl = document.getElementById('bp-color-sv-pad');
+  const hueBarEl = document.getElementById('bp-color-hue-bar');
+  const btnBotColorEyedropper = document.getElementById('btn-bot-color-eyedropper');
+  const inputBotAvatarFile = document.getElementById('input-bot-profile-avatar-file');
+  const btnResetBotAvatar = document.getElementById('btn-reset-bot-avatar');
+  const inputBotBannerFile = document.getElementById('input-bot-profile-banner-file');
+  const btnResetBotBanner = document.getElementById('btn-reset-bot-banner');
+  const btnResetBotProfile = document.getElementById('btn-reset-bot-profile');
+  const avatarDropzoneEl = document.getElementById('bot-profile-avatar-dropzone');
+  const bannerDropzoneEl = document.getElementById('bot-profile-banner-preview-box');
+
+  if (inputBotNick) {
+    inputBotNick.addEventListener('input', () => {
+      inputBotNick.removeAttribute('aria-invalid');
+      updateBotProfileNamePreview();
+      checkUnsavedChanges();
+    });
+  }
+
+  if (selectBotFont) {
+    selectBotFont.addEventListener('change', () => {
+      updateBotProfileNamePreview();
+      checkUnsavedChanges();
+    });
+  }
+
+  BOT_PROFILE_COLOR_MODE_IDS.forEach((id) => {
+    const radioEl = document.getElementById(id);
+    if (!radioEl) return;
+    radioEl.addEventListener('change', () => {
+      if (radioEl.value === 'gradient') {
+        if (inputBotPrimaryHex) {
+          inputBotPrimaryHex.value = botProfileColorDraft.gradPrimary || '#38bdf8';
+          inputBotPrimaryHex.removeAttribute('aria-invalid');
+        }
+        if (inputBotSecondaryHex) {
+          inputBotSecondaryHex.value = botProfileColorDraft.gradSecondary || '#a855f7';
+          inputBotSecondaryHex.removeAttribute('aria-invalid');
+        }
+      } else if (BOT_PROFILE_SINGLE_COLOR_MODES.includes(radioEl.value) && inputBotPrimaryHex) {
+        inputBotPrimaryHex.value = botProfileColorDraft.single || '#38bdf8';
+        inputBotPrimaryHex.removeAttribute('aria-invalid');
+      }
+      updateBotProfileColorControlsVisibility();
+      updateBotProfileNamePreview();
+      checkUnsavedChanges();
+    });
+  });
+
+  [
+    { el: stopBtnPrimary, target: 'primary' },
+    { el: stopBtnSecondary, target: 'secondary' },
+  ].forEach(({ el, target }) => {
+    if (!el) return;
+    el.addEventListener('click', () => {
+      lastFocusedBotColorTarget = target;
+      renderGradientStopTabs();
+      syncSpectrumFromActiveHex();
+      updateBotProfileNamePreview();
+    });
+  });
+
+  function bindBotHexInput(hexEl, targetName) {
+    if (!hexEl) return;
+    hexEl.addEventListener('focus', () => {
+      lastFocusedBotColorTarget = targetName;
+      renderGradientStopTabs();
+      syncSpectrumFromActiveHex();
+      updateBotProfileNamePreview();
+    });
+    hexEl.addEventListener('input', () => {
+      hexEl.removeAttribute('aria-invalid');
+      const normalized = normalizeHexColor(hexEl.value);
+      if (normalized) {
+        syncActiveInputsToColorDraft();
+        syncSpectrumFromActiveHex();
+      }
+      updateBotProfileNamePreview();
+      checkUnsavedChanges();
+    });
+    hexEl.addEventListener('blur', () => {
+      const raw = String(hexEl.value || '').trim();
+      if (!raw) return;
+      const normalized = normalizeHexColor(raw);
+      if (!normalized) {
+        hexEl.setAttribute('aria-invalid', 'true');
+      } else {
+        hexEl.value = normalized;
+        hexEl.removeAttribute('aria-invalid');
+        syncActiveInputsToColorDraft();
+        syncSpectrumFromActiveHex();
+        updateBotProfileNamePreview();
+      }
+    });
+  }
+
+  bindBotHexInput(inputBotPrimaryHex, 'primary');
+  bindBotHexInput(inputBotSecondaryHex, 'secondary');
+
+  if (svPadEl) {
+    let draggingSv = false;
+    const applySvClient = (clientX, clientY) => {
+      if (typeof svPadEl.getBoundingClientRect !== 'function') return;
+      const rect = svPadEl.getBoundingClientRect();
+      if (!rect || !rect.width || !rect.height) return;
+      botColorHsv.s = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      botColorHsv.v = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / rect.height));
+      syncHsvToActiveHex();
+    };
+    svPadEl.addEventListener('pointerdown', (e) => {
+      draggingSv = true;
+      if (typeof svPadEl.setPointerCapture === 'function' && e && e.pointerId !== undefined) {
+        try {
+          svPadEl.setPointerCapture(e.pointerId);
+        } catch (_err) {
+          // 忽略部分模擬環境不支援 pointerId 的例外
+        }
+      }
+      applySvClient(e.clientX, e.clientY);
+    });
+    svPadEl.addEventListener('pointermove', (e) => {
+      if (!draggingSv) return;
+      applySvClient(e.clientX, e.clientY);
+    });
+    svPadEl.addEventListener('pointerup', () => {
+      draggingSv = false;
+    });
+    svPadEl.addEventListener('pointercancel', () => {
+      draggingSv = false;
+    });
+  }
+
+  if (hueBarEl) {
+    let draggingHue = false;
+    const applyHueClient = (clientX) => {
+      if (typeof hueBarEl.getBoundingClientRect !== 'function') return;
+      const rect = hueBarEl.getBoundingClientRect();
+      if (!rect || !rect.width) return;
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      botColorHsv.h = Math.round(ratio * 359);
+      syncHsvToActiveHex();
+    };
+    hueBarEl.addEventListener('pointerdown', (e) => {
+      draggingHue = true;
+      if (typeof hueBarEl.setPointerCapture === 'function' && e && e.pointerId !== undefined) {
+        try {
+          hueBarEl.setPointerCapture(e.pointerId);
+        } catch (_err) {
+          // 忽略部分模擬環境不支援 pointerId 的例外
+        }
+      }
+      applyHueClient(e.clientX);
+    });
+    hueBarEl.addEventListener('pointermove', (e) => {
+      if (!draggingHue) return;
+      applyHueClient(e.clientX);
+    });
+    hueBarEl.addEventListener('pointerup', () => {
+      draggingHue = false;
+    });
+    hueBarEl.addEventListener('pointercancel', () => {
+      draggingHue = false;
+    });
+    hueBarEl.addEventListener('keydown', (e) => {
+      const step = e.shiftKey ? 15 : 5;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        botColorHsv.h = (botColorHsv.h - step + 360) % 360;
+        syncHsvToActiveHex();
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        botColorHsv.h = (botColorHsv.h + step) % 360;
+        syncHsvToActiveHex();
+      }
+    });
+  }
+
+  if (btnBotColorEyedropper) {
+    let isPickingBotColor = false;
+    btnBotColorEyedropper.addEventListener('click', async () => {
+      if (isPickingBotColor) return;
+      if (typeof window === 'undefined' || typeof window.EyeDropper !== 'function') {
+        showToast('目前瀏覽器不支援頁面取色器，請使用 Chrome 或 Edge 桌面版（需 HTTPS 連線）', 'warning');
+        return;
+      }
+      isPickingBotColor = true;
+      btnBotColorEyedropper.disabled = true;
+      btnBotColorEyedropper.classList.add('is-picking');
+      try {
+        const eyeDropper = new window.EyeDropper();
+        const picked = await eyeDropper.open();
+        const hex = normalizeHexColor(picked && picked.sRGBHex);
+        if (hex) {
+          const useSecondary = (getSelectedBotColorMode() === 'gradient' && lastFocusedBotColorTarget === 'secondary');
+          const targetHex = useSecondary ? inputBotSecondaryHex : inputBotPrimaryHex;
+          if (targetHex) {
+            targetHex.value = hex;
+            targetHex.removeAttribute('aria-invalid');
+          }
+          syncActiveInputsToColorDraft();
+          syncSpectrumFromActiveHex();
+          updateBotProfileNamePreview();
+          checkUnsavedChanges();
+        }
+      } catch (err) {
+        if (!err || err.name !== 'AbortError') {
+          showToast('無法開啟頁面取色器，請確認瀏覽器權限或安全連線狀態', 'error');
+        }
+      } finally {
+        isPickingBotColor = false;
+        btnBotColorEyedropper.disabled = false;
+        btnBotColorEyedropper.classList.remove('is-picking');
+      }
+    });
+  }
+
+  const botColorSwatchesWrap = document.getElementById('bot-profile-color-swatches');
+  if (botColorSwatchesWrap && typeof botColorSwatchesWrap.querySelectorAll === 'function') {
+    botColorSwatchesWrap.querySelectorAll('.bot-color-swatch').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const hex = normalizeHexColor(btn.getAttribute('data-color'));
+        if (!hex) return;
+        const useSecondary = (getSelectedBotColorMode() === 'gradient' && lastFocusedBotColorTarget === 'secondary');
+        const targetHex = useSecondary ? inputBotSecondaryHex : inputBotPrimaryHex;
+        if (targetHex) {
+          targetHex.value = hex;
+          targetHex.removeAttribute('aria-invalid');
+        }
+        syncActiveInputsToColorDraft();
+        syncSpectrumFromActiveHex();
+        updateBotProfileNamePreview();
+        checkUnsavedChanges();
+      });
+    });
+  }
+
+  function bindBotMediaUpload(fileEl, dropzoneEl, kind) {
+    function handleSelectedFile(file) {
+      if (!file) return;
+      if (!BOT_PROFILE_ALLOWED_IMAGE_TYPES.includes(file.type)) {
+        showToast('僅支援 PNG、JPEG、GIF 或 WEBP 圖片檔案', 'error');
+        if (fileEl) fileEl.value = '';
+        return;
+      }
+      if (file.size > BOT_PROFILE_MAX_IMAGE_BYTES) {
+        showToast('圖片檔案大小不可超過 8 MB', 'error');
+        if (fileEl) fileEl.value = '';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUri = typeof reader.result === 'string' ? reader.result : '';
+        if (!dataUri) return;
+        if (kind === 'avatar') {
+          botProfileMediaDraft.avatarAction = 'set';
+          botProfileMediaDraft.avatarData = dataUri;
+          botProfileMediaDraft.avatarUrl = '';
+        } else {
+          botProfileMediaDraft.bannerAction = 'set';
+          botProfileMediaDraft.bannerData = dataUri;
+          botProfileMediaDraft.bannerUrl = '';
+        }
+        updateBotProfileMediaPreviews();
+        checkUnsavedChanges();
+      };
+      reader.readAsDataURL(file);
+    }
+
+    if (fileEl) {
+      fileEl.addEventListener('change', () => {
+        handleSelectedFile(fileEl.files && fileEl.files[0]);
+      });
+    }
+
+    if (dropzoneEl) {
+      const resetBtnId = kind === 'avatar' ? 'btn-reset-bot-avatar' : 'btn-reset-bot-banner';
+      dropzoneEl.addEventListener('click', (e) => {
+        const target = e && e.target;
+        if (target && typeof target.closest === 'function' && target.closest(`#${resetBtnId}`)) {
+          return;
+        }
+        if (fileEl && typeof fileEl.click === 'function') {
+          fileEl.click();
+        }
+      });
+      dropzoneEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          const target = e && e.target;
+          if (target && target !== dropzoneEl) return;
+          e.preventDefault();
+          if (fileEl && typeof fileEl.click === 'function') {
+            fileEl.click();
+          }
+        }
+      });
+      dropzoneEl.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropzoneEl.classList.add('is-dragover');
+      });
+      dropzoneEl.addEventListener('dragleave', () => {
+        dropzoneEl.classList.remove('is-dragover');
+      });
+      dropzoneEl.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropzoneEl.classList.remove('is-dragover');
+        const dtFiles = e.dataTransfer && e.dataTransfer.files;
+        if (dtFiles && dtFiles.length > 0) {
+          handleSelectedFile(dtFiles[0]);
+        }
+      });
+    }
+  }
+
+  bindBotMediaUpload(inputBotAvatarFile, avatarDropzoneEl, 'avatar');
+  bindBotMediaUpload(inputBotBannerFile, bannerDropzoneEl, 'banner');
+
+  if (btnResetBotAvatar) {
+    btnResetBotAvatar.addEventListener('click', (e) => {
+      if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+      if (inputBotAvatarFile) inputBotAvatarFile.value = '';
+      botProfileMediaDraft.avatarAction = 'reset';
+      botProfileMediaDraft.avatarData = '';
+      botProfileMediaDraft.avatarUrl = '';
+      updateBotProfileMediaPreviews();
+      checkUnsavedChanges();
+    });
+  }
+
+  if (btnResetBotBanner) {
+    btnResetBotBanner.addEventListener('click', (e) => {
+      if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+      if (inputBotBannerFile) inputBotBannerFile.value = '';
+      botProfileMediaDraft.bannerAction = 'reset';
+      botProfileMediaDraft.bannerData = '';
+      botProfileMediaDraft.bannerUrl = '';
+      updateBotProfileMediaPreviews();
+      checkUnsavedChanges();
+    });
+  }
+
+  [inputBotNick, inputBotPrimaryHex, inputBotSecondaryHex].forEach((inp) => {
+    if (inp && formBotProfile) {
+      bindImeSafeEnterSubmit(inp, formBotProfile, () => !isSavingBotProfile);
+    }
+  });
+
+  if (formBotProfile) {
+    formBotProfile.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!currentGuildId || isSavingBotProfile) return;
+
+      const rawNickname = inputBotNick ? String(inputBotNick.value || '').trim() : '';
+      const nameFont = selectBotFont ? String(selectBotFont.value || 'default') : 'default';
+
+      if (Array.from(rawNickname).length > 32) {
+        if (inputBotNick) {
+          inputBotNick.setAttribute('aria-invalid', 'true');
+          inputBotNick.focus();
+        }
+        showToast('暱稱長度不可超過 32 個字元', 'error');
+        return;
+      }
+
+      const colorMode = getSelectedBotColorMode();
+      let primaryHex = '';
+      let secondaryHex = '';
+      if (colorMode !== 'default') {
+        const parsedPrimary = normalizeHexColor(inputBotPrimaryHex ? inputBotPrimaryHex.value : '');
+        if (!parsedPrimary) {
+          if (inputBotPrimaryHex) {
+            inputBotPrimaryHex.setAttribute('aria-invalid', 'true');
+            inputBotPrimaryHex.focus();
+          }
+          showToast('請輸入有效的 6 碼 Hex 主要色碼（例如 #38bdf8）', 'error');
+          return;
+        }
+        primaryHex = parsedPrimary;
+      }
+      if (colorMode === 'gradient') {
+        const parsedSecondary = normalizeHexColor(inputBotSecondaryHex ? inputBotSecondaryHex.value : '');
+        if (!parsedSecondary) {
+          if (inputBotSecondaryHex) {
+            inputBotSecondaryHex.setAttribute('aria-invalid', 'true');
+            inputBotSecondaryHex.focus();
+          }
+          showToast('請輸入有效的 6 碼 Hex 次要色碼（例如 #a855f7）', 'error');
+          return;
+        }
+        secondaryHex = parsedSecondary;
+      }
+
+      const saveBtn = document.getElementById('btn-save-bot-profile');
+      isSavingBotProfile = true;
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.setAttribute('aria-busy', 'true');
+      }
+      const loadingToast = showToast('正在同步機器人檔案至 Discord...', 'info', {
+        persistent: true,
+        loading: true,
+        silentAria: true,
+      });
+
+      const payload = {
+        action: 'save',
+        raw_nickname: rawNickname,
+        name_font: nameFont,
+        color_mode: colorMode,
+        primary_color: primaryHex,
+        secondary_color: secondaryHex,
+        avatar_action: botProfileMediaDraft.avatarAction,
+        avatar_data: botProfileMediaDraft.avatarAction === 'set' ? botProfileMediaDraft.avatarData : '',
+        avatar_url: '',
+        banner_action: botProfileMediaDraft.bannerAction,
+        banner_data: botProfileMediaDraft.bannerAction === 'set' ? botProfileMediaDraft.bannerData : '',
+        banner_url: '',
+      };
+
+      try {
+        const res = await fetch(`/api/panel/guild/${currentGuildId}/bot-profile`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (loadingToast) loadingToast.dismiss(true);
+
+        if (res.ok && data.status === 'ok') {
+          if (data.bot_profile) {
+            populateBotProfile(data.bot_profile);
+          } else {
+            savedFormState.botProfile = getBotProfileSnapshot();
+            checkUnsavedChanges();
+          }
+          showToast(data.message || '機器人伺服器檔案已成功儲存！', 'success');
+          if (data.warning) {
+            showToast(data.warning, 'warning');
+          }
+        } else {
+          showToast(data.message || '儲存機器人檔案失敗', 'error');
+        }
+      } catch (err) {
+        if (loadingToast) loadingToast.dismiss(true);
+        showToast('儲存請求發生網路錯誤', 'error');
+      } finally {
+        if (loadingToast) loadingToast.dismiss(true);
+        isSavingBotProfile = false;
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.removeAttribute('aria-busy');
+        }
+      }
+    });
+  }
+
+  if (btnResetBotProfile) {
+    btnResetBotProfile.addEventListener('click', () => {
+      if (!currentGuildId) return;
+      showConfirmModal({
+        title: '⚠️ 確認重設機器人檔案',
+        message: '確定要重設機器人在本伺服器的暱稱、字體、名稱顏色、伺服器頭像與橫幅嗎？此操作將立即同步至 Discord。',
+        confirmText: '確認重設',
+        cancelText: '取消',
+        variant: 'danger',
+        onConfirm: async () => {
+          const loadingToast = showToast('正在重設機器人伺服器檔案...', 'info', {
+            persistent: true,
+            loading: true,
+            silentAria: true,
+          });
+          try {
+            const res = await fetch(`/api/panel/guild/${currentGuildId}/bot-profile`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'reset' }),
+            });
+            const data = await res.json();
+            if (loadingToast) loadingToast.dismiss(true);
+
+            if (res.ok && data.status === 'ok') {
+              if (data.bot_profile) {
+                populateBotProfile(data.bot_profile);
+              }
+              showToast(data.message || '已重設機器人伺服器檔案！', 'success');
+              if (data.warning) {
+                showToast(data.warning, 'warning');
+              }
+            } else {
+              showToast(data.message || '重設失敗', 'error');
+            }
+          } catch (err) {
+            if (loadingToast) loadingToast.dismiss(true);
+            showToast('重設請求發生網路錯誤', 'error');
+          } finally {
+            if (loadingToast) loadingToast.dismiss(true);
+          }
+        },
+      });
     });
   }
 
@@ -2873,6 +4000,10 @@
       if (formManageMsg && isFormDirty(formManageMsg, savedFormState.manage)) {
         submitFormSafely(formManageMsg);
       }
+      const formBotProfileEl = document.getElementById('form-bot-profile');
+      if (formBotProfileEl && isBotProfileDirty()) {
+        submitFormSafely(formBotProfileEl);
+      }
     });
   }
 
@@ -2913,6 +4044,9 @@
         }
         if (formManageMsg && savedFormState.manage) {
           applyFormState(formManageMsg, savedFormState.manage);
+        }
+        if (savedFormState.botProfile) {
+          applyBotProfileSnapshot(savedFormState.botProfile);
         }
         refreshAllSearchableSelects();
       }

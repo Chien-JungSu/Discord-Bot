@@ -5268,6 +5268,866 @@ progress.loading-spinner::-moz-progress-bar {
   }
 }
 
+/* ---------- 機器人伺服器檔案設定 (Bot Profile Settings — 延續 Reaction Roles .rr-card 視覺語言) ---------- */
+.visually-hidden {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
+.bp-cards-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.bp-card {
+  margin: 0;
+  min-width: 0;
+}
+
+.bp-card-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: #f8fafc;
+  letter-spacing: 0.01em;
+}
+
+.bot-profile-status-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bot-profile-status-badges:empty {
+  display: none;
+}
+
+.rr-meta-pill.bp-warn-pill {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.36);
+  color: #fbbf24;
+}
+
+/* Discord 即時預覽舞台 (Hero Preview Stage) */
+.bp-preview-stage {
+  display: grid;
+  grid-template-columns: minmax(250px, 1fr) minmax(260px, 1.2fr);
+  gap: 16px;
+  align-items: stretch;
+}
+
+.bp-discord-profile-card {
+  border-radius: 16px;
+  overflow: hidden;
+  background: #111214;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+}
+
+.bp-discord-banner-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 6;
+  min-height: 86px;
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.45) 0%, rgba(88, 101, 242, 0.55) 55%, rgba(168, 85, 247, 0.45) 100%);
+  overflow: hidden;
+}
+
+.bp-discord-banner-wrap.is-interactive,
+.bp-discord-avatar-ring.is-interactive {
+  cursor: pointer;
+}
+
+.bp-discord-banner-wrap.is-interactive:focus-visible,
+.bp-discord-avatar-ring.is-interactive:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.bp-discord-banner-wrap.is-dragover {
+  box-shadow: inset 0 0 0 2px #38bdf8;
+}
+
+.bp-discord-avatar-ring.is-dragover {
+  box-shadow: 0 0 0 3px #38bdf8;
+}
+
+.bp-discord-banner-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bp-discord-banner-img[hidden] {
+  display: none;
+}
+
+.bp-media-hover-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(2, 6, 23, 0.55);
+  color: #f8fafc;
+  font-size: 0.84rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  pointer-events: none;
+}
+
+.bp-discord-banner-wrap.is-interactive:hover .bp-media-hover-overlay,
+.bp-discord-banner-wrap.is-interactive:focus-visible .bp-media-hover-overlay,
+.bp-discord-banner-wrap.is-dragover .bp-media-hover-overlay {
+  opacity: 1;
+}
+
+.bp-discord-profile-body {
+  position: relative;
+  padding: 44px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bp-discord-avatar-ring {
+  position: absolute;
+  top: -36px;
+  left: 16px;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  padding: 4px;
+  background: #111214;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bp-discord-avatar-img {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: #1e293b;
+}
+
+.bp-avatar-hover-overlay {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(2, 6, 23, 0.62);
+  color: #ffffff;
+  font-size: 1.05rem;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  pointer-events: none;
+}
+
+.bp-discord-avatar-ring.is-interactive:hover .bp-avatar-hover-overlay,
+.bp-discord-avatar-ring.is-interactive:focus-visible .bp-avatar-hover-overlay,
+.bp-discord-avatar-ring.is-dragover .bp-avatar-hover-overlay {
+  opacity: 1;
+}
+
+.bp-preview-media-reset {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(15, 23, 42, 0.86);
+  color: #f8fafc;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.bp-preview-media-reset.is-avatar {
+  top: -2px;
+  right: -2px;
+  width: 22px;
+  height: 22px;
+}
+
+.bp-preview-media-reset[hidden] {
+  display: none;
+}
+
+.bp-preview-media-reset:hover {
+  background: #ef4444;
+  border-color: #fca5a5;
+}
+
+.bp-preview-media-reset:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.bp-discord-status-dot {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #23a55a;
+  border: 3px solid #111214;
+}
+
+.bp-discord-status-dot.is-sm {
+  width: 11px;
+  height: 11px;
+  right: -2px;
+  bottom: -2px;
+  border-width: 2px;
+  border-color: #1e1f22;
+}
+
+.bp-discord-identity {
+  min-width: 0;
+}
+
+.bp-discord-name-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bp-discord-display-name {
+  font-size: 1.12rem;
+  font-weight: 800;
+  color: #f2f3f5;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bp-discord-handle {
+  font-size: 0.82rem;
+  color: #b5bac1;
+  margin-top: 2px;
+}
+
+.bp-discord-app-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #5865f2;
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.bp-discord-app-tag.is-sm {
+  font-size: 0.62rem;
+  padding: 1px 5px;
+}
+
+.bp-discord-context-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.bp-discord-chat-box,
+.bp-discord-member-box {
+  border-radius: 14px;
+  padding: 12px 14px;
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bp-preview-micro-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #94a3b8;
+  letter-spacing: 0.03em;
+}
+
+.bp-discord-chat-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.bp-discord-chat-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: #1e293b;
+}
+
+.bp-discord-chat-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.bp-discord-chat-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bp-discord-chat-name,
+.bp-discord-member-name {
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: #f2f3f5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bp-discord-chat-time {
+  font-size: 0.74rem;
+  color: #949ba4;
+}
+
+.bp-discord-chat-text {
+  margin-top: 4px;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: #dbdee1;
+}
+
+.bp-discord-member-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  min-width: 0;
+}
+
+.bp-discord-member-avatar-wrap {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+}
+
+.bp-discord-member-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+
+.bp-discord-display-name.is-gradient,
+.bp-discord-chat-name.is-gradient,
+.bp-discord-member-name.is-gradient,
+.bp-mode-name-preview.is-gradient {
+  background-image: linear-gradient(90deg, var(--bot-preview-c1, #38bdf8), var(--bot-preview-c2, #a855f7));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.bp-discord-display-name.is-neon,
+.bp-discord-chat-name.is-neon,
+.bp-discord-member-name.is-neon,
+.bp-mode-name-preview.is-neon {
+  color: color-mix(in srgb, var(--bot-preview-c1, #c084fc) 22%, #ffffff);
+  text-shadow:
+    0 0 4px rgba(255, 255, 255, 0.85),
+    0 0 10px var(--bot-preview-c1, #c084fc),
+    0 0 20px var(--bot-preview-c1, #c084fc);
+}
+
+.bp-discord-display-name.is-toon,
+.bp-discord-chat-name.is-toon,
+.bp-discord-member-name.is-toon,
+.bp-mode-name-preview.is-toon {
+  color: var(--bot-preview-c1, #ff6ea8);
+  -webkit-text-stroke: 1.2px rgba(15, 23, 42, 0.95);
+  paint-order: stroke fill;
+  text-shadow:
+    -1px -1px 0 rgba(15, 23, 42, 0.9),
+    1px -1px 0 rgba(15, 23, 42, 0.9),
+    -1px 1px 0 rgba(15, 23, 42, 0.9),
+    1px 1px 0 rgba(15, 23, 42, 0.9),
+    0 2.5px 0 rgba(15, 23, 42, 0.95);
+}
+
+.bp-discord-display-name.is-pop,
+.bp-discord-chat-name.is-pop,
+.bp-discord-member-name.is-pop,
+.bp-mode-name-preview.is-pop {
+  color: var(--bot-preview-c1, #4ade80);
+  text-shadow:
+    0 1px 0 color-mix(in srgb, var(--bot-preview-c1, #4ade80) 45%, #090d16),
+    0 2px 0 color-mix(in srgb, var(--bot-preview-c1, #4ade80) 32%, #090d16),
+    0 3px 0 color-mix(in srgb, var(--bot-preview-c1, #4ade80) 20%, #090d16),
+    0 4px 6px rgba(0, 0, 0, 0.55);
+}
+
+.bp-discord-display-name.is-glow,
+.bp-discord-chat-name.is-glow,
+.bp-discord-member-name.is-glow,
+.bp-mode-name-preview.is-glow {
+  color: color-mix(in srgb, var(--bot-preview-c1, #fbbf24) 72%, #ffffff);
+  text-shadow:
+    0 0 8px var(--bot-preview-c1, #fbbf24),
+    0 0 18px color-mix(in srgb, var(--bot-preview-c1, #fbbf24) 75%, transparent);
+}
+
+#bot-mode-preview-solid {
+  color: #ffffff;
+}
+
+#bot-mode-preview-gradient {
+  --bot-preview-c1: #e0e7ff;
+  --bot-preview-c2: #818cf8;
+}
+
+#bot-mode-preview-neon {
+  --bot-preview-c1: #c084fc;
+}
+
+#bot-mode-preview-toon {
+  --bot-preview-c1: #ff6ea8;
+}
+
+#bot-mode-preview-pop {
+  --bot-preview-c1: #4ade80;
+}
+
+#bot-mode-preview-glow {
+  --bot-preview-c1: #fbbf24;
+}
+
+/* 精簡 Gg Discord Nitro 原生字體視覺化選擇格（4 × 3） */
+.bp-font-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+}
+
+.bp-font-tile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 54px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #f8fafc;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.bp-font-tile:hover {
+  background: rgba(125, 211, 252, 0.1);
+  border-color: rgba(125, 211, 252, 0.42);
+}
+
+.bp-font-tile.is-selected {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+
+.bp-font-tile:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.bp-font-tile-sample {
+  font-size: 1.38rem;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  color: #f8fafc;
+}
+
+.bp-font-tile[data-font-id="bangers"] .bp-font-tile-sample,
+.bp-font-tile[data-font-id="chicle"] .bp-font-tile-sample {
+  font-size: 1.48rem;
+  font-weight: 400;
+}
+
+.bp-font-tile[data-font-id="ribes"] .bp-font-tile-sample {
+  font-size: 1.44rem;
+  font-weight: 400;
+}
+
+.bp-font-tile[data-font-id="neo_castel"] .bp-font-tile-sample,
+.bp-font-tile[data-font-id="sinistre"] .bp-font-tile-sample {
+  font-size: 1.42rem;
+}
+
+/* 顏色模式按鈕與互動式色譜 */
+.bot-color-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bot-color-mode-item {
+  position: relative;
+  min-width: 0;
+}
+
+.bot-color-mode-pill {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(0, 0, 0, 0.28);
+  color: #cbd5e1;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
+}
+
+.bot-color-mode-pill:hover {
+  border-color: rgba(125, 211, 252, 0.45);
+  color: #ffffff;
+}
+
+.bot-color-mode-item input:checked + .bot-color-mode-pill {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: #38bdf8;
+  color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+
+.bot-color-mode-item input:focus-visible + .bot-color-mode-pill {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.bp-mode-name-preview {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 2px;
+  font-size: 0.98rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.bot-profile-color-inputs[hidden],
+#bot-profile-secondary-color-group[hidden],
+#bp-gradient-stop-tabs[hidden] {
+  display: none;
+}
+
+.bot-profile-color-inputs {
+  gap: 14px;
+}
+
+.bp-gradient-stop-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bp-gradient-stop-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.28);
+  color: #cbd5e1;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+}
+
+.bp-gradient-stop-btn.is-active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.bp-gradient-stop-btn:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.bp-stop-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  flex-shrink: 0;
+  forced-color-adjust: none;
+}
+
+/* 2D 互動式色譜區與色相條 */
+.bp-color-spectrum-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bp-color-sv-pad {
+  position: relative;
+  width: 100%;
+  height: 170px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background-color: var(--bp-hue-color, #00aeff);
+  background-image:
+    linear-gradient(to top, #000000, rgba(0, 0, 0, 0)),
+    linear-gradient(to right, #ffffff, rgba(255, 255, 255, 0));
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  forced-color-adjust: none;
+  overflow: hidden;
+}
+
+.bp-color-sv-cursor {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.75), 0 2px 6px rgba(0, 0, 0, 0.45);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+
+.bp-color-hue-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.bp-eyedropper-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.34);
+  color: #cbd5e1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.bp-eyedropper-btn:hover {
+  border-color: rgba(125, 211, 252, 0.55);
+  background: rgba(56, 189, 248, 0.14);
+  color: #ffffff;
+}
+
+.bp-eyedropper-btn.is-picking {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.22);
+  color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
+}
+
+.bp-eyedropper-btn:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.bp-eyedropper-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.bp-color-hue-bar {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: linear-gradient(
+    90deg,
+    #ff0000 0%,
+    #ffff00 17%,
+    #00ff00 33%,
+    #00ffff 50%,
+    #0000ff 67%,
+    #ff00ff 83%,
+    #ff0000 100%
+  );
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  forced-color-adjust: none;
+}
+
+.bp-color-hue-bar:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.bp-color-hue-thumb {
+  position: absolute;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid #0f172a;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.6);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+
+.bot-profile-color-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.bot-profile-hex-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-transform: lowercase;
+}
+
+.bot-profile-hex-input:user-invalid,
+.bot-profile-hex-input[aria-invalid="true"] {
+  border-color: rgba(248, 113, 113, 0.85);
+  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.22);
+}
+
+.bot-profile-color-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.bot-color-swatch {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  forced-color-adjust: none;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.bot-color-swatch:hover {
+  transform: scale(1.08);
+  border-color: #ffffff;
+}
+
+.bot-color-swatch.is-selected {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px #38bdf8;
+}
+
+.bot-color-swatch:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bp-font-tile,
+  .bot-color-mode-pill,
+  .bot-color-swatch,
+  .bp-eyedropper-btn,
+  .bp-media-hover-overlay,
+  .bp-avatar-hover-overlay {
+    transition: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .bp-preview-stage,
+  .bot-profile-color-row {
+    grid-template-columns: 1fr;
+  }
+
+  .bp-font-picker-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .bot-color-mode-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+
+
+
 
 
 

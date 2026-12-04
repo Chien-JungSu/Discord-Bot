@@ -95,8 +95,29 @@ from cogs.database import (
     add_moderation_warning,
     remove_moderation_warning,
     clear_moderation_warnings,
+    get_guild_bot_profile,
+    save_guild_bot_profile,
+    delete_guild_bot_profile,
 )
 from cogs.sanitize import redact_secrets
+from utils.bot_profile import (
+    BOT_NAME_EFFECTS,
+    BOT_NAME_FONTS,
+    MAX_IMAGE_BYTES,
+    VALID_BOT_NAME_FONTS,
+    VALID_COLOR_MODES,
+    color_mode_to_discord_effect_id,
+    decode_base64_image,
+    discord_effect_id_to_mode,
+    discord_font_id_to_key,
+    fetch_safe_image_bytes,
+    font_key_to_discord_id,
+    hex_to_int,
+    int_to_hex,
+    normalize_color_mode,
+    normalize_font_id,
+    validate_hex_color,
+)
 
 panel_bp = Blueprint('panel', __name__)
 
@@ -824,8 +845,10 @@ def get_guild_data(guild_id: str):
             'msg_history': _serialize_msg_history(str(guild_id), guild_obj),
             'warnings': _serialize_guild_warnings(str(guild_id), guild_obj),
         },
+        'bot_profile': _serialize_bot_profile(str(guild_id), guild_obj),
         'ai': {
             'is_enabled': bool(ai_cfg.get('is_enabled', True)),
+            'use_container': bool(ai_cfg.get('use_container', True)),
             'model': str(ai_cfg.get('model') or 'auto'),
             'instruction': str(ai_cfg.get('instruction') or ''),
             'channel_id': str(ai_cfg.get('channel_id') or ''),
@@ -861,6 +884,7 @@ def save_guild_ai(guild_id: str):
             'message': 'AI 設定已成功重設為系統預設值！',
             'ai': {
                 'is_enabled': bool(updated.get('is_enabled', True)),
+                'use_container': bool(updated.get('use_container', True)),
                 'model': str(updated.get('model') or 'auto'),
                 'instruction': str(updated.get('instruction') or ''),
                 'channel_id': str(updated.get('channel_id') or ''),
@@ -870,6 +894,11 @@ def save_guild_ai(guild_id: str):
         })
 
     is_enabled = bool(payload.get('is_enabled', True))
+    use_container = (
+        bool(payload.get('use_container'))
+        if 'use_container' in payload
+        else bool(get_guild_ai_settings(str(guild_id)).get('use_container', True))
+    )
     model = str(payload.get('model') or '').strip()
     instruction = payload.get('instruction')
     channel_id = payload.get('channel_id')
@@ -878,6 +907,7 @@ def save_guild_ai(guild_id: str):
 
     settings = {
         'is_enabled': is_enabled,
+        'use_container': use_container,
         'model': model,
         'instruction': instruction,
         'channel_id': channel_id,
@@ -894,6 +924,7 @@ def save_guild_ai(guild_id: str):
         'message': 'AI 智慧助手與人設個人化設定已成功儲存！',
         'ai': {
             'is_enabled': bool(updated.get('is_enabled', True)),
+            'use_container': bool(updated.get('use_container', True)),
             'model': str(updated.get('model') or 'auto'),
             'instruction': str(updated.get('instruction') or ''),
             'channel_id': str(updated.get('channel_id') or ''),
@@ -1275,6 +1306,1041 @@ def clear_guild_manage_warnings(guild_id: str):
         'cleared_count': cleared,
         'warnings': _serialize_guild_warnings(str(guild_id), _get_live_guild(guild_id)),
     })
+
+
+# ==============================================================================
+# 伺服器機器人檔案設定 (Bot Profile Settings) API
+# ==============================================================================
+
+
+def _get_bot_member_in_guild(guild_obj: Optional[discord.Guild]) -> Any:
+    """安全取得機器人在目標伺服器內的 Member 物件（相容測試用精簡 FakeGuild）。"""
+    if guild_obj is None:
+        return None
+    me = getattr(guild_obj, 'me', None)
+    if me is not None:
+        return me
+    bot = get_bot()
+    bot_user = getattr(bot, 'user', None) if bot is not None else None
+    bot_uid = getattr(bot_user, 'id', None)
+    get_member_fn = getattr(guild_obj, 'get_member', None)
+    if bot_uid is not None and callable(get_member_fn):
+        try:
+            return get_member_fn(int(bot_uid))
+        except Exception:
+            return None
+    return None
+
+
+def _asset_url(asset: Any) -> str:
+    """安全取得 Discord Asset 物件之 URL 字串。"""
+    if asset is None:
+        return ''
+    url = getattr(asset, 'url', None)
+    if url:
+        return str(url)
+    if isinstance(asset, str):
+        return asset
+    return ''
+
+
+def _role_color_int(color_obj: Any) -> int:
+    """安全將 discord.Color 或整數轉為 24 位元色彩整數。"""
+    if color_obj is None:
+        return 0
+    if isinstance(color_obj, int):
+        return max(0, color_obj)
+    val = getattr(color_obj, 'value', None)
+    if val is not None:
+        try:
+            return max(0, int(val))
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
+def _is_role_editable_by_bot(role_obj: Any, top_pos: int) -> bool:
+    """檢查指定身分組是否可由機器人修改（非 @everyone 且階層嚴格低於機器人最高身分組）。"""
+    if role_obj is None:
+        return False
+    is_default_fn = getattr(role_obj, 'is_default', None)
+    if callable(is_default_fn) and is_default_fn():
+        return False
+    if str(getattr(role_obj, 'name', '') or '') == '@everyone':
+        return False
+    try:
+        pos = int(getattr(role_obj, 'position', 0))
+    except (TypeError, ValueError):
+        pos = 0
+    return pos < top_pos
+
+
+async def _cleanup_legacy_panel_color_role(
+    guild_obj: Any,
+    me: Any,
+    existing_cfg: dict[str, Any],
+    *,
+    can_roles: bool,
+    reason: str,
+) -> str:
+    """若過去版本曾由面板建立過獨立的「顏色」身分組，於儲存或重設時安全清除之。"""
+    if not existing_cfg.get('color_role_managed_by_panel'):
+        return ''
+    legacy_rid = str(existing_cfg.get('color_role_id') or '').strip()
+    if not legacy_rid or not legacy_rid.isdigit() or guild_obj is None:
+        return ''
+    get_role_fn = getattr(guild_obj, 'get_role', None)
+    legacy_role = get_role_fn(int(legacy_rid)) if callable(get_role_fn) else None
+    if legacy_role is None:
+        return ''
+    if not can_roles:
+        return '面板曾建立過舊版「顏色」身分組，但機器人目前缺少「管理身分組」權限，無法自動移除'
+    me_top = int(getattr(getattr(me, 'top_role', None), 'position', 0) or 0)
+    if not _is_role_editable_by_bot(legacy_role, me_top):
+        return '舊版「顏色」身分組位階不低於機器人最高身分組，無法自動移除'
+    try:
+        await legacy_role.delete(reason=reason)
+    except (discord.Forbidden, discord.HTTPException):
+        return '無法自動移除舊版「顏色」身分組，請手動確認伺服器身分組清單'
+    return ''
+
+
+BOT_COLOR_ROLE_SUFFIX = ' 顏色'
+
+
+def _find_bot_original_role(me: Any, bot_uid: Any) -> Any:
+    """找出機器人原有的整合身分組（tags.bot_id 指向自身），作為顏色同步的首選目標。"""
+    if me is None or bot_uid is None:
+        return None
+    for role in getattr(me, 'roles', None) or []:
+        tags = getattr(role, 'tags', None)
+        if tags is not None and getattr(tags, 'bot_id', None) == bot_uid:
+            return role
+    return None
+
+
+def _is_role_color_editable(role_obj: Any, top_pos: int) -> bool:
+    """判斷身分組顏色是否可由機器人修改（排除受管理身分組與不低於機器人的階層）。"""
+    if not _is_role_editable_by_bot(role_obj, top_pos):
+        return False
+    if bool(getattr(role_obj, 'managed', False)):
+        return False
+    return True
+
+
+async def _sync_bot_color_role(
+    guild_obj: Any,
+    me: Any,
+    cfg: dict[str, Any],
+    *,
+    bot_display_name: str,
+    primary_color: str,
+    color_mode: str,
+    can_roles: bool,
+    reason: str,
+) -> tuple[Optional[int], bool, str]:
+    """將選取的主要顏色同步為機器人身分組顏色。
+
+    優先修改面板先前建立或機器人原有的身分組顏色；若原身分組受 Discord 管理（如機器人整合身分組）
+    或階層不允許修改，則自動建立（或沿用同名）專屬「<機器人名稱> 顏色」身分組並指派給機器人。
+    名稱特效（Display Name Effects）維持由原生樣式處理，不因本函式而改變。
+
+    回傳 (身分組 ID, 是否由面板建立, 警告訊息)。
+    """
+    existing_id: Optional[int] = None
+    try:
+        raw_existing = cfg.get('color_role_id')
+        if raw_existing is not None and str(raw_existing).strip().isdigit():
+            existing_id = int(raw_existing)
+    except (TypeError, ValueError):
+        existing_id = None
+    existing_managed = bool(cfg.get('color_role_managed_by_panel'))
+
+    get_role = getattr(guild_obj, 'get_role', None)
+    existing_role = get_role(existing_id) if (callable(get_role) and existing_id) else None
+    if existing_role is None:
+        existing_id = None
+        existing_managed = False
+
+    me_top = int(getattr(getattr(me, 'top_role', None), 'position', 0) or 0)
+    add_roles = getattr(me, 'add_roles', None)
+    wants_color = normalize_color_mode(color_mode) != 'default' and bool(str(primary_color or '').strip())
+
+    # 1. 設為預設無色：移除面板建立的身分組，或將曾修改過的身分組顏色還原
+    if not wants_color:
+        if existing_role is None:
+            return None, False, ''
+        if existing_managed:
+            if not can_roles:
+                return existing_id, True, '機器人缺少「管理身分組」權限，無法移除「顏色」身分組'
+            if not _is_role_editable_by_bot(existing_role, me_top):
+                return existing_id, True, '「顏色」身分組位階不低於機器人最高身分組，無法自動移除'
+            try:
+                await existing_role.delete(reason=reason)
+            except (discord.Forbidden, discord.HTTPException):
+                return existing_id, True, '無法自動移除「顏色」身分組，請手動確認伺服器身分組清單'
+            return None, False, ''
+        if _is_role_color_editable(existing_role, me_top):
+            try:
+                await existing_role.edit(color=discord.Color(0), reason=reason)
+            except (discord.Forbidden, discord.HTTPException):
+                return existing_id, False, '無法還原原身分組顏色，請手動確認伺服器身分組設定'
+        return None, False, ''
+
+    try:
+        color_int = hex_to_int(primary_color, preserve_black=True) or 1
+    except ValueError:
+        return existing_id, existing_managed, '色碼格式無效，未同步身分組顏色'
+
+    # 2. 沿用資料庫記錄的身分組
+    if existing_role is not None and _is_role_color_editable(existing_role, me_top):
+        try:
+            await existing_role.edit(color=discord.Color(color_int), reason=reason)
+            return existing_id, existing_managed, ''
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
+    # 3. 嘗試修改機器人原有的身分組（受管理的身分組無法修改，將自動退回建立專屬身分組）
+    bot = get_bot()
+    bot_uid = getattr(getattr(bot, 'user', None), 'id', None)
+    original_role = _find_bot_original_role(me, bot_uid)
+    if original_role is not None and _is_role_color_editable(original_role, me_top):
+        try:
+            await original_role.edit(color=discord.Color(color_int), reason=reason)
+            return int(getattr(original_role, 'id', 0)) or None, False, ''
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
+    if not can_roles:
+        return existing_id, existing_managed, '機器人缺少「管理身分組」權限，無法同步身分組顏色'
+
+    desired_name = f"{str(bot_display_name or '機器人').strip()}{BOT_COLOR_ROLE_SUFFIX}"[:100]
+
+    # 4. 沿用伺服器中既有的「<名稱> 顏色」身分組，避免重複建立
+    for role in getattr(guild_obj, 'roles', None) or []:
+        if str(getattr(role, 'name', '') or '') != desired_name:
+            continue
+        if not _is_role_color_editable(role, me_top):
+            continue
+        try:
+            await role.edit(color=discord.Color(color_int), reason=reason)
+            if callable(add_roles) and role not in (getattr(me, 'roles', None) or []):
+                await me.add_roles(role, reason=reason)
+        except (discord.Forbidden, discord.HTTPException):
+            return existing_id, existing_managed, '無法更新「顏色」身分組顏色，請確認機器人權限與身分組階層'
+        return int(getattr(role, 'id', 0)) or None, False, ''
+
+    # 5. 建立專屬「顏色」身分組並指派給機器人
+    create_role = getattr(guild_obj, 'create_role', None)
+    if not callable(create_role):
+        return existing_id, existing_managed, '機器人缺少「管理身分組」權限，無法建立「顏色」身分組'
+    try:
+        new_role = await create_role(name=desired_name, reason=reason)
+        await new_role.edit(color=discord.Color(color_int), reason=reason)
+        if callable(add_roles):
+            await me.add_roles(new_role, reason=reason)
+    except (discord.Forbidden, discord.HTTPException):
+        return existing_id, existing_managed, '無法建立「顏色」身分組，請確認機器人「管理身分組」權限與身分組階層'
+
+    # 盡量把顏色身分組移到機器人最高身分組之下，確保顯示的成員顏色以本身分組為準
+    try:
+        target_pos = me_top - 1
+        if target_pos > 0 and int(getattr(new_role, 'position', 0) or 0) < target_pos:
+            await new_role.edit(position=target_pos, reason=reason)
+    except (discord.Forbidden, discord.HTTPException):
+        pass
+
+    return int(getattr(new_role, 'id', 0)) or None, True, ''
+
+
+_bot_global_profile_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_bot_guild_member_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_BOT_GLOBAL_CACHE_TTL = 60.0
+_BOT_GUILD_CACHE_TTL = 30.0
+
+
+def _invalidate_bot_profile_cache(guild_id: Optional[str] = None) -> None:
+    """清除機器人檔案 REST 快取，確保儲存或重設後立即取得最新頭像與橫幅。"""
+    if guild_id is None:
+        _bot_global_profile_cache.clear()
+        _bot_guild_member_cache.clear()
+        return
+    suffix = f':{guild_id}'
+    for key in [k for k in _bot_guild_member_cache if k == str(guild_id) or k.endswith(suffix)]:
+        _bot_guild_member_cache.pop(key, None)
+
+
+def _normalize_style_dict(styles: Any) -> Optional[dict[str, Any]]:
+    """將 Discord 原始 display_name_styles 物件正規化為 {font_id, effect_id, colors}。"""
+    if not isinstance(styles, dict):
+        return None
+    raw_colors = styles.get('colors')
+    norm_colors: list[int] = []
+    if isinstance(raw_colors, (list, tuple)):
+        for c in raw_colors:
+            try:
+                norm_colors.append(int(c))
+            except (TypeError, ValueError):
+                continue
+    fid = styles.get('font_id')
+    eid = styles.get('effect_id')
+    try:
+        fid_val = int(fid) if fid is not None else None
+    except (TypeError, ValueError):
+        fid_val = None
+    try:
+        eid_val = int(eid) if eid is not None else None
+    except (TypeError, ValueError):
+        eid_val = None
+    return {
+        'font_id': fid_val,
+        'effect_id': eid_val,
+        'colors': norm_colors,
+    }
+
+
+def _extract_raw_member_style(raw_member: Any) -> tuple[bool, Optional[dict[str, Any]]]:
+    """從 Discord 原始成員 JSON 中安全解析 display_name_styles（字體、特效與顏色）。"""
+    if not isinstance(raw_member, dict):
+        return False, None
+
+    if 'display_name_styles' in raw_member or 'display_name_style' in raw_member:
+        styles = (
+            raw_member.get('display_name_styles')
+            if 'display_name_styles' in raw_member
+            else raw_member.get('display_name_style')
+        )
+        return True, _normalize_style_dict(styles)
+
+    if (
+        'display_name_font_id' in raw_member
+        or 'display_name_effect_id' in raw_member
+        or 'display_name_colors' in raw_member
+    ):
+        return True, _normalize_style_dict({
+            'font_id': raw_member.get('display_name_font_id'),
+            'effect_id': raw_member.get('display_name_effect_id'),
+            'colors': raw_member.get('display_name_colors') or [],
+        })
+
+    user_obj = raw_member.get('user')
+    if isinstance(user_obj, dict) and ('display_name_styles' in user_obj or 'display_name_style' in user_obj):
+        u_styles = (
+            user_obj.get('display_name_styles')
+            if 'display_name_styles' in user_obj
+            else user_obj.get('display_name_style')
+        )
+        norm = _normalize_style_dict(u_styles)
+        if norm is not None:
+            return True, norm
+
+    return False, None
+
+
+async def _sync_discord_display_name_styles(
+    bot: Any,
+    guild_id: int,
+    *,
+    name_font: str,
+    color_mode: str,
+    primary_color: str,
+    secondary_color: str,
+    reason: str,
+) -> tuple[bool, dict[str, Any], str]:
+    """透過 Discord REST 同步機器人原生 Nitro 名稱字體、特效與顏色並驗證實際套用結果。"""
+    norm_font = normalize_font_id(name_font)
+    norm_mode = normalize_color_mode(color_mode)
+    norm_c1 = (validate_hex_color(primary_color) or '') if norm_mode != 'default' else ''
+    norm_c2 = (validate_hex_color(secondary_color) or '') if norm_mode == 'gradient' else ''
+    intended_style = {
+        'name_font': norm_font,
+        'color_mode': norm_mode,
+        'primary_color': norm_c1,
+        'secondary_color': norm_c2,
+    }
+    cleared_style = {
+        'name_font': 'default',
+        'color_mode': 'default',
+        'primary_color': '',
+        'secondary_color': '',
+    }
+
+    http_obj = getattr(bot, 'http', None)
+    edit_my_member_fn = getattr(http_obj, 'edit_my_member', None) if http_obj is not None else None
+    if not callable(edit_my_member_fn):
+        return True, intended_style, ''
+
+    if norm_font == 'default' and norm_mode == 'default':
+        try:
+            await edit_my_member_fn(
+                int(guild_id),
+                reason=reason,
+                display_name_font_id=None,
+                display_name_effect_id=None,
+                display_name_colors=None,
+            )
+        except discord.HTTPException as exc:
+            if getattr(exc, 'status', None) == 400:
+                await edit_my_member_fn(
+                    int(guild_id),
+                    reason=reason,
+                    display_name_font_id=11,
+                    display_name_effect_id=1,
+                    display_name_colors=[],
+                )
+            else:
+                raise
+        return True, cleared_style, ''
+
+    send_font_id = font_key_to_discord_id(norm_font) or 11
+    if norm_mode == 'default':
+        send_effect_id = 1
+        send_colors: list[int] = []
+    else:
+        send_effect_id = color_mode_to_discord_effect_id(norm_mode) or 1
+        c1_int = hex_to_int(norm_c1, preserve_black=True)
+        if norm_mode == 'gradient':
+            c2_int = hex_to_int(norm_c2, preserve_black=True)
+            send_colors = [c1_int, c2_int]
+        else:
+            send_colors = [c1_int]
+
+    attempts: list[tuple[str, Any]] = [
+        (
+            'edit_my_member(flat)',
+            lambda: edit_my_member_fn(
+                int(guild_id),
+                reason=reason,
+                display_name_font_id=send_font_id,
+                display_name_effect_id=send_effect_id,
+                display_name_colors=send_colors,
+            ),
+        ),
+        (
+            'edit_my_member(nested_styles)',
+            lambda: edit_my_member_fn(
+                int(guild_id),
+                reason=reason,
+                display_name_styles={
+                    'font_id': send_font_id,
+                    'effect_id': send_effect_id,
+                    'colors': send_colors,
+                },
+            ),
+        ),
+    ]
+    request_fn = getattr(http_obj, 'request', None)
+    if callable(request_fn):
+        attempts.append(
+            (
+                'PATCH /guilds/{guild_id}/profile/@me',
+                lambda: request_fn(
+                    discord.http.Route('PATCH', '/guilds/{guild_id}/profile/@me', guild_id=int(guild_id)),
+                    json={
+                        'display_name_font_id': send_font_id,
+                        'display_name_effect_id': send_effect_id,
+                        'display_name_colors': send_colors,
+                    },
+                    reason=reason,
+                ),
+            )
+        )
+
+    last_diag = ''
+    for idx, (label, call_fn) in enumerate(attempts):
+        try:
+            resp = await call_fn()
+        except discord.HTTPException as exc:
+            last_diag = f'{label}: HTTP {getattr(exc, "status", "?")} {redact_secrets(str(exc))}'
+            continue
+
+        if isinstance(resp, dict):
+            has_field, applied = _extract_raw_member_style(resp)
+            if has_field and isinstance(applied, dict):
+                applied_fid = applied.get('font_id')
+                applied_eid = applied.get('effect_id')
+                applied_colors = list(applied.get('colors') or [])
+                font_ok = (applied_fid in (None, 11)) if norm_font == 'default' else (applied_fid == send_font_id)
+                if norm_mode == 'default':
+                    color_ok = (applied_eid in (None, 1)) and not applied_colors
+                else:
+                    color_ok = (applied_eid == send_effect_id) and (applied_colors == send_colors)
+                if font_ok and color_ok:
+                    return True, intended_style, ''
+                last_diag = f'{label}: response display_name_styles={applied!r}'
+            elif not has_field and idx == 0 and len(resp) == 0:
+                return True, intended_style, ''
+            else:
+                last_diag = f'{label}: response display_name_styles={applied!r}'
+        else:
+            last_diag = f'{label}: non-dict response {type(resp).__name__}'
+
+    print(
+        f'[BotProfile] Discord 未套用原生樣式 font_id={send_font_id}, effect_id={send_effect_id}, '
+        f'colors={send_colors} ({last_diag})'
+    )
+    return (
+        False,
+        cleared_style,
+        'Discord API 未套用原生 Nitro 名稱樣式（此機器人帳號或伺服器目前可能未開放 Bot Display Name Styles），已保留其餘設定',
+    )
+
+
+def _fetch_bot_live_profile_assets(guild_id: str, guild_obj: Optional[discord.Guild]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """透過 Discord REST (fetch_user / fetch_member) 取得即時全域橫幅與伺服器專屬頭像／橫幅，附短期快取。"""
+    bot = get_bot()
+    bot_user = getattr(bot, 'user', None) if bot is not None else None
+    bot_uid = getattr(bot_user, 'id', None)
+    if bot is None or bot_uid is None:
+        return {}, {}
+
+    now = time.monotonic()
+    uid_key = str(bot_uid)
+    member_key = f'{uid_key}:{guild_id}'
+
+    cached_global = _bot_global_profile_cache.get(uid_key)
+    global_data = cached_global[1] if (cached_global and (now - cached_global[0]) < _BOT_GLOBAL_CACHE_TTL) else None
+
+    cached_member = _bot_guild_member_cache.get(member_key)
+    member_data = cached_member[1] if (cached_member and (now - cached_member[0]) < _BOT_GUILD_CACHE_TTL) else None
+
+    need_global = global_data is None and callable(getattr(bot, 'fetch_user', None))
+    http_obj = getattr(bot, 'http', None)
+    need_member = (
+        member_data is None
+        and guild_obj is not None
+        and (
+            callable(getattr(guild_obj, 'fetch_member', None))
+            or callable(getattr(http_obj, 'get_member', None))
+        )
+    )
+
+    loop_obj = getattr(bot, 'loop', None)
+    loop_running = bool(loop_obj is not None and callable(getattr(loop_obj, 'is_running', None)) and loop_obj.is_running())
+
+    if (need_global or need_member) and loop_running:
+        async def _fetch_live_assets():
+            g_res: Optional[dict[str, Any]] = None
+            m_res: Optional[dict[str, Any]] = None
+
+            if need_global:
+                try:
+                    fetched_user = await bot.fetch_user(int(bot_uid))
+                    if fetched_user is not None:
+                        accent = getattr(fetched_user, 'accent_color', None) or getattr(fetched_user, 'accent_colour', None)
+                        g_res = {
+                            'username': str(getattr(fetched_user, 'name', '') or ''),
+                            'display_name': str(
+                                getattr(fetched_user, 'global_name', None)
+                                or getattr(fetched_user, 'name', None)
+                                or ''
+                            ),
+                            'avatar_url': _asset_url(
+                                getattr(fetched_user, 'display_avatar', None)
+                                or getattr(fetched_user, 'avatar', None)
+                            ),
+                            'banner_url': _asset_url(getattr(fetched_user, 'banner', None)),
+                            'banner_color': int_to_hex(_role_color_int(accent)),
+                        }
+                except Exception:
+                    g_res = None
+
+            if need_member and str(guild_id).isdigit():
+                try:
+                    live_guild = bot.get_guild(int(guild_id)) if callable(getattr(bot, 'get_guild', None)) else guild_obj
+                    if live_guild is not None and callable(getattr(live_guild, 'fetch_member', None)):
+                        fetched_member = await live_guild.fetch_member(int(bot_uid))
+                        if fetched_member is not None:
+                            m_res = {
+                                'nick': getattr(fetched_member, 'nick', None),
+                                'guild_avatar_url': _asset_url(getattr(fetched_member, 'guild_avatar', None)),
+                                'display_avatar_url': _asset_url(getattr(fetched_member, 'display_avatar', None)),
+                                'guild_banner_url': _asset_url(getattr(fetched_member, 'guild_banner', None)),
+                                'display_banner_url': _asset_url(getattr(fetched_member, 'display_banner', None)),
+                            }
+                except Exception:
+                    m_res = None
+
+                get_raw_member = getattr(http_obj, 'get_member', None) if http_obj is not None else None
+                if callable(get_raw_member):
+                    try:
+                        raw_member = await get_raw_member(int(guild_id), int(bot_uid))
+                        has_style_field, parsed_style = _extract_raw_member_style(raw_member)
+                        if has_style_field:
+                            if m_res is None:
+                                m_res = {}
+                            m_res['display_name_style'] = parsed_style
+                    except Exception:
+                        pass
+
+            return g_res, m_res
+
+        try:
+            fetched_g, fetched_m = run_coroutine_threadsafe(_fetch_live_assets(), timeout=8)
+            if fetched_g is not None:
+                global_data = fetched_g
+                _bot_global_profile_cache[uid_key] = (now, fetched_g)
+            if fetched_m is not None:
+                member_data = fetched_m
+                _bot_guild_member_cache[member_key] = (now, fetched_m)
+        except Exception:
+            pass
+
+    return (global_data or {}), (member_data or {})
+
+
+def _serialize_bot_profile(
+    guild_id: str,
+    guild_obj: Optional[discord.Guild],
+    *,
+    confirmed_style_override: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """整合資料庫偏好與 Discord 即時成員狀態，序列化機器人在該伺服器的檔案設定。"""
+    cfg = get_guild_bot_profile(str(guild_id)) or {}
+    bot = get_bot()
+    bot_user = getattr(bot, 'user', None) if bot is not None else None
+    me = _get_bot_member_in_guild(guild_obj)
+    rest_global, rest_member = _fetch_bot_live_profile_assets(str(guild_id), guild_obj)
+
+    bot_username = str(
+        rest_global.get('username')
+        or getattr(bot_user, 'name', '')
+        or '炙彗JI器人'
+    )
+    bot_display_name = str(
+        rest_global.get('display_name')
+        or getattr(bot_user, 'global_name', None)
+        or getattr(bot_user, 'name', None)
+        or '炙彗JI器人'
+    )
+
+    saved_raw = str(cfg.get('raw_nickname') or '')
+    if me is not None:
+        live_nick_raw = rest_member.get('nick') if 'nick' in rest_member else getattr(me, 'nick', None)
+        raw_nickname = str(live_nick_raw or '')
+    else:
+        raw_nickname = saved_raw
+
+    if confirmed_style_override is not None:
+        name_font = normalize_font_id(confirmed_style_override.get('name_font'))
+        color_mode = normalize_color_mode(confirmed_style_override.get('color_mode'))
+        primary_color = str(confirmed_style_override.get('primary_color') or '') if color_mode != 'default' else ''
+        secondary_color = str(confirmed_style_override.get('secondary_color') or '') if color_mode == 'gradient' else ''
+    elif 'display_name_style' in rest_member:
+        st = rest_member.get('display_name_style')
+        if isinstance(st, dict):
+            name_font = discord_font_id_to_key(st.get('font_id'))
+            raw_colors = st.get('colors') or []
+            raw_eid = st.get('effect_id')
+            if raw_eid == 1 and not raw_colors:
+                color_mode = 'default'
+                primary_color = ''
+                secondary_color = ''
+            else:
+                color_mode = discord_effect_id_to_mode(raw_eid)
+                primary_color = int_to_hex(raw_colors[0]) if len(raw_colors) >= 1 and color_mode != 'default' else ''
+                secondary_color = int_to_hex(raw_colors[1]) if len(raw_colors) >= 2 and color_mode == 'gradient' else ''
+        else:
+            name_font = 'default'
+            color_mode = 'default'
+            primary_color = ''
+            secondary_color = ''
+    else:
+        name_font = normalize_font_id(cfg.get('name_font'))
+        color_mode = normalize_color_mode(cfg.get('color_mode'))
+        primary_color = str(cfg.get('primary_color') or '') if color_mode != 'default' else ''
+        secondary_color = str(cfg.get('secondary_color') or '') if color_mode == 'gradient' else ''
+
+    styled_nickname = raw_nickname
+
+    can_change_nick = True
+    if me is not None:
+        perms = getattr(me, 'guild_permissions', None)
+        if perms is not None:
+            is_admin = bool(getattr(perms, 'administrator', False))
+            can_change_nick = is_admin or bool(getattr(perms, 'change_nickname', False))
+
+    default_avatar_url = (
+        rest_global.get('avatar_url')
+        or _asset_url(getattr(bot_user, 'display_avatar', None) or getattr(bot_user, 'avatar', None))
+    )
+    guild_avatar_url = (
+        rest_member.get('guild_avatar_url')
+        or (_asset_url(getattr(me, 'guild_avatar', None)) if me is not None else '')
+    )
+    effective_avatar_url = (
+        guild_avatar_url
+        or default_avatar_url
+        or rest_member.get('display_avatar_url')
+        or (_asset_url(getattr(me, 'display_avatar', None)) if me is not None else '')
+    )
+
+    default_banner_url = (
+        rest_global.get('banner_url')
+        or _asset_url(getattr(bot_user, 'banner', None))
+    )
+    default_banner_color = str(
+        rest_global.get('banner_color')
+        or int_to_hex(
+            _role_color_int(
+                getattr(bot_user, 'accent_color', None) or getattr(bot_user, 'accent_colour', None)
+            )
+        )
+    )
+    guild_banner_url = (
+        rest_member.get('guild_banner_url')
+        or (_asset_url(getattr(me, 'guild_banner', None)) if me is not None else '')
+    )
+    effective_banner_url = (
+        guild_banner_url
+        or rest_member.get('display_banner_url')
+        or (_asset_url(getattr(me, 'display_banner', None)) if me is not None else '')
+        or default_banner_url
+    )
+
+    return {
+        'bot_in_guild': guild_obj is not None and me is not None,
+        'bot_username': bot_username,
+        'bot_display_name': bot_display_name,
+        'raw_nickname': raw_nickname,
+        'name_font': name_font,
+        'styled_nickname': styled_nickname,
+        'color_mode': color_mode,
+        'primary_color': primary_color,
+        'secondary_color': secondary_color,
+        'enhanced_role_colors': True,
+        'can_change_nick': bool(can_change_nick),
+        'can_manage_roles': True,
+        'blocking_role_name': '',
+        'effective_avatar_url': effective_avatar_url,
+        'guild_avatar_url': guild_avatar_url,
+        'default_avatar_url': default_avatar_url,
+        'has_custom_avatar': bool(guild_avatar_url),
+        'effective_banner_url': effective_banner_url,
+        'guild_banner_url': guild_banner_url,
+        'default_banner_url': default_banner_url,
+        'default_banner_color': default_banner_color,
+        'has_custom_banner': bool(guild_banner_url),
+        'fonts': list(BOT_NAME_FONTS),
+        'effects': list(BOT_NAME_EFFECTS),
+    }
+
+
+@panel_bp.route('/api/panel/guild/<guild_id>/bot-profile', methods=['POST'])
+def save_guild_bot_profile_route(guild_id: str):
+    """儲存或重設機器人在指定伺服器的檔案設定（暱稱、字體、名稱顏色、伺服器頭像與橫幅）。"""
+    if not can_manage_guild(guild_id):
+        return jsonify({'status': 'error', 'message': '權限不足'}), 403
+
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get('action') or 'save').strip().lower()
+    actor_raw = (session.get('user') or {}).get('id')
+    actor_id = int(actor_raw) if str(actor_raw or '').isdigit() else 0
+    guild_obj = _get_live_guild(guild_id)
+    bot = get_bot()
+    bot_online = bool(
+        bot is not None
+        and getattr(bot, 'loop', None) is not None
+        and bot.loop.is_running()
+        and guild_obj is not None
+    )
+
+    existing_cfg = get_guild_bot_profile(str(guild_id)) or {}
+
+    if action == 'reset':
+        warnings_list: list[str] = []
+        if bot_online:
+            async def _reset_discord_bot_profile():
+                g = bot.get_guild(int(guild_id))
+                if g is None:
+                    raise RuntimeError('找不到目標伺服器')
+                me = _get_bot_member_in_guild(g)
+                if me is None:
+                    raise RuntimeError('找不到機器人在該伺服器的成員資訊')
+
+                perms = getattr(me, 'guild_permissions', None)
+                is_admin = bool(getattr(perms, 'administrator', False)) if perms is not None else True
+                can_nick = is_admin or (bool(getattr(perms, 'change_nickname', False)) if perms is not None else True)
+                can_roles = is_admin or (bool(getattr(perms, 'manage_roles', False)) if perms is not None else True)
+
+                reason = f'透過網頁控制面板重設機器人伺服器檔案（操作者 ID：{actor_id}）'
+                edit_kwargs: dict[str, Any] = {'avatar': None, 'banner': None}
+                if can_nick:
+                    edit_kwargs['nick'] = None
+                elif getattr(me, 'nick', None):
+                    warnings_list.append('機器人缺少「更改暱稱」權限，未重設伺服器暱稱')
+
+                await me.edit(**edit_kwargs, reason=reason)
+
+                try:
+                    await _sync_discord_display_name_styles(
+                        bot,
+                        int(guild_id),
+                        name_font='default',
+                        color_mode='default',
+                        primary_color='',
+                        secondary_color='',
+                        reason=reason,
+                    )
+                except Exception:
+                    warnings_list.append('機器人伺服器檔案已重設，但重設原生名稱樣式時發生錯誤')
+
+                legacy_warn = await _cleanup_legacy_panel_color_role(
+                    g,
+                    me,
+                    existing_cfg,
+                    can_roles=can_roles,
+                    reason=reason,
+                )
+                if legacy_warn:
+                    warnings_list.append(legacy_warn)
+
+            try:
+                run_coroutine_threadsafe(_reset_discord_bot_profile(), timeout=25)
+            except discord.Forbidden:
+                return jsonify({'status': 'error', 'message': '機器人權限不足，無法重設伺服器檔案'}), 400
+            except discord.HTTPException as exc:
+                return jsonify({'status': 'error', 'message': f'Discord API 錯誤：{redact_secrets(str(exc))}'}), 400
+            except Exception as exc:
+                return jsonify({'status': 'error', 'message': f'重設失敗：{redact_secrets(str(exc))}'}), 400
+
+        delete_guild_bot_profile(str(guild_id))
+        _invalidate_bot_profile_cache(str(guild_id))
+        res_body: dict[str, Any] = {
+            'status': 'ok',
+            'message': '已重設機器人在本伺服器的檔案設定！',
+            'bot_profile': _serialize_bot_profile(str(guild_id), _get_live_guild(guild_id)),
+        }
+        if warnings_list:
+            res_body['warning'] = '；'.join(warnings_list)
+        return jsonify(res_body)
+
+    if action != 'save':
+        return jsonify({'status': 'error', 'message': '不支援的操作類型'}), 400
+
+    # 1. 驗證暱稱與字體
+    raw_nickname = str(payload.get('raw_nickname') or '').strip()
+    if len(raw_nickname) > 32:
+        return jsonify({'status': 'error', 'message': '機器人暱稱不可超過 32 個字元'}), 400
+
+    raw_font = payload.get('name_font')
+    if raw_font is not None and str(raw_font).strip() != '':
+        cleaned_font = str(raw_font).strip().lower()
+        if cleaned_font not in VALID_BOT_NAME_FONTS:
+            return jsonify({'status': 'error', 'message': '不支援的名稱字體選項'}), 400
+        name_font = cleaned_font
+    else:
+        name_font = 'default'
+
+    styled_nickname = raw_nickname
+
+    # 2. 驗證名稱顏色設定
+    color_mode = str(payload.get('color_mode') or 'default').strip().lower()
+    if color_mode not in VALID_COLOR_MODES:
+        return jsonify({'status': 'error', 'message': '不支援的顏色模式'}), 400
+
+    try:
+        primary_color = validate_hex_color(payload.get('primary_color')) or ''
+        secondary_color = validate_hex_color(payload.get('secondary_color')) or ''
+    except ValueError as exc:
+        return jsonify({'status': 'error', 'message': str(exc)}), 400
+
+    if color_mode == 'default':
+        primary_color = ''
+        secondary_color = ''
+    elif color_mode == 'gradient':
+        if not primary_color or not secondary_color:
+            return jsonify({'status': 'error', 'message': '漸層模式需要同時設定主要與次要顏色'}), 400
+    else:
+        if not primary_color:
+            return jsonify({'status': 'error', 'message': '請選擇名稱效果的主要顏色'}), 400
+        secondary_color = ''
+
+    # 3. 驗證並於 Flask 執行緒預先處理頭像／橫幅圖片（避免阻塞 Discord 事件迴圈）
+    avatar_action = str(payload.get('avatar_action') or 'keep').strip().lower()
+    banner_action = str(payload.get('banner_action') or 'keep').strip().lower()
+    if avatar_action not in ('keep', 'set', 'reset') or banner_action not in ('keep', 'set', 'reset'):
+        return jsonify({'status': 'error', 'message': '無效的頭像或橫幅操作類型'}), 400
+
+    avatar_bytes: Any = discord.utils.MISSING
+    if avatar_action == 'reset':
+        avatar_bytes = None
+    elif avatar_action == 'set':
+        avatar_data = str(payload.get('avatar_data') or '').strip()
+        avatar_url = str(payload.get('avatar_url') or '').strip()
+        try:
+            if avatar_data:
+                avatar_bytes = decode_base64_image(avatar_data, max_bytes=MAX_IMAGE_BYTES)
+            elif avatar_url:
+                avatar_bytes = fetch_safe_image_bytes(avatar_url, max_bytes=MAX_IMAGE_BYTES)
+            else:
+                return jsonify({'status': 'error', 'message': '請上傳頭像圖片或提供圖片網址'}), 400
+        except ValueError as exc:
+            return jsonify({'status': 'error', 'message': f'頭像設定失敗：{exc}'}), 400
+
+    banner_bytes: Any = discord.utils.MISSING
+    if banner_action == 'reset':
+        banner_bytes = None
+    elif banner_action == 'set':
+        banner_data = str(payload.get('banner_data') or '').strip()
+        banner_url = str(payload.get('banner_url') or '').strip()
+        try:
+            if banner_data:
+                banner_bytes = decode_base64_image(banner_data, max_bytes=MAX_IMAGE_BYTES)
+            elif banner_url:
+                banner_bytes = fetch_safe_image_bytes(banner_url, max_bytes=MAX_IMAGE_BYTES)
+            else:
+                return jsonify({'status': 'error', 'message': '請上傳橫幅圖片或提供圖片網址'}), 400
+        except ValueError as exc:
+            return jsonify({'status': 'error', 'message': f'橫幅設定失敗：{exc}'}), 400
+
+    # 離線或未同步時保留既有身分組紀錄，避免資料庫遺失面板建立的身分組參照
+    next_color_role_id = existing_cfg.get('color_role_id')
+    next_managed_by_panel = bool(existing_cfg.get('color_role_managed_by_panel'))
+    sync_warning = ''
+    effective_saved_font = name_font
+    effective_saved_color_mode = color_mode
+    effective_saved_primary = primary_color
+    effective_saved_secondary = secondary_color
+    confirmed_style_override: Optional[dict[str, Any]] = None
+
+    if bot_online:
+        async def _apply_discord_bot_profile():
+            g = bot.get_guild(int(guild_id))
+            if g is None:
+                raise RuntimeError('找不到目標伺服器')
+            me = _get_bot_member_in_guild(g)
+            if me is None:
+                raise RuntimeError('無法取得機器人在該伺服器的成員資訊')
+
+            perms = getattr(me, 'guild_permissions', None)
+            is_admin = bool(getattr(perms, 'administrator', False)) if perms is not None else True
+            can_nick = is_admin or (bool(getattr(perms, 'change_nickname', False)) if perms is not None else True)
+            can_roles = is_admin or (bool(getattr(perms, 'manage_roles', False)) if perms is not None else True)
+
+            reason = f'透過網頁控制面板更新機器人伺服器檔案（操作者 ID：{actor_id}）'
+
+            # A. 套用伺服器暱稱、頭像與橫幅
+            edit_kwargs: dict[str, Any] = {}
+            target_nick = styled_nickname or None
+            current_nick = getattr(me, 'nick', None) or None
+            if target_nick != current_nick:
+                if not can_nick:
+                    raise RuntimeError('機器人缺少「更改暱稱」權限，無法修改伺服器暱稱')
+                edit_kwargs['nick'] = target_nick
+
+            if avatar_bytes is not discord.utils.MISSING:
+                edit_kwargs['avatar'] = avatar_bytes
+            if banner_bytes is not discord.utils.MISSING:
+                edit_kwargs['banner'] = banner_bytes
+
+            if edit_kwargs:
+                await me.edit(**edit_kwargs, reason=reason)
+
+            # B. 套用 Discord 原生 Nitro 名稱字體與顏色特效（不建立額外身分組）
+            prev_font_key = normalize_font_id(existing_cfg.get('name_font'))
+            prev_color_mode = normalize_color_mode(existing_cfg.get('color_mode'))
+            style_ok = True
+            applied_style = {
+                'name_font': name_font,
+                'color_mode': color_mode,
+                'primary_color': primary_color,
+                'secondary_color': secondary_color,
+            }
+            style_warning = ''
+            if (
+                name_font != 'default'
+                or color_mode != 'default'
+                or prev_font_key != 'default'
+                or prev_color_mode != 'default'
+            ):
+                style_ok, applied_style, style_warning = await _sync_discord_display_name_styles(
+                    bot,
+                    int(guild_id),
+                    name_font=name_font,
+                    color_mode=color_mode,
+                    primary_color=primary_color,
+                    secondary_color=secondary_color,
+                    reason=reason,
+                )
+
+            # C. 將選取的主要顏色同步為身分組顏色（原身分組無法修改時自動建立「<名稱> 顏色」身分組）
+            bot_user_obj = getattr(bot, 'user', None)
+            bot_display_name = str(
+                getattr(bot_user_obj, 'global_name', None)
+                or getattr(bot_user_obj, 'name', None)
+                or ''
+            )
+            color_role_id, color_role_managed, color_warning = await _sync_bot_color_role(
+                g,
+                me,
+                existing_cfg,
+                bot_display_name=bot_display_name,
+                primary_color=primary_color,
+                color_mode=color_mode,
+                can_roles=can_roles,
+                reason=reason,
+            )
+
+            combined_warning = '；'.join(w for w in (color_warning, style_warning) if w)
+            return {
+                'warning': combined_warning,
+                'style_ok': style_ok,
+                'applied_style': applied_style,
+                'color_role_id': color_role_id,
+                'color_role_managed_by_panel': color_role_managed,
+            }
+
+        try:
+            sync_res = run_coroutine_threadsafe(_apply_discord_bot_profile(), timeout=25)
+            sync_warning = str(sync_res.get('warning') or '')
+            next_color_role_id = sync_res.get('color_role_id')
+            next_managed_by_panel = bool(sync_res.get('color_role_managed_by_panel'))
+            applied_style = sync_res.get('applied_style') or {}
+            effective_saved_font = normalize_font_id(applied_style.get('name_font'))
+            effective_saved_color_mode = normalize_color_mode(applied_style.get('color_mode'))
+            effective_saved_primary = str(applied_style.get('primary_color') or '')
+            effective_saved_secondary = str(applied_style.get('secondary_color') or '')
+            confirmed_style_override = {
+                'name_font': effective_saved_font,
+                'color_mode': effective_saved_color_mode,
+                'primary_color': effective_saved_primary,
+                'secondary_color': effective_saved_secondary,
+            }
+        except discord.Forbidden:
+            return jsonify({'status': 'error', 'message': '機器人權限不足，無法套用伺服器檔案設定'}), 400
+        except discord.HTTPException as exc:
+            return jsonify({'status': 'error', 'message': f'Discord API 拒絕更新：{redact_secrets(str(exc))}'}), 400
+        except Exception as exc:
+            return jsonify({'status': 'error', 'message': redact_secrets(str(exc))}), 400
+
+    save_guild_bot_profile(
+        str(guild_id),
+        {
+            'raw_nickname': raw_nickname,
+            'name_font': effective_saved_font,
+            'color_mode': effective_saved_color_mode,
+            'primary_color': effective_saved_primary,
+            'secondary_color': effective_saved_secondary,
+            'color_role_id': next_color_role_id,
+            'color_role_managed_by_panel': next_managed_by_panel,
+        },
+        updated_by=actor_id,
+    )
+    _invalidate_bot_profile_cache(str(guild_id))
+
+    resp_data: dict[str, Any] = {
+        'status': 'ok',
+        'message': '機器人伺服器檔案設定已成功儲存並同步至 Discord！',
+        'bot_profile': _serialize_bot_profile(
+            str(guild_id),
+            _get_live_guild(guild_id),
+            confirmed_style_override=confirmed_style_override,
+        ),
+    }
+    if sync_warning:
+        resp_data['warning'] = sync_warning
+    return jsonify(resp_data)
 
 
 @panel_bp.route('/api/panel/guild/<guild_id>/auto-reply/save', methods=['POST'])

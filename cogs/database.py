@@ -163,9 +163,14 @@ def init_db():
                 instruction TEXT,
                 channel_id INTEGER,
                 temperature REAL NOT NULL DEFAULT 0.7,
-                max_tokens INTEGER NOT NULL DEFAULT 3000
+                max_tokens INTEGER NOT NULL DEFAULT 3000,
+                use_container INTEGER NOT NULL DEFAULT 1
             );
             """)
+            # 舊版資料庫沒有 use_container 欄位：就地補上（預設 1 = 維持 Container 卡片格式）
+            cursor.execute("PRAGMA table_info(ai_settings);")
+            if 'use_container' not in {row[1] for row in cursor.fetchall()}:
+                cursor.execute("ALTER TABLE ai_settings ADD COLUMN use_container INTEGER NOT NULL DEFAULT 1;")
 
             # 11. 伺服器 AI 功能授權名單表 (封測階段限定 Owner Guild 與獲授權之伺服器)
             cursor.execute("""
@@ -304,6 +309,9 @@ def init_db():
 
             # 22. 伺服器訊息修改與刪除紀錄設定表 (供 cogs.manage /manage_msg_history 持久化儲存)
             _ensure_message_history_table(cursor)
+
+            # 23. 伺服器專屬機器人檔案設定表 (Bot Profile Settings)
+            _ensure_guild_bot_profiles_table(cursor)
 
             conn.commit()
 
@@ -714,7 +722,7 @@ def load_ai_settings() -> dict:
         try:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT guild_id, is_enabled, model, instruction, channel_id, temperature, max_tokens FROM ai_settings;"
+                "SELECT guild_id, is_enabled, model, instruction, channel_id, temperature, max_tokens, use_container FROM ai_settings;"
             )
             res = {}
             for row in cursor.fetchall():
@@ -725,6 +733,7 @@ def load_ai_settings() -> dict:
                     'channel_id': row['channel_id'],
                     'temperature': float(row['temperature']) if row['temperature'] is not None else DEFAULT_AI_TEMPERATURE,
                     'max_tokens': DEFAULT_AI_MAX_TOKENS if (row['max_tokens'] is None or int(row['max_tokens']) <= 1000) else int(row['max_tokens']),
+                    'use_container': bool(1 if row['use_container'] is None else row['use_container']),
                 }
             return res
         finally:
@@ -1062,7 +1071,7 @@ def get_guild_ai_settings(guild_id: str) -> dict:
         try:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT is_enabled, model, instruction, channel_id, temperature, max_tokens FROM ai_settings WHERE guild_id = ?;",
+                "SELECT is_enabled, model, instruction, channel_id, temperature, max_tokens, use_container FROM ai_settings WHERE guild_id = ?;",
                 (str(guild_id),),
             )
             row = cursor.fetchone()
@@ -1074,6 +1083,7 @@ def get_guild_ai_settings(guild_id: str) -> dict:
                     'channel_id': row['channel_id'],
                     'temperature': float(row['temperature']) if row['temperature'] is not None else DEFAULT_AI_TEMPERATURE,
                     'max_tokens': DEFAULT_AI_MAX_TOKENS if (row['max_tokens'] is None or int(row['max_tokens']) <= 1000) else int(row['max_tokens']),
+                    'use_container': bool(1 if row['use_container'] is None else row['use_container']),
                 }
         finally:
             conn.close()
@@ -1085,6 +1095,7 @@ def get_guild_ai_settings(guild_id: str) -> dict:
         'channel_id': None,
         'temperature': defaults['ai_temperature'],
         'max_tokens': defaults['ai_max_tokens'],
+        'use_container': True,
     }
 
 
@@ -1096,6 +1107,7 @@ def save_guild_ai_settings(guild_id: str, settings: dict) -> None:
         try:
             cursor = conn.cursor()
             is_enabled = 1 if settings.get('is_enabled', True) else 0
+            use_container = 1 if settings.get('use_container', True) else 0
             model = str(settings.get('model') or DEFAULT_AI_MODEL).strip()
             instruction = settings.get('instruction')
             if instruction is None:
@@ -1126,10 +1138,10 @@ def save_guild_ai_settings(guild_id: str, settings: dict) -> None:
 
             cursor.execute(
                 """
-                INSERT OR REPLACE INTO ai_settings (guild_id, is_enabled, model, instruction, channel_id, temperature, max_tokens)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO ai_settings (guild_id, is_enabled, model, instruction, channel_id, temperature, max_tokens, use_container)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (str(guild_id), is_enabled, model, instruction, channel_id, temperature, max_tokens),
+                (str(guild_id), is_enabled, model, instruction, channel_id, temperature, max_tokens, use_container),
             )
             conn.commit()
         finally:
@@ -4423,6 +4435,178 @@ def disable_message_history(guild_id: str | int, updated_by: int = 0) -> Optiona
             return _row_to_message_history_dict(row) if row is not None else None
         finally:
             conn.close()
+
+
+# ==============================================================================
+# 伺服器專屬機器人檔案設定 (Guild Bot Profiles) SQLite 資料存取層
+# ==============================================================================
+
+
+def _ensure_guild_bot_profiles_table(cursor: sqlite3.Cursor) -> None:
+    """確保 guild_bot_profiles 資料表已存在（支援熱重載時免重啟直接建表）。"""
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS guild_bot_profiles (
+            guild_id TEXT PRIMARY KEY,
+            raw_nickname TEXT NOT NULL DEFAULT '',
+            name_font TEXT NOT NULL DEFAULT 'default',
+            color_mode TEXT NOT NULL DEFAULT 'default',
+            primary_color TEXT NOT NULL DEFAULT '',
+            secondary_color TEXT NOT NULL DEFAULT '',
+            color_role_id INTEGER,
+            color_role_managed_by_panel INTEGER NOT NULL DEFAULT 0,
+            updated_at REAL NOT NULL DEFAULT 0,
+            updated_by INTEGER NOT NULL DEFAULT 0
+        );
+        """
+    )
+
+
+def _row_to_guild_bot_profile_dict(row: sqlite3.Row) -> dict[str, Any]:
+    """將 SQLite row 轉換為伺服器機器人檔案設定字典。"""
+    return {
+        "guild_id": str(row["guild_id"]),
+        "raw_nickname": str(row["raw_nickname"] or ""),
+        "name_font": str(row["name_font"] or "default"),
+        "color_mode": str(row["color_mode"] or "default"),
+        "primary_color": str(row["primary_color"] or ""),
+        "secondary_color": str(row["secondary_color"] or ""),
+        "color_role_id": int(row["color_role_id"]) if row["color_role_id"] is not None else None,
+        "color_role_managed_by_panel": bool(row["color_role_managed_by_panel"]),
+        "updated_at": float(row["updated_at"] or 0.0),
+        "updated_by": int(row["updated_by"] or 0),
+    }
+
+
+def get_guild_bot_profile(guild_id: str | int) -> Optional[dict[str, Any]]:
+    """取得指定伺服器的機器人檔案設定；若尚未設定則回傳 None。"""
+    init_db()
+    gid = str(guild_id).strip()
+    if not gid:
+        return None
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_guild_bot_profiles_table(cursor)
+            cursor.execute(
+                """
+                SELECT
+                    guild_id, raw_nickname, name_font, color_mode,
+                    primary_color, secondary_color, color_role_id,
+                    color_role_managed_by_panel, updated_at, updated_by
+                FROM guild_bot_profiles
+                WHERE guild_id = ?;
+                """,
+                (gid,),
+            )
+            row = cursor.fetchone()
+            return _row_to_guild_bot_profile_dict(row) if row is not None else None
+        finally:
+            conn.close()
+
+
+def save_guild_bot_profile(
+    guild_id: str | int,
+    data: dict[str, Any],
+    updated_by: int = 0,
+) -> dict[str, Any]:
+    """新增或更新指定伺服器的機器人檔案設定，並回傳最新設定字典。"""
+    init_db()
+    gid = str(guild_id).strip()
+    if not gid:
+        raise ValueError("guild_id 不可為空")
+
+    now_ts = time.time()
+    raw_nickname = str(data.get("raw_nickname") or "").strip()[:32]
+    name_font = str(data.get("name_font") or "default").strip() or "default"
+    color_mode = str(data.get("color_mode") or "default").strip() or "default"
+    primary_color = str(data.get("primary_color") or "").strip()
+    secondary_color = str(data.get("secondary_color") or "").strip()
+
+    raw_role_id = data.get("color_role_id")
+    color_role_id: Optional[int]
+    if raw_role_id is None or str(raw_role_id).strip() == "":
+        color_role_id = None
+    else:
+        color_role_id = int(raw_role_id)
+
+    managed_by_panel = 1 if data.get("color_role_managed_by_panel") else 0
+    actor_id = int(updated_by or 0)
+
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_guild_bot_profiles_table(cursor)
+            cursor.execute(
+                """
+                INSERT INTO guild_bot_profiles (
+                    guild_id, raw_nickname, name_font, color_mode,
+                    primary_color, secondary_color, color_role_id,
+                    color_role_managed_by_panel, updated_at, updated_by
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id) DO UPDATE SET
+                    raw_nickname = excluded.raw_nickname,
+                    name_font = excluded.name_font,
+                    color_mode = excluded.color_mode,
+                    primary_color = excluded.primary_color,
+                    secondary_color = excluded.secondary_color,
+                    color_role_id = excluded.color_role_id,
+                    color_role_managed_by_panel = excluded.color_role_managed_by_panel,
+                    updated_at = excluded.updated_at,
+                    updated_by = excluded.updated_by;
+                """,
+                (
+                    gid,
+                    raw_nickname,
+                    name_font,
+                    color_mode,
+                    primary_color,
+                    secondary_color,
+                    color_role_id,
+                    managed_by_panel,
+                    now_ts,
+                    actor_id,
+                ),
+            )
+            conn.commit()
+            return {
+                "guild_id": gid,
+                "raw_nickname": raw_nickname,
+                "name_font": name_font,
+                "color_mode": color_mode,
+                "primary_color": primary_color,
+                "secondary_color": secondary_color,
+                "color_role_id": color_role_id,
+                "color_role_managed_by_panel": bool(managed_by_panel),
+                "updated_at": now_ts,
+                "updated_by": actor_id,
+            }
+        finally:
+            conn.close()
+
+
+def delete_guild_bot_profile(guild_id: str | int) -> bool:
+    """刪除指定伺服器的機器人檔案設定紀錄，回傳是否確實刪除資料。"""
+    init_db()
+    gid = str(guild_id).strip()
+    if not gid:
+        return False
+
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_guild_bot_profiles_table(cursor)
+            cursor.execute("DELETE FROM guild_bot_profiles WHERE guild_id = ?;", (gid,))
+            deleted = cursor.rowcount > 0
+            conn.commit()
+            return deleted
+        finally:
+            conn.close()
+
 
 
 
