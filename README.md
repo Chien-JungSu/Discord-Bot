@@ -66,6 +66,7 @@
 - `/幹話`（或 `/ganhua`）：無參數直接隨機生成一句道地台灣幹話吐槽；亦支援對任意訊息按右鍵「應用程式」→「用幹話回覆」，或直接**回覆該訊息並輸入 `/幹話`／`/ganhua`** 於頻道針對對象訊息講幹話，若 `memes_data.json` 無匹配主題則自動呼叫 `gemini-3.5-flash-lite`（並以 NVIDIA NIM `z-ai/glm-5.3-flash` 快速備援）生成符合對象訊息的幹話並由 AI 填入關鍵字自動寫入 `memes_data.json`（機器人僅輸出幹話內容，修改 `memes_data.json` 後可使用 `/reload_cogs` 重載 `cogs.ganhua` 即時套用）
 - **伺服器管理套件（`/manage_*`）**：包含 `/manage_kick`、`/manage_ban`、`/manage_unban`、`/manage_timeout`、`/manage_untimeout`、`/manage_warn`、`/manage_warnings`、`/manage_purge`、`/manage_slowmode`、`/manage_lock`、`/manage_unlock`、`/manage_channel_create`、`/manage_channel_edit`、`/manage_channel_delete`、`/manage_announce`、`/manage_pin`、`/manage_role`、`/manage_nick`、`/manage_voice`、`/manage_member_info`、`/manage_msg_history`，依指令分層嚴格驗證執行者與機器人權限、頻道覆寫、身分組階層及高風險二次確認按鈕
 - **機器人狀態訊息輪替**：自動定時輪替 Discord 狀態訊息（支援「正在玩／正在聽／正在觀看／競爭中／自訂狀態」、手機上線圖示狀態 `mobile` 與 `{guilds}`、`{users}`、`{commands}`、`{latency}`、`{command_uses}`、`{songs_played}`、`{uptime}`、`{daily_checkins}` 動態變數），擁有者可於 Web 控制面板「管理員設定 → 狀態訊息輪替」即時增刪、拖曳排序與調整秒數（預設 30 秒）
+- **伺服器機器人檔案設定（Web 控制面板）**：具備管理權限的伺服器管理員可於 Web 控制面板「伺服器設定 → 機器人檔案設定」自訂機器人在該伺服器的專屬暱稱、11 種 Unicode 名稱字體轉換與即時預覽、名稱顏色（支援單色與已加成伺服器的雙色漸層／全息身分組色彩）以及伺服器專屬頭像與橫幅（支援本地圖片上傳或公開網址，並保留單獨還原／全部重設選項）
 - `!sync`（擁有者專用）：即時同步全域斜線／右鍵指令；`!sync guild` 或 `!sync .` 可立即同步目前伺服器指令
 
 ### 點歌者操作鎖
@@ -156,7 +157,7 @@
   - 獨立區塊公式（`$$...$$`、`\[...\]`、`\begin{aligned}` 等，支援含換行之多行方程組與分數／根式／矩陣／積分）與 Markdown 表格分別透過 `cogs/latex_renderer.py` 與 `cogs/table_renderer.py`（內建 **STIX Two Math** 出版級數學字型）渲染為純黑圓角高解析 PNG 卡片。
   - 當單則回覆文字較長、元件數較多或公式與表格圖片數量接近 Discord 單則訊息 10 張附件上限時，系統自動切割為多則 **UI Components V2 Container** 分段送出，確保公式卡片不會因單則容器上限回退為純文字；Token 與模型延遲統計固定附於最後一則卡片末端。
 - **智慧防誤觸發防護**：自動忽略 Discord 轉發（Forward）訊息，且當成員直接回覆機器人的非 AI 訊息（如自動回覆或限時訊息）時不誤觸發 AI 回覆。
-- **智慧工具調用與權限安全防護 (`cogs/ai_tools.py`)**：AI 可依使用者需求即時讀取機器人狀態、伺服器資訊、經濟、音樂／歌單、天氣／公車等資料、呼叫免費多後端即時網路搜尋（`web_search`，預設免金鑰支援網頁／新聞／百科搜尋）或代執行功能與管理指令；導入**意圖與權限雙重動態工具篩選**、**單步工具第二輪自動省略 Schema** 與**受限對話上下文視窗**（輕量工具操作自動精簡歷史與字元長度），有效降低輕量操作 Token 消耗與延遲。所有工具在執行前嚴格檢驗發起者真實 Discord 權限、頻道可見性、身分組階層、點歌鎖與擁有者身分，高風險／不可逆操作（如踢出、封鎖、清訊、刪頻道、轉帳、刪歌單、重載模組等）一律改以「限發起者點擊」的二次確認卡片執行並於確認時重驗權限。
+- **智慧工具調用與權限安全防護 (`cogs/ai_tools.py`)**：AI 可依使用者需求即時讀取機器人狀態、伺服器資訊、經濟、音樂／歌單、天氣／公車等資料、呼叫免費多後端即時網路搜尋（`web_search`，預設免金鑰支援網頁／新聞／百科搜尋）、觸發免費雙後端 AI 生圖（`generate_image`，Cloudflare Workers AI 優先 + NVIDIA NIM 自動備援，並內建冷卻防濫用保護與 Components V2 大圖內嵌）或代執行功能與管理指令；導入**意圖與權限雙重動態工具篩選**、**單步工具第二輪自動省略 Schema** 與**受限對話上下文視窗**（輕量工具操作自動精簡歷史與字元長度），有效降低輕量操作 Token 消耗與延遲。所有工具在執行前嚴格檢驗發起者真實 Discord 權限、頻道可見性、身分組階層、點歌鎖與擁有者身分，高風險／不可逆操作（如踢出、封鎖、清訊、刪頻道、轉帳、刪歌單、重載模組等）一律改以「限發起者點擊」的二次確認卡片執行並於確認時重驗權限。
 - **Discord 應用程式表情符號支援**：自動載入並快取機器人擁有的應用程式表情符號（Application Emojis），提示詞改採精簡 `:name:` 短碼清單注入以節省 Token，輸出後自動轉為完整 `<:name:id>`／`<a:name:id>` 格式；透過 `/bot_steal` 新增後自動更新快取。
 
 專案也包含 `cogs/web_server.py`（搭配 `cogs/panel_bp.py` 與 `cogs/profile_bp.py`），會在背景啟動 Flask 網頁伺服器（支援官網儀表板、指令文檔 `/docs`、網頁控制面板 `/panel` 與個人公開主頁 `/profile`），提供 Discord OAuth2 登入原頁導回、伺服器設定與個人歌單分頁管理，並提供健康檢查與狀態 API，方便部署於需要存活檢查的雲端平台。
@@ -224,7 +225,7 @@ LAVALINK_RECONNECT_COOLDOWN=節點未在連線池時自動重連的冷卻秒數�
 ```
 
 `GEMINI_API_KEY`（或 `GOOGLE_API_KEY`）與 `NVIDIA_API_KEY` 用於 `/ai` 多供應商免費問答閘道；`REURL_API_KEY` 用於 `/shorten`、`/reurl` 短網址功能；`DISCORD_CLIENT_ID`、`DISCORD_CLIENT_SECRET`、`DISCORD_REDIRECT_URI` 與 `FLASK_SECRET_KEY` 用於網頁控制面板與個人主頁 Discord OAuth2 登入驗證。
-`TDX_CLIENT_ID` 與 `TDX_CLIENT_SECRET` 用於 `/bus` 公車查詢。`DISCORD_OWNER_ID` 為選填，用來接收機器人錯誤通知與 AI 後備失敗通報（同時用於 `/node_kill`、`/node_revive` 權限檢查）。若未設定，錯誤通知會略過。
+`TDX_CLIENT_ID` 與 `TDX_CLIENT_SECRET` 用於 `/bus` 主資料源（交通部 TDX）；若未設定或 TDX 暫時異常時，六都（雙北、桃園、臺中、臺南、高雄）將自動切換地方政府官方公車動態備援，其他縣市則提供對應官方公車動態網直達導流。`DISCORD_OWNER_ID` 為選填，用來接收機器人錯誤通知與 AI 後備失敗通報（同時用於 `/node_kill`、`/node_revive` 權限檢查）。若未設定，錯誤通知會略過。
 也可以使用 `OWNER_ID` 作為 `DISCORD_OWNER_ID` 的替代名稱。`LAVALINK_NODE1_*` 與 `LAVALINK_NODE2_*` 用於設定雙公開 Lavalink v4 節點（若未設定 `LAVALINK_NODE1_URI` 會自動向下相容讀取 `LAVALINK_URI` / `LAVALINK_PASSWORD`）；只設定單一節點時會於後台 log 警告並降級為單節點模式，完全未設定時僅警告並略過節點連線，不影響其他功能啟動。
 `EMPTY_VOICE_CHANNEL_TIMEOUT` 為選填，設定語音頻道裡沒有真人成員（只剩機器人自己）超過幾秒後自動離開並清空佇列；未設定時預設為 60 秒。
 `LAVALINK_CONNECT_TIMEOUT` 與 `LAVALINK_SEARCH_TIMEOUT` 為選填，分別設定連線與單次搜尋逾時（預設皆為 15 秒）。
@@ -250,7 +251,7 @@ python main.py
 - `/steal emoji:<表情符號字串或引用>`：從 Discord 的表情符號 CDN 直接下載，並建立為本伺服器自訂表情；支援多個 emoji 一次處理，超過 256 KB 會回覆友善提示，不會直接顯示原始錯誤代碼
 - `/bot_steal emoji:<表情符號字串或引用>`：後台專屬（`owner_guild_only` 且限機器人擁有者）指令，解析與下載流程與 `/steal` 相同，但會透過機器人應用程式介面將表情符號直接新增至機器人的表情符號庫（自動避免與既有機器人表情符號名稱重複）
 - `/weather city:<縣市名稱或英文>`：查詢天氣，支援如 `臺北`、`Taichung`、`Matsu` 等對照
-- `/bus`：先選擇縣市，再輸入公車號碼，從去重站牌選單選擇站牌後一次顯示雙向（以「往XXX方向」標示）即時到站資訊；全程於原 ephemeral 訊息就地編輯更新，不重複洗版
+- `/bus`：先選擇縣市，再輸入公車號碼，從去重站牌選單選擇站牌後一次顯示雙向（以「往XXX方向」標示）即時到站資訊與實際資料來源；全程於原 ephemeral 訊息就地編輯更新，支援 TDX 異常／空資料時自動切換六都官方備援與全臺 22 縣市官方查詢按鈕導流，不重複洗版
 - `/server_info`：顯示所在伺服器的詳細資訊
 - `/welcome_active`：開啟歡迎設定互動面板。透過下拉選單設定歡迎頻道（必填）、規則頻道（選填）、身份組領取頻道（選填）以及新成員自動給予的身份組（選填，加入時自動指派）。需要「管理伺服器」權限。
 - `/welcome_inactive`：停用本伺服器的歡迎訊息功能。需要「管理伺服器」權限。
@@ -302,12 +303,12 @@ python main.py
 - **右鍵訊息選單「限時訊息」**：對自己傳送的訊息按右鍵 →「應用程式」→「限時訊息」，機器人會傳送私密訊息（Ephemeral）讓使用者透過下拉選單選擇有效時間（`1min`、`30min`、`1hr`、`6hr`、`12hr`、`24hr`，有效時間自點擊指令當下起算）；選取後機器人會刪除原訊息並代為重發（保留原文字與圖片附件，底部附上 `-# 由 {username} 傳送` 與動態剩餘時間），到期後自動刪除。
 
 - `/shorten url:<網址> [utm_source] [utm_medium] [utm_campaign] [ephemeral]`（或 `/reurl`）：透過 Reurl.cc 縮短網址，未輸入協定時自動補上 `https://`，可選填 UTM 追蹤參數與公開／私密回覆，底部顯示今日配額；亦支援對訊息按右鍵「應用程式」→「縮短訊息中的網址」。
-- `/ai prompt:<提問內容> [image:<圖片>] [video:<影片>] [provider:<模型或供應商>] [system_prompt:<人設指令>]`：向免費多供應商 AI 閘道發問，支援文字、PNG/JPG/WebP/GIF 圖片與 MP4/MOV/WebM/MKV/AVI 影片多模態（含影片時預設路由至 NVIDIA NIM `minimaxai/minimax-m3.1-flash`）；預設使用最新 `gemini-3.5-flash-lite`，選單列出 `gemini-4-hydrogen`（Gemini Hydrogen）、`z-ai/glm-5.3-flash`、`minimaxai/minimax-m3.1-flash`、`mistralai/mistral-large-4-1t-a52b` 等各級模型，發生 429 或逾時自動容錯切換且無任何 AI 貨幣扣款限制；支援 `@機器人` 提及、直接回覆 AI 訊息與專屬頻道自然對話（自動過濾轉發訊息與回覆非 AI 訊息），並內建行內 LaTeX Unicode 排版（含純數值 `$24$`）、區塊公式與 Markdown 表格純黑圓角 PNG 卡片渲染及多 Container 自動切割。
+- `/ai prompt:<提問內容> [image:<圖片>] [video:<影片>] [provider:<模型或供應商>] [system_prompt:<人設指令>] [use_container:<True/False>]`：向免費多供應商 AI 閘道發問，支援文字、PNG/JPG/WebP/GIF 圖片與 MP4/MOV/WebM/MKV/AVI 影片多模態（含影片時預設路由至 NVIDIA NIM `minimaxai/minimax-m3.1-flash`）；預設使用最新 `gemini-3.5-flash-lite`，選單列出 `gemini-4-hydrogen`（Gemini Hydrogen）、`z-ai/glm-5.3-flash`、`minimaxai/minimax-m3.1-flash`、`mistralai/mistral-large-4-1t-a52b` 等各級模型，發生 429 或逾時自動容錯切換且無任何 AI 貨幣扣款限制；支援 `@機器人` 提及、直接回覆 AI 訊息與專屬頻道自然對話（自動過濾轉發訊息與回覆非 AI 訊息，回覆格式依伺服器設定決定，`/ai` 可用 `use_container` 臨時覆蓋是否使用 Container 卡片或純文字），並內建行內 LaTeX Unicode 排版（含純數值 `$24$`）、區塊公式與 Markdown 表格純黑圓角 PNG 卡片渲染及多 Container 自動切割。
 - `/ai_reset`（或 `/reset`）：清除當前頻道的 AI 對話記憶。
 - `/ai_provider`（或 `/provider`）：檢視目前各 AI 供應商連線狀態、預設模型與冷卻資訊。
 - `/ai_persona [instruction:<人設指令>] [clear:<True/False>]`（或 `/persona`）：查看或自訂當前頻道的 AI 人設指令。
-- `/ai_config`：檢視本伺服器目前的 AI 設定（預設引擎、限定頻道、創意度、最大長度與啟用狀態）。
-- `/ai_settings [model] [instruction] [channel] [clear_channel] [temperature] [max_tokens] [enabled]`：由管理員調整本伺服器 AI 預設模型、人設指令、專屬頻道與開關（亦可透過 `/panel` 網頁控制面板調整，需「管理伺服器」權限）。
+- `/ai_config`：檢視本伺服器目前的 AI 設定（預設引擎、限定頻道、回覆格式、創意度、最大長度與啟用狀態）。
+- `/ai_settings [model] [instruction] [channel] [clear_channel] [temperature] [max_tokens] [enabled] [use_container]`：由管理員調整本伺服器 AI 預設模型、人設指令、專屬頻道、是否預設使用 Container 卡片與開關（亦可透過 `/panel` 網頁控制面板調整，需「管理伺服器」權限）。
 - `/幹話`（或 `/ganhua`）：無須參數直接隨機生成一句道地台灣幹話發佈到頻道；亦支援對任意訊息按右鍵「應用程式」→「用幹話回覆」，或**回覆該訊息輸入 `/幹話`／`/ganhua`**（本地無匹配時自動透過 `gemini-3.5-flash-lite`／`z-ai/glm-5.3-flash` 生成幹話與關鍵字並寫入 `memes_data.json`，機器人僅輸出幹話內容）。
 - **伺服器管理指令（`/manage_*` 系列，嚴格檢查權限、頻道覆寫與身分組階層，高風險操作附二次確認）**：
   - `/manage_kick member:<成員> [reason]`：踢出成員。需「踢出成員」權限。
@@ -406,8 +407,8 @@ python main.py
 ## 特別說明
 
 - `/weather` 會呼叫中央氣象署公開資料 API，全程啟用 TLS 憑證驗證（沿用 `cogs/tls.py` 的共用 SSL context，相容舊式政府 CA 憑證鏈）；若憑證驗證失敗會直接回報連線異常，不會關閉驗證重試。
-- `/bus` 會呼叫交通部 TDX API 查詢公車路線站點與即時到站資訊。所有公車查詢訊息皆為僅使用者可見，避免干擾頻道版面。
-- `/bus` 若輸入不存在的公車號碼，會提示找不到站牌或到站資料；若發生未知錯誤，會自動嘗試 DM 通知 `DISCORD_OWNER_ID`。
+- `/bus` 優先呼叫交通部 TDX API（單次逾時 5 秒），並具備**異質公車備援機制**：當 TDX 憑證未設定、發生異常（啟動 2 分鐘熔斷冷卻）或回傳空資料時，六都自動切換至地方政府官方公車動態來源，站序亦支援 24 小時 Stale-While-Error 記憶體容錯；若地方端點亦無法取得或為非六都縣市，則就地顯示對應官方公車動態網站直達按鈕。所有公車查詢訊息皆為僅使用者可見，避免干擾頻道版面。
+- `/bus` 若輸入不存在的公車號碼，會提示找不到站牌或到站資料；備援切換成功或正常降級導流不會重複私訊打擾擁有者，僅於未預期程式例外時自動嘗試 DM 通知 `DISCORD_OWNER_ID`。
 - `/music_join`、`/music_leave`、`/music_play`、`/music_play_next`、`/music_queue`、`/music_queue_clear`、`/music_node_status` 需要已安裝 `wavelink>=3.5.0,<4.0.0` 並設定 `LAVALINK_NODE1_*` / `LAVALINK_NODE2_*`（或向下相容之 `LAVALINK_URI` / `LAVALINK_PASSWORD`）；未安裝或節點無法連線時，這些指令會回覆友善錯誤訊息，不影響機器人其他功能。
 - **雙 Lavalink 節點容錯與故障轉移（第 8 週新增）**：
   - 因免費託管（如 Render）資源有限且自架 YouTube `poToken`／OAuth2 維護門檻高，本專案採用**雙第三方公開 Lavalink v4 節點**而不自架；只設定單一節點時會自動降級運作並於 log 警告。
