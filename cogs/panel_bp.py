@@ -422,8 +422,6 @@ def oauth_callback():
 
     # 篩選可管理的伺服器
     manageable_guilds = []
-    bot = get_bot()
-    bot_guild_ids = {str(g.id) for g in bot.guilds} if bot else set()
 
     for g in guilds_data:
         try:
@@ -435,16 +433,13 @@ def oauth_callback():
         # 嚴格禁止加入 or is_owner！即便是機器人擁有者，在自己沒有管理權限的伺服器同樣不可見、不可更改！
         can_manage = is_g_owner or (perms & 0x8 != 0) or (perms & 0x20 != 0)
         if can_manage:
-            icon_hash = g.get('icon')
-            icon_url = f"https://cdn.discordapp.com/icons/{g['id']}/{icon_hash}.png" if icon_hash else None
+            # Session Cookie 上限約 4 KB：僅保存精簡欄位，圖示網址與機器人加入狀態於渲染時再推導
             manageable_guilds.append({
                 'id': str(g['id']),
-                'name': g.get('name', '未命名伺服器'),
-                'icon': icon_hash,
-                'icon_url': icon_url,
+                'name': str(g.get('name') or '未命名伺服器')[:100],
+                'icon': g.get('icon'),
                 'owner': is_g_owner,
                 'permissions': perms,
-                'bot_in_guild': str(g['id']) in bot_guild_ids,
             })
 
     avatar_hash = user_data.get('avatar')
@@ -581,9 +576,16 @@ def _render_control_panel(panel_section: str = 'home'):
     # 更新 Session 中各伺服器的機器人在線/加入狀態
     bot = get_bot()
     bot_guild_ids = {str(g.id) for g in bot.guilds} if bot else set()
-    guilds = session.get('guilds', [])
-    for g in guilds:
-        g['bot_in_guild'] = str(g.get('id')) in bot_guild_ids
+    guilds = []
+    for g in session.get('guilds', []):
+        icon_hash = g.get('icon')
+        guilds.append({
+            **g,
+            'icon_url': g.get('icon_url') or (
+                f"https://cdn.discordapp.com/icons/{g.get('id')}/{icon_hash}.png" if icon_hash else None
+            ),
+            'bot_in_guild': str(g.get('id')) in bot_guild_ids,
+        })
 
     # 邀請網址
     invite_url = (

@@ -596,10 +596,12 @@ def profile_view(username: str):
     current_role_view = "owner" if is_owner else "visitor"
 
     # 5. 紀錄與查詢個人檔案瀏覽次數 (CSV + SQLite 持久化，支援純 SVG 視覺作圖)
-    view_session_key = f"viewed_profile_{clean_username}"
-    should_increment = not session.get(view_session_key)
+    # 以單一上限 50 筆之清單記錄本 Session 已瀏覽的主頁，避免每瀏覽一個主頁就新增一個 Session 鍵導致 Cookie 膨脹
+    viewed_profiles = [str(v) for v in (session.get('viewed_profiles') or []) if isinstance(v, str)]
+    should_increment = clean_username not in viewed_profiles
     if should_increment:
-        session[view_session_key] = True
+        viewed_profiles.append(clean_username)
+        session['viewed_profiles'] = viewed_profiles[-50:]
 
     view_stats = _db_mod.record_profile_view(clean_username, increment=should_increment)
 
