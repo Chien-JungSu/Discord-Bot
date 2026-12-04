@@ -1285,8 +1285,13 @@ def save_guild_manage_msg_history(guild_id: str):
 
         try:
             created_info = run_coroutine_threadsafe(_create_log_channel(), timeout=15)
+        except RuntimeError as exc:
+            return jsonify({'status': 'error', 'message': f'❌ 建立紀錄頻道失敗：{exc}'}), 400
+        except discord.Forbidden:
+            return jsonify({'status': 'error', 'message': '❌ 建立紀錄頻道失敗：機器人權限不足'}), 400
         except Exception as exc:
-            return jsonify({'status': 'error', 'message': f'建立紀錄頻道失敗：{exc}'}), 400
+            print(f"⚠️ 建立訊息紀錄頻道失敗: {redact_secrets(str(exc))}")
+            return jsonify({'status': 'error', 'message': '❌ 建立紀錄頻道失敗，請稍後再試'}), 400
 
         set_message_history_channel(guild_id, int(created_info['id']), updated_by=actor_id, enabled=True)
         _sync_cog_settings('Manage')
@@ -1363,8 +1368,13 @@ def save_guild_manage_msg_history(guild_id: str):
 
         try:
             run_coroutine_threadsafe(_verify_and_restrict_channel(), timeout=15)
+        except RuntimeError as exc:
+            return jsonify({'status': 'error', 'message': f'❌ {exc}'}), 400
+        except discord.Forbidden:
+            return jsonify({'status': 'error', 'message': '❌ 機器人權限不足，無法調整紀錄頻道權限'}), 400
         except Exception as exc:
-            return jsonify({'status': 'error', 'message': str(exc)}), 400
+            print(f"⚠️ 設定訊息紀錄頻道失敗: {redact_secrets(str(exc))}")
+            return jsonify({'status': 'error', 'message': '❌ 設定紀錄頻道失敗，請稍後再試'}), 400
 
     set_message_history_channel(guild_id, int(channel_id_str), updated_by=actor_id, enabled=True)
     _sync_cog_settings('Manage')
