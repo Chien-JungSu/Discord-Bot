@@ -387,63 +387,145 @@
     return normalizeCssColorValue(val);
   }
 
+  // Markdown 渲染結果白名單：僅允許下列標籤，並逐一重建屬性（未列出之標籤直接移除、保留內文）
+  const MD_ALLOWED_TAGS = new Set([
+    'p', 'br', 'hr', 'div', 'span', 'strong', 'b', 'em', 'i', 'u', 's', 'del', 'ins', 'mark', 'sub', 'sup', 'small', 'kbd',
+    'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'a', 'img', 'input', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption',
+  ]);
+  const MD_VOID_TAGS = new Set(['br', 'hr', 'img', 'input']);
+  // 連同內容一併移除的危險容器標籤
+  const MD_DROP_WITH_CONTENT_RE = /<(script|style|iframe|object|embed|form|textarea|select|option|noscript|template|svg|math|title|xmp|noembed|noframes)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+  const MD_CALLOUT_KINDS = new Set(['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION']);
+
+  function escapeMdAttr(val) {
+    return String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  // 解碼屬性值中的 HTML 實體（含 &colon; 等具名實體與十／十六進位數值實體），以便正確判定 URL 協定
+  function decodeMdAttrEntities(val) {
+    const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", colon: ':', tab: '\t', newline: '\n', nbsp: ' ', sol: '/', lpar: '(', rpar: ')' };
+    return String(val ?? '').replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);?/gi, (m, ent) => {
+      const key = ent.toLowerCase();
+      if (key.startsWith('#x')) {
+        const code = parseInt(key.slice(2), 16);
+        return Number.isFinite(code) && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+      }
+      if (key.startsWith('#')) {
+        const code = parseInt(key.slice(1), 10);
+        return Number.isFinite(code) && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+      }
+      return Object.prototype.hasOwnProperty.call(named, key) ? named[key] : m;
+    });
+  }
+
+  // 僅允許 http(s)、mailto 協定與站內相對路徑／錨點；其餘（javascript:、data:、vbscript: 等）一律拒絕
+  function safeMdUrl(rawVal, { allowMailto = false } = {}) {
+    const decoded = decodeMdAttrEntities(rawVal).trim();
+    if (!decoded) return '';
+    const compact = decoded.replace(/[\s\u0000-\u001F\u007F]+/g, '').toLowerCase();
+    if (compact.startsWith('//')) return '';
+    if (compact.startsWith('#') || compact.startsWith('/') || compact.startsWith('./') || compact.startsWith('../')) return decoded;
+    if (compact.startsWith('http://') || compact.startsWith('https://')) return decoded;
+    if (allowMailto && compact.startsWith('mailto:')) return decoded;
+    // 無協定之相對路徑（不含冒號）視為安全
+    if (!compact.includes(':')) return decoded;
+    return '';
+  }
+
+  function parseMdAttributes(attrsStr) {
+    const attrs = {};
+    const re = /([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    let m;
+    while ((m = re.exec(String(attrsStr || ''))) !== null) {
+      const name = m[1].toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(attrs, name)) continue;
+      const value = m[2] ?? m[3] ?? m[4];
+      attrs[name] = value === undefined ? true : value;
+    }
+    return attrs;
+  }
+
+  function buildSafeMdTag(tag, attrs, editable) {
+    const out = [];
+    const strAttr = (name) => (typeof attrs[name] === 'string' ? attrs[name] : '');
+
+    if (tag === 'input') {
+      if (decodeMdAttrEntities(strAttr('type')).trim().toLowerCase() !== 'checkbox') return '';
+      const isChecked = Object.prototype.hasOwnProperty.call(attrs, 'checked');
+      return `<input type="checkbox"${isChecked ? ' checked' : ''}${editable ? '' : ' disabled'} />`;
+    }
+
+    if (tag === 'a') {
+      const href = safeMdUrl(strAttr('href'), { allowMailto: true });
+      out.push(` href="${escapeMdAttr(href || '#')}"`);
+      if (strAttr('title')) out.push(` title="${escapeMdAttr(decodeMdAttrEntities(strAttr('title')))}"`);
+      if (strAttr('target').toLowerCase() === '_blank') out.push(' target="_blank" rel="noopener noreferrer"');
+    } else if (tag === 'img') {
+      const src = safeMdUrl(strAttr('src'));
+      if (!src) return '';
+      out.push(` src="${escapeMdAttr(src)}"`);
+      out.push(` alt="${escapeMdAttr(decodeMdAttrEntities(strAttr('alt')))}"`);
+      if (strAttr('title')) out.push(` title="${escapeMdAttr(decodeMdAttrEntities(strAttr('title')))}"`);
+    } else if (tag === 'span') {
+      const styleBody = decodeMdAttrEntities(strAttr('style'));
+      const colorDecl = styleBody.match(/(?:^|;)\s*color\s*:\s*([^;]+)/i);
+      const safeColor = colorDecl ? normalizeCssColorValue(colorDecl[1]) : '';
+      if (safeColor) out.push(` style="color: ${safeColor}"`);
+    } else if (tag === 'ol') {
+      const start = parseInt(strAttr('start'), 10);
+      if (Number.isFinite(start) && start >= 0 && start < 100000) out.push(` start="${start}"`);
+    } else if (tag === 'th' || tag === 'td') {
+      const align = strAttr('align').toLowerCase();
+      if (['left', 'center', 'right'].includes(align)) out.push(` align="${align}"`);
+    } else if (tag === 'blockquote') {
+      const kind = strAttr('data-callout').toUpperCase();
+      if (MD_CALLOUT_KINDS.has(kind)) out.push(` data-callout="${kind}"`);
+    }
+
+    // class 僅保留預期之安全白名單
+    if (strAttr('class')) {
+      const safeTokens = strAttr('class')
+        .split(/\s+/)
+        .filter((tok) => /^(?:md-callout|md-task-list|md-task-item|language-[a-zA-Z0-9_-]+)$/.test(tok));
+      if (safeTokens.length) out.push(` class="${safeTokens.join(' ')}"`);
+    }
+
+    return `<${tag}${out.join('')}${MD_VOID_TAGS.has(tag) ? ' /' : ''}>`;
+  }
+
+  /**
+   * Markdown 渲染結果之白名單安全過濾：
+   * 逐一比對標籤並依白名單「重建」標籤與屬性（而非從原字串中刪除危險片段），
+   * 任何無法辨識為合法標籤的 `<` 一律轉義為 `&lt;`，杜絕 `<img/src=x/onerror=...>`、
+   * 實體編碼 `javascript&colon;` 與未閉合標籤等繞過手法。
+   */
   function sanitizeRenderedMarkdownHtml(html, options = {}) {
     if (!html) return '';
     const editable = Boolean(options.editable);
     let out = String(html);
-    // 1. 移除危險執行或嵌入標籤及其內容
-    out = out.replace(/<(script|style|iframe|object|embed|form|textarea|select|option)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
-    out = out.replace(/<(script|style|iframe|object|embed|meta|link|base)\b[^>]*\/?>/gi, '');
+    // 1. 移除危險容器標籤及其內容（含未閉合者之開頭標籤，後續步驟亦會轉義殘留之 <）
+    let prev;
+    do {
+      prev = out;
+      out = out.replace(MD_DROP_WITH_CONTENT_RE, '');
+    } while (out !== prev);
+    // 移除 HTML 註解
+    out = out.replace(/<!--[\s\S]*?-->/g, '');
 
-    // 2. 清理所有標籤上的危險屬性、事件處理器與限制 style 僅允許安全文字顏色
-    out = out.replace(/<([a-zA-Z0-9]+)(\s+[^>]*)?\/?>/g, (full, tagName, attrsStr) => {
+    // 2. 逐一處理標籤：合法者依白名單重建、不合法者移除，單獨的 < 轉義
+    return out.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s|\/)[^<>]*)?>|</g, (full, closing, tagName, attrsStr) => {
+      if (!tagName) return '&lt;';
       const tag = tagName.toLowerCase();
-      const selfClosing = /\/\s*>$/.test(full);
-      if (tag === 'input') {
-        const isCheckbox = Boolean(attrsStr && /\btype\s*=\s*["']?checkbox["']?/i.test(attrsStr));
-        if (!isCheckbox) return '';
-        const isChecked = Boolean(attrsStr && /\bchecked(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/i.test(attrsStr));
-        return `<input type="checkbox"${isChecked ? ' checked' : ''}${editable ? '' : ' disabled'} />`;
-      }
-
-      if (!attrsStr) return `<${tag}${selfClosing ? ' /' : ''}>`;
-
-      // 移除所有 on* 事件屬性
-      let cleanAttrs = attrsStr.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-
-      // 過濾 href / src 中的 javascript: 或危險 data: URI
-      cleanAttrs = cleanAttrs.replace(/\s+(href|src)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (m, attrName, qVal, d1, d2, d3) => {
-        const uri = String(d1 ?? d2 ?? d3 ?? '').trim();
-        const lowerUri = uri.replace(/[\s\u0000-\u001F]+/g, '').toLowerCase();
-        if (lowerUri.startsWith('javascript:') || lowerUri.startsWith('vbscript:') || lowerUri.startsWith('data:text/html')) {
-          return ` ${attrName}="#"`;
-        }
-        return m;
-      });
-
-      // 僅對 <span> 允許合法 color 的 style 屬性，其餘標籤與 CSS 屬性一律移除
-      cleanAttrs = cleanAttrs.replace(/\s+style\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (m, qVal, d1, d2, d3) => {
-        if (tag !== 'span') return '';
-        const styleBody = String(d1 ?? d2 ?? d3 ?? '');
-        const colorDecl = styleBody.match(/(?:^|;)\s*color\s*:\s*([^;]+)/i);
-        if (!colorDecl) return '';
-        const safeColor = normalizeCssColorValue(colorDecl[1]);
-        return safeColor ? ` style="color: ${safeColor}"` : '';
-      });
-
-      // 限制 class / data-callout 僅保留預期安全白名單
-      cleanAttrs = cleanAttrs.replace(/\s+class\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (m, qVal, d1, d2, d3) => {
-        const rawCls = String(d1 ?? d2 ?? d3 ?? '');
-        const safeTokens = rawCls
-          .split(/\s+/)
-          .filter((tok) => /^(?:md-callout|md-task-list|md-task-item|language-[a-zA-Z0-9_-]+)$/.test(tok));
-        return safeTokens.length ? ` class="${safeTokens.join(' ')}"` : '';
-      });
-
-      return `<${tag}${cleanAttrs}${selfClosing ? ' /' : ''}>`;
+      if (!MD_ALLOWED_TAGS.has(tag)) return '';
+      if (closing) return MD_VOID_TAGS.has(tag) ? '' : `</${tag}>`;
+      return buildSafeMdTag(tag, parseMdAttributes(attrsStr), editable);
     });
-
-    return out;
   }
 
   function convertCalloutsAndTaskLists(html, editable = false) {

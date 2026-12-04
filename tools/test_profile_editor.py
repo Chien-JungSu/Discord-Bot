@@ -1430,6 +1430,27 @@ assert.strictEqual(safeColored.includes('onerror='), false, '不可保留 onerro
 assert.strictEqual(safeColored.includes('onclick='), false, '不可保留 onclick 事件屬性');
 assert.strictEqual(safeColored.includes('position: fixed'), false, '不可保留 color 以外的 CSS 屬性');
 
+// 7.5.1 白名單重建：常見繞過手法（斜線分隔屬性、實體編碼協定、未閉合標籤、未知標籤事件）皆須失效
+const bypassCases = [
+  '<img/src=x/onerror=alert(1)>',
+  '<a href="javascript&colon;alert(1)">x</a>',
+  '<a href="jav&#x09;ascript:alert(1)">x</a>',
+  '<details open ontoggle=alert(1)>hi</details>',
+  '<img src=x onerror=alert(1)//',
+  '<svg><script>alert(1)</script></svg>',
+  '<a href="x"onclick=alert(1)>y</a>',
+];
+bypassCases.forEach((payload) => {
+  const cleaned = sanitizeRenderedMarkdownHtml(payload);
+  assert.strictEqual(/<[^>]*\son[a-z]+\s*=/i.test(cleaned), false, `不可殘留事件屬性：${payload} => ${cleaned}`);
+  assert.strictEqual(/<img[^>]*\sonerror\s*=/i.test(cleaned), false, `不可殘留 onerror：${payload} => ${cleaned}`);
+  assert.strictEqual(/href="[^"]*script:/i.test(cleaned), false, `不可殘留危險協定：${payload} => ${cleaned}`);
+  assert.strictEqual(/<(details|svg|script)/i.test(cleaned), false, `不可殘留非白名單標籤：${payload} => ${cleaned}`);
+});
+const keptMd = sanitizeRenderedMarkdownHtml('<blockquote class="md-callout" data-callout="NOTE"><p>a &amp; b</p></blockquote><a href="https://e.com/?a=1&amp;b=2">x</a>');
+assert.ok(keptMd.includes('data-callout="NOTE"') && keptMd.includes('class="md-callout"'), '應保留提示框白名單屬性');
+assert.ok(keptMd.includes('href="https://e.com/?a=1&amp;b=2"'), '應保留合法連結並維持實體編碼');
+
 // 7.6 Ctrl+Z 撤回與 Ctrl+Shift+Z 取消撤回（WYSIWYG DOM 與 Markdown 模型雙向同步）
 ed1.innerHTML = '<p>撤回基準文字</p>';
 selectTextRange(ed1.querySelector('p').firstChild, 0, 2);
