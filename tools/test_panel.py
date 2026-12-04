@@ -3945,3 +3945,102 @@ def test_dev_login_disabled_without_flag():
         app.testing = original_testing
         if original_flag is not None:
             _os.environ['ENABLE_DEV_LOGIN'] = original_flag
+
+
+def _phase2_temp_db():
+    """建立隔離之暫存 SQLite 資料庫，回傳 (tmpdir, 還原函式)。"""
+    import shutil
+    import tempfile
+    import cogs.database as db
+
+    tmpdir = tempfile.mkdtemp(prefix='test_panel_phase2_')
+    orig = (db.DB_FILE, db._db_initialized, db._wal_initialized)
+    db.DB_FILE = _os.path.join(tmpdir, 'test_phase2.db')
+    db._db_initialized = False
+    db._wal_initialized = False
+    db.init_db()
+
+    def _restore():
+        db.DB_FILE, db._db_initialized, db._wal_initialized = orig
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    return tmpdir, _restore
+
+
+def test_reaction_role_validation_blocks_privilege_escalation():
+    """表符身分組不可設定 @everyone、整合身分組，或位階不低於機器人／操作者最高身分組的身分組；
+    且頻道查詢不得取得其他伺服器的頻道。"""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import discord
+    import cogs.panel_bp as panel_bp_mod
+
+    class _Role:
+        def __init__(self, rid, name, position, managed=False, default=False):
+            self.id, self.name, self.position, self.managed, self._default = rid, name, position, managed, default
+
+        def is_default(self):
+            return self._default
+
+        def __ge__(self, other):
+            return self.position >= other.position
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    _tmp, restore = _phase2_temp_db()
+    orig_bot = app.config.get('BOT')
+    try:
+        gid = '222222222222222222'
+        admin_uid = 888888888888888888  # dev-login role=admin 之使用者 ID
+        roles = {
+            1: _Role(1, '@everyone', 0, default=True),
+            2: _Role(2, '成員', 2),
+            3: _Role(3, '整合', 3, managed=True),
+            4: _Role(4, '管理員', 6),
+            5: _Role(5, '機器人', 8),
+        }
+        actor = SimpleNamespace(id=admin_uid, top_role=roles[4])
+        fake_guild = SimpleNamespace(
+            id=int(gid),
+            owner_id=1,
+            me=SimpleNamespace(top_role=roles[5]),
+            get_role=lambda rid: roles.get(int(rid)),
+            get_member=lambda uid: actor if int(uid) == admin_uid else None,
+        )
+        app.config['BOT'] = SimpleNamespace(
+            loop=loop,
+            guilds=[fake_guild],
+            get_guild=lambda g: fake_guild if int(g) == int(gid) else None,
+        )
+
+        with app.test_request_context():
+            from flask import session
+            session['user'] = {'id': str(admin_uid)}
+            check = panel_bp_mod._validate_reaction_role_ids
+            assert check(gid, [2]) is None
+            assert '不屬於此伺服器' in check(gid, [99])
+            assert '系統或整合' in check(gid, [1])
+            assert '系統或整合' in check(gid, [3])
+            assert '您的最高身分組' in check(gid, [4])
+            assert '機器人最高身分組' in check(gid, [5])
+
+        # 頻道查詢：快取未命中時只接受同一伺服器的頻道
+        foreign = MagicMock(spec=discord.TextChannel)
+        foreign.guild = SimpleNamespace(id=777)
+
+        async def _fetch_foreign(cid):
+            return foreign
+
+        guild_for_fetch = SimpleNamespace(id=int(gid), get_channel=lambda cid: None, fetch_channel=_fetch_foreign)
+        resolved = asyncio.run_coroutine_threadsafe(
+            panel_bp_mod._resolve_guild_text_channel(guild_for_fetch, 123), loop
+        ).result(timeout=5)
+        assert resolved is None
+    finally:
+        app.config['BOT'] = orig_bot
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        restore()

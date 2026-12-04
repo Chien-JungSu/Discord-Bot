@@ -1031,6 +1031,79 @@ def _get_live_guild(guild_id: str) -> Optional[discord.Guild]:
     return None
 
 
+async def _resolve_guild_text_channel(guild_obj: Any, channel_id: int) -> Optional[discord.TextChannel]:
+    """僅在指定伺服器內取得文字頻道；快取未命中時改以伺服器範圍 API 查詢並再次確認所屬伺服器，
+    嚴禁以 bot.fetch_channel 取得其他伺服器的頻道（防止跨伺服器發送或刪除訊息）。"""
+    if guild_obj is None or not channel_id:
+        return None
+    ch = guild_obj.get_channel(int(channel_id))
+    if isinstance(ch, discord.TextChannel):
+        return ch
+    fetch_fn = getattr(guild_obj, 'fetch_channel', None)
+    if not callable(fetch_fn):
+        return None
+    try:
+        fetched = await fetch_fn(int(channel_id))
+    except Exception:
+        return None
+    if not isinstance(fetched, discord.TextChannel):
+        return None
+    if getattr(getattr(fetched, 'guild', None), 'id', None) != getattr(guild_obj, 'id', None):
+        return None
+    return fetched
+
+
+def _validate_reaction_role_ids(guild_id: str, role_ids: list[int]) -> Optional[str]:
+    """驗證表符身分組可發放之身分組：必須屬於該伺服器、不可為 @everyone 或整合管理身分組，
+    且位階須低於機器人與操作者（非伺服器擁有者時）的最高身分組，防止透過面板自我提權。
+
+    回傳錯誤訊息字串；驗證通過或機器人離線（單機測試）時回傳 None。
+    """
+    bot = get_bot()
+    if not (bot and getattr(bot, 'loop', None) and bot.loop.is_running() and str(guild_id).isdigit()):
+        return None
+    user = session.get('user') or {}
+    try:
+        actor_id = int(user.get('id'))
+    except (TypeError, ValueError):
+        return '無法確認登入身分，請重新登入'
+
+    async def _check() -> Optional[str]:
+        guild_obj = bot.get_guild(int(guild_id))
+        if guild_obj is None:
+            return '機器人尚未加入此伺服器'
+        me = getattr(guild_obj, 'me', None)
+        me_top = getattr(me, 'top_role', None)
+        actor_is_owner = getattr(guild_obj, 'owner_id', None) == actor_id
+        actor = None
+        if not actor_is_owner:
+            actor = guild_obj.get_member(actor_id)
+            if actor is None:
+                try:
+                    actor = await guild_obj.fetch_member(actor_id)
+                except Exception:
+                    actor = None
+            if actor is None:
+                return '無法確認您在此伺服器的身分組位階，請稍後再試'
+        for rid in role_ids:
+            role = guild_obj.get_role(int(rid))
+            if role is None:
+                return f'身分組 ID {rid} 不屬於此伺服器'
+            if role.is_default() or role.managed:
+                return f'身分組「{role.name}」為系統或整合管理身分組，無法設定為可領取身分組'
+            if me_top is not None and role >= me_top:
+                return f'身分組「{role.name}」位階不低於機器人最高身分組，機器人無法發放'
+            if actor is not None and role >= actor.top_role:
+                return f'身分組「{role.name}」位階不低於您的最高身分組，無法設定為可領取身分組'
+        return None
+
+    try:
+        return run_coroutine_threadsafe(_check(), timeout=10)
+    except Exception as exc:
+        print(f"⚠️ 驗證表符身分組時發生例外: {redact_secrets(str(exc))}")
+        return '暫時無法驗證身分組，請稍後再試'
+
+
 def _serialize_msg_history(guild_id: str, guild_obj: Optional[discord.Guild]) -> dict[str, Any]:
     """序列化伺服器訊息紀錄設定，供前端呈現狀態與表單預設值。"""
     cfg = get_message_history_settings(str(guild_id)) or {}
@@ -2531,14 +2604,7 @@ def get_guild_reaction_role_message(guild_id: str, message_id: str):
                 return ''
             ch_id = int(target_msg.get('channel_id') or 0)
             msg_id = int(target_msg.get('message_id') or 0)
-            ch = guild_obj.get_channel(ch_id)
-            if not isinstance(ch, discord.TextChannel):
-                try:
-                    fetched = await bot.fetch_channel(ch_id)
-                    if isinstance(fetched, discord.TextChannel):
-                        ch = fetched
-                except Exception:
-                    ch = None
+            ch = await _resolve_guild_text_channel(guild_obj, ch_id)
             if not ch:
                 return ''
             try:
@@ -2600,6 +2666,10 @@ def create_guild_reaction_role(guild_id: str):
     if not cleaned_pairs:
         return jsonify({'status': 'error', 'message': '表符配對不可為空'}), 400
 
+    role_error = _validate_reaction_role_ids(guild_id, [p['role_id'] for p in cleaned_pairs])
+    if role_error:
+        return jsonify({'status': 'error', 'message': role_error}), 400
+
     all_data = load_reaction_roles()
     guild_entry = all_data.setdefault(str(guild_id), {'messages': []})
     messages = guild_entry.setdefault('messages', [])
@@ -2617,14 +2687,7 @@ def create_guild_reaction_role(guild_id: str):
             guild_obj = bot.get_guild(int(guild_id))
             if not guild_obj:
                 raise RuntimeError('機器人尚未加入此伺服器')
-            ch = guild_obj.get_channel(int(channel_id))
-            if not isinstance(ch, discord.TextChannel):
-                try:
-                    fetched = await bot.fetch_channel(int(channel_id))
-                    if isinstance(fetched, discord.TextChannel):
-                        ch = fetched
-                except Exception:
-                    ch = None
+            ch = await _resolve_guild_text_channel(guild_obj, int(channel_id))
             if not ch:
                 raise RuntimeError('找不到指定的 Discord 文字頻道')
 
@@ -2653,8 +2716,13 @@ def create_guild_reaction_role(guild_id: str):
         try:
             new_msg_id = run_coroutine_threadsafe(_send_rr_message(), timeout=20)
             discord_note = '（已於 Discord 頻道發送領取訊息並掛載表符）'
+        except RuntimeError as exc:
+            return jsonify({'status': 'error', 'message': f'❌ 發送 Discord 訊息失敗：{exc}'}), 400
+        except discord.Forbidden:
+            return jsonify({'status': 'error', 'message': '❌ 機器人缺少於該頻道發送訊息或新增反應的權限'}), 400
         except Exception as exc:
-            return jsonify({'status': 'error', 'message': f'發送 Discord 訊息失敗：{exc}'}), 400
+            print(f"⚠️ 發送表符身分組訊息失敗: {redact_secrets(str(exc))}")
+            return jsonify({'status': 'error', 'message': '❌ 發送 Discord 訊息失敗，請稍後再試'}), 400
     else:
         # 單機開發或測試環境模擬 ID
         mock_id = payload.get('mock_message_id')
@@ -2729,6 +2797,10 @@ def update_guild_reaction_role(guild_id: str):
         if not cleaned_pairs:
             return jsonify({'status': 'error', 'message': '表符配對不可為空'}), 400
 
+        role_error = _validate_reaction_role_ids(guild_id, [p['role_id'] for p in cleaned_pairs])
+        if role_error:
+            return jsonify({'status': 'error', 'message': role_error}), 400
+
         target_msg['pairs'] = cleaned_pairs
 
     save_reaction_roles(all_data)
@@ -2747,14 +2819,7 @@ def update_guild_reaction_role(guild_id: str):
                 return ''
             ch_id = int(target_msg.get('channel_id') or 0)
             msg_id = int(target_msg.get('message_id') or 0)
-            ch = guild_obj.get_channel(ch_id)
-            if not isinstance(ch, discord.TextChannel):
-                try:
-                    fetched = await bot.fetch_channel(ch_id)
-                    if isinstance(fetched, discord.TextChannel):
-                        ch = fetched
-                except Exception:
-                    ch = None
+            ch = await _resolve_guild_text_channel(guild_obj, ch_id)
             if not ch:
                 return '（原頻道未找到，已僅更新資料庫配置）'
             try:
@@ -2861,14 +2926,7 @@ def delete_guild_reaction_role(guild_id: str):
             guild_obj = bot.get_guild(int(guild_id))
             if not guild_obj:
                 return ''
-            ch = guild_obj.get_channel(channel_id)
-            if not isinstance(ch, discord.TextChannel):
-                try:
-                    fetched = await bot.fetch_channel(channel_id)
-                    if isinstance(fetched, discord.TextChannel):
-                        ch = fetched
-                except Exception:
-                    ch = None
+            ch = await _resolve_guild_text_channel(guild_obj, channel_id)
             if not ch:
                 return ''
             try:
