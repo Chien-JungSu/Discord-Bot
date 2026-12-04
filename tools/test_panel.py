@@ -4134,6 +4134,16 @@ def test_reaction_role_validation_blocks_privilege_escalation():
         restore()
 
 
+def test_security_headers_and_secure_session_cookie_config():
+    client = app.test_client()
+    res = client.get('/')
+    assert res.headers.get('X-Content-Type-Options') == 'nosniff'
+    assert res.headers.get('X-Frame-Options') == 'SAMEORIGIN'
+    assert "frame-ancestors 'self'" in (res.headers.get('Content-Security-Policy') or '')
+    assert res.headers.get('Referrer-Policy') == 'strict-origin-when-cross-origin'
+    assert 'SESSION_COOKIE_SECURE' in app.config
+
+
 def test_support_ticket_category_whitelist_and_rate_limit():
     from unittest.mock import patch
     import cogs.profile_bp as profile_bp_mod

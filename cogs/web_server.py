@@ -70,6 +70,15 @@ app.secret_key = _configured_secret or secrets.token_hex(32)
 app.config['SESSION_COOKIE_NAME'] = 'ji_robot_session'
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+# HTTPS 部署時 Session Cookie 僅經加密連線傳送：預設依 OAuth 回呼網址是否為 https 判定，
+# 亦可由 SESSION_COOKIE_SECURE=1/0 明確覆寫（瀏覽器對 http://localhost 仍允許 Secure Cookie）
+_cookie_secure_env = os.getenv('SESSION_COOKIE_SECURE', '').strip().lower()
+if _cookie_secure_env in ('1', 'true', 'yes', 'on'):
+    app.config['SESSION_COOKIE_SECURE'] = True
+elif _cookie_secure_env in ('0', 'false', 'no', 'off'):
+    app.config['SESSION_COOKIE_SECURE'] = False
+else:
+    app.config['SESSION_COOKIE_SECURE'] = os.getenv('DISCORD_REDIRECT_URI', '').strip().lower().startswith('https://')
 
 from cogs.panel_bp import panel_bp
 app.register_blueprint(panel_bp)
@@ -97,6 +106,19 @@ _COMPRESSIBLE_MIMETYPES = frozenset({
     'application/json',
     'image/svg+xml',
 })
+
+
+@app.after_request
+def _apply_security_headers(response):
+    """全站基礎安全標頭：禁止 MIME 嗅探、禁止被其他網站以 iframe 嵌入（防點擊劫持）、限制 Referer 外洩。
+
+    使用 setdefault，保留個別端點（如圖片代理的沙箱 CSP）自行設定的值。
+    """
+    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
+    response.headers.setdefault('Content-Security-Policy', "frame-ancestors 'self'")
+    response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
+    return response
 
 
 @app.after_request
