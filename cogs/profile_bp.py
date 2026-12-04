@@ -1,7 +1,6 @@
 import asyncio
 import datetime
 import gzip
-import ipaddress
 import json
 import os
 import re
@@ -11,7 +10,6 @@ import threading
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
-import requests
 from flask import (
     Blueprint,
     Response,
@@ -26,6 +24,8 @@ from flask import (
 )
 
 import cogs.database as _db_mod
+from cogs.sanitize import redact_secrets
+from utils.bot_profile import detect_image_mime, fetch_safe_image_bytes
 from cogs.database import (
     get_profile_economy_data,
     get_user_profile_by_user_id,
@@ -207,8 +207,7 @@ def _get_or_create_gzipped_font(src_path: str, version: str) -> Optional[str]:
                     pass
 
 
-# 共用連線池與頭像背景同步冷卻表，減少重複握手與阻塞
-_proxy_http_session = requests.Session()
+# 頭像背景同步冷卻表，減少重複請求與阻塞
 _avatar_sync_cooldown: Dict[str, float] = {}
 
 
@@ -783,86 +782,59 @@ def submit_support_ticket():
 
 @profile_bp.route('/api/profile/image-proxy')
 def profile_image_proxy():
-    """安全圖片代理端點：解決第三方圖床熱鏈保護 (Hotlink Protection)、Referer 限制與 CORS 阻擋問題。"""
+    """安全圖片代理端點：解決第三方圖床熱鏈保護 (Hotlink Protection)、Referer 限制與 CORS 阻擋問題。
+
+    安全設計：
+    - 透過 utils.bot_profile.fetch_safe_image_bytes 下載：解析 DNS 後拒絕私有／迴環／保留 IP，
+      每次重新導向皆重新驗證目標，並限制 8 MB 大小上限與強制驗證 TLS 憑證。
+    - 僅回傳 Magic Bytes 驗證為 PNG / JPEG / GIF / WEBP 的點陣圖片，拒絕 SVG 等可執行腳本之格式。
+    - 錯誤一律回傳通用訊息，不外洩遠端狀態碼或例外內容。
+    """
     raw_url = request.args.get('url', '').strip()
-    if not raw_url:
-        return jsonify({"error": "缺少 url 參數"}), 400
+    if not raw_url or len(raw_url) > 2048:
+        return jsonify({"error": "缺少或不合法的 url 參數"}), 400
 
     parsed = urllib.parse.urlparse(raw_url)
     if parsed.scheme not in ('http', 'https') or not parsed.netloc:
         return jsonify({"error": "不合法的網址通訊協定"}), 400
 
-    # 安全檢查：防範 SSRF (阻擋私人/本機 IP 如 127.0.0.1, localhost, 10.x, 192.168.x)
-    hostname = (parsed.hostname or '').lower()
-    if hostname in ('localhost', '127.0.0.1', '::1', '0.0.0.0'):
-        return jsonify({"error": "不允許存取內部網路網址"}), 403
-    try:
-        ip = ipaddress.ip_address(hostname)
-        if ip.is_private or ip.is_loopback:
-            return jsonify({"error": "不允許存取內部網路網址"}), 403
-    except ValueError:
-        pass  # 不是 IP 格式，為一般網域名稱
-
     # 針對常見圖床做 URL 優化 (如 Google Drive)
     clean_url = raw_url
-    if 'drive.google.com' in parsed.netloc:
+    if (parsed.hostname or '').lower() == 'drive.google.com':
         match = re.search(r'/file/d/([a-zA-Z0-9_-]+)', clean_url) or re.search(r'id=([a-zA-Z0-9_-]+)', clean_url)
         if match:
             clean_url = f"https://drive.google.com/thumbnail?id={match.group(1)}&sz=w1920"
 
     # 特殊字元與空格安全編碼
-    fetch_url = urllib.parse.quote(clean_url, safe=':/?#[]@!$&\'()*+,;=')
+    fetch_url = urllib.parse.quote(clean_url, safe=":/?#[]@!$&'()*+,;=%")
 
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+        'Accept': 'image/webp,image/apng,image/*;q=0.8',
+        'Referer': f"{parsed.scheme}://{parsed.netloc}/",
     }
-    origin_referer = f"{parsed.scheme}://{parsed.netloc}/"
-    headers['Referer'] = origin_referer
 
     try:
         try:
-            resp = _proxy_http_session.get(fetch_url, headers=headers, timeout=(3.5, 6.0), stream=True)
-        except requests.exceptions.SSLError:
-            resp = _proxy_http_session.get(fetch_url, headers=headers, timeout=(3.5, 6.0), stream=True, verify=False)
-
-        # 若該網域阻擋同源 Referer (例如 imgur)，嘗試無 Referer 重試
-        if resp.status_code in (401, 403):
+            raw_bytes = fetch_safe_image_bytes(fetch_url, timeout=6, headers=headers)
+        except ValueError:
+            # 部分圖床（如 imgur）會阻擋同源 Referer，改以無 Referer 重試一次
             headers.pop('Referer', None)
-            try:
-                resp = _proxy_http_session.get(fetch_url, headers=headers, timeout=(3.5, 6.0), stream=True)
-            except requests.exceptions.SSLError:
-                resp = _proxy_http_session.get(fetch_url, headers=headers, timeout=(3.5, 6.0), stream=True, verify=False)
-
-        if resp.status_code != 200:
-            return jsonify({"error": f"遠端圖片伺服器回應狀態碼 {resp.status_code}"}), resp.status_code
-
-        raw_ct = resp.headers.get('Content-Type', '').split(';')[0].strip().lower()
-        if raw_ct.startswith('image/'):
-            content_type = raw_ct
-        else:
-            ext = os.path.splitext(parsed.path)[1].lower()
-            if ext == '.webp':
-                content_type = 'image/webp'
-            elif ext in ('.png', '.apng'):
-                content_type = 'image/png'
-            elif ext in ('.jpg', '.jpeg'):
-                content_type = 'image/jpeg'
-            elif ext == '.gif':
-                content_type = 'image/gif'
-            elif ext == '.svg':
-                content_type = 'image/svg+xml'
-            elif ext == '.avif':
-                content_type = 'image/avif'
-            else:
-                content_type = 'image/jpeg'
-
-        response = Response(resp.iter_content(chunk_size=16384), content_type=content_type)
-        response.headers['Cache-Control'] = 'public, max-age=86400, stale-while-revalidate=604800'
-        response.headers['Access-Control-Allow-Origin'] = '*'
-        return response
+            raw_bytes = fetch_safe_image_bytes(fetch_url, timeout=6, headers=headers)
+    except ValueError:
+        return jsonify({"error": "無法取得或驗證遠端圖片"}), 502
     except Exception as exc:
-        return jsonify({"error": f"圖片代理擷取失敗: {str(exc)}"}), 502
+        print(f"[ProfileBP] 圖片代理發生未預期錯誤：{redact_secrets(str(exc))}")
+        return jsonify({"error": "圖片代理擷取失敗"}), 502
+
+    content_type = detect_image_mime(raw_bytes) or 'application/octet-stream'
+    response = Response(raw_bytes, content_type=content_type)
+    response.headers['Cache-Control'] = 'public, max-age=86400, stale-while-revalidate=604800'
+    response.headers['Access-Control-Allow-Origin'] = '*'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+    response.headers['Content-Disposition'] = 'inline'
+    return response
 
 
 @profile_bp.route('/api/profile/save', methods=['POST'])

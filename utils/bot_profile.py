@@ -373,10 +373,14 @@ def fetch_safe_image_bytes(
     url: str,
     max_bytes: int = MAX_IMAGE_BYTES,
     timeout: int = 10,
+    headers: Optional[dict] = None,
 ) -> bytes:
-    """安全下載外部圖片並驗證大小與 Magic Bytes（阻斷 SSRF 與重新導向內網）。"""
+    """安全下載外部圖片並驗證大小與 Magic Bytes（阻斷 SSRF 與重新導向內網）。
+
+    headers 可自訂請求標頭（例如圖片代理需模擬瀏覽器 User-Agent 與 Referer），未提供時使用預設 User-Agent。
+    """
     current_url = validate_public_image_url(url)
-    headers = {'User-Agent': 'JiRobot-Dashboard/1.0'}
+    headers = dict(headers) if headers else {'User-Agent': 'JiRobot-Dashboard/1.0'}
 
     for _ in range(4):
         try:

@@ -186,6 +186,47 @@ def test_ssrf_url_validation_and_safe_fetch():
             fetch_safe_image_bytes('https://example.com/redirect.png')
 
 
+def test_profile_image_proxy_blocks_ssrf_and_svg():
+    """圖片代理必須阻斷內網位址、拒絕 SVG 等非點陣格式，且不外洩例外內容。"""
+    client = ws_mod.app.test_client()
+
+    # 1. 十進位 IP 與內網網域：DNS 解析為私有位址時一律拒絕，且不得發出任何請求
+    private_addr_info = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('10.0.0.5', 80))]
+    with patch('utils.bot_profile.socket.getaddrinfo', return_value=private_addr_info),          patch('utils.bot_profile.requests.get') as mock_get:
+        for bad in ['http://2130706433/a.png', 'http://internal.example.com/a.png']:
+            res = client.get('/api/profile/image-proxy', query_string={'url': bad})
+            assert res.status_code == 502
+            assert 'Traceback' not in res.get_data(as_text=True)
+        mock_get.assert_not_called()
+
+    public_addr_info = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', 443))]
+
+    # 2. SVG（可內嵌腳本）必須拒絕
+    svg_resp = MagicMock()
+    svg_resp.status_code = 200
+    svg_resp.headers = {'Content-Type': 'image/svg+xml'}
+    svg_resp.iter_content.return_value = [b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>']
+    svg_resp.close = MagicMock()
+    with patch('utils.bot_profile.socket.getaddrinfo', return_value=public_addr_info),          patch('utils.bot_profile.requests.get', return_value=svg_resp):
+        res = client.get('/api/profile/image-proxy', query_string={'url': 'https://example.com/x.svg'})
+        assert res.status_code == 502
+        assert 'svg' not in (res.headers.get('Content-Type') or '')
+
+    # 3. 合法 PNG 正常代理，並附帶 nosniff 與沙箱 CSP 標頭
+    png_resp = MagicMock()
+    png_resp.status_code = 200
+    png_resp.headers = {'Content-Length': str(len(SAMPLE_PNG))}
+    png_resp.iter_content.return_value = [SAMPLE_PNG]
+    png_resp.close = MagicMock()
+    with patch('utils.bot_profile.socket.getaddrinfo', return_value=public_addr_info),          patch('utils.bot_profile.requests.get', return_value=png_resp):
+        res = client.get('/api/profile/image-proxy', query_string={'url': 'https://example.com/ok.png'})
+        assert res.status_code == 200
+        assert res.headers['Content-Type'] == 'image/png'
+        assert res.headers['X-Content-Type-Options'] == 'nosniff'
+        assert 'sandbox' in res.headers['Content-Security-Policy']
+        assert res.data == SAMPLE_PNG
+
+
 # ==============================================================================
 # 2. cogs/database.py 伺服器機器人檔案 CRUD 測試
 # ==============================================================================
