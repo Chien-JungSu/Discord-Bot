@@ -3686,10 +3686,45 @@ def user_playlist_update_api():
     if tracks is not None and not isinstance(tracks, list):
         return jsonify({'status': 'error', 'message': '曲目清單格式不正確'}), 400
 
+    if tracks is not None:
+        # 整批曲目清單僅允許「重新排序／移除既有曲目」，不得夾帶新曲目或竄改欄位：
+        # 依曲目識別鍵比對資料庫中既有曲目，並一律採用伺服器端已儲存的曲目資料
+        def _track_key(t: Any) -> Optional[str]:
+            if not isinstance(t, dict):
+                return None
+            for k in ('encoded', 'identifier', 'uri', 'url'):
+                v = str(t.get(k) or '').strip()
+                if v:
+                    return f'{k}:{v}'
+            return None
+
+        existing_by_key: dict[str, dict] = {}
+        for t in existing.get('tracks') or []:
+            for k in ('encoded', 'identifier', 'uri', 'url'):
+                v = str(t.get(k) or '').strip()
+                if v:
+                    existing_by_key.setdefault(f'{k}:{v}', t)
+        resolved_tracks = []
+        for t in tracks:
+            key = _track_key(t)
+            stored = existing_by_key.get(key) if key else None
+            if stored is None:
+                return jsonify({'status': 'error', 'message': '❌ 曲目清單僅能重新排序或移除既有歌曲，新增歌曲請使用「新增歌曲」功能'}), 400
+            resolved_tracks.append(stored)
+        tracks = resolved_tracks
+
+    def _parse_index(raw: Any) -> Optional[int]:
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+
     # 若是單筆刪除或單筆排序指令，也支援透過 action 處理
     action = str(payload.get('action') or '').strip()
     if action == 'remove_track':
-        idx = int(payload.get('index', -1))
+        idx = _parse_index(payload.get('index', -1))
+        if idx is None:
+            return jsonify({'status': 'error', 'message': '❌ 歌曲編號格式無效'}), 400
         updated_pl, removed = remove_track_from_user_playlist(user_id, idx)
         if removed is None or updated_pl is None:
             return jsonify({'status': 'error', 'message': '找不到指定的歌曲編號'}), 400
@@ -3699,8 +3734,10 @@ def user_playlist_update_api():
             'playlist': updated_pl,
         })
     elif action == 'reorder_track':
-        from_idx = int(payload.get('from_index', -1))
-        to_idx = int(payload.get('to_index', -1))
+        from_idx = _parse_index(payload.get('from_index', -1))
+        to_idx = _parse_index(payload.get('to_index', -1))
+        if from_idx is None or to_idx is None:
+            return jsonify({'status': 'error', 'message': '❌ 排序編號格式無效'}), 400
         updated_pl, moved = reorder_track_in_user_playlist(user_id, from_idx, to_idx)
         if moved is None or updated_pl is None:
             return jsonify({'status': 'error', 'message': '重新排序編號超出範圍'}), 400

@@ -3986,6 +3986,42 @@ def test_oauth_callback_requires_matching_state():
         assert 'user' not in sess
 
 
+def test_settings_api_rejects_malformed_ids_without_500():
+    """歡迎、點歌、自動回覆與個人歌單 API 收到格式錯誤的 ID 或編號時應回傳 4xx 而非 500。"""
+    _tmp, restore = _phase2_temp_db()
+    orig_bot = app.config.get('BOT')
+    try:
+        app.config['BOT'] = None
+        client = app.test_client()
+        client.get('/api/auth/dev-login?role=admin')
+        gid = '222222222222222222'
+
+        res = client.post(f'/api/panel/guild/{gid}/welcome', json={'welcome_channel_id': 'abc'})
+        assert res.status_code == 400 and '格式無效' in res.get_json()['message']
+        res = client.post(f'/api/panel/guild/{gid}/music', json={'music_channel_id': '12x'})
+        assert res.status_code == 400
+        res = client.post(f'/api/panel/guild/{gid}/auto-reply/save', json={
+            'name': 'r', 'keywords': ['k'], 'replies': ['v'], 'channel_id': 'nope',
+        })
+        assert res.status_code == 400
+        res = client.post(f'/api/panel/guild/{gid}/auto-reply/toggle', json={'id': 'abc'})
+        assert res.status_code == 404
+
+        assert client.post('/api/panel/user/playlist', json={'name': '測試歌單'}).status_code == 200
+        res = client.put('/api/panel/user/playlist', json={'action': 'remove_track', 'index': 'x'})
+        assert res.status_code == 400
+        res = client.put('/api/panel/user/playlist', json={'action': 'reorder_track', 'from_index': None, 'to_index': 'b'})
+        assert res.status_code == 400
+        # 整批曲目清單不可夾帶歌單中不存在的新曲目
+        res = client.put('/api/panel/user/playlist', json={'tracks': [{'title': '偽造', 'uri': 'https://evil.example/x', 'is_stream': True}]})
+        assert res.status_code == 400
+        res = client.put('/api/panel/user/playlist', json={'tracks': []})
+        assert res.status_code == 200
+    finally:
+        app.config['BOT'] = orig_bot
+        restore()
+
+
 def test_settings_api_rejects_ids_from_other_guilds():
     """機器人在線時，頻道與身分組 ID 必須屬於目標伺服器。"""
     from types import SimpleNamespace
