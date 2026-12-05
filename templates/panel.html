@@ -1026,26 +1026,26 @@
               <h4 class="subpane-group-title">基礎貨幣與轉帳設定</h4>
               <div class="form-row-2">
                 <div class="form-group">
-                  <label>貨幣名稱</label>
+                  <label for="econ-currency_name">貨幣名稱</label>
                   <input autocomplete="off" type="text" id="econ-currency_name" class="form-control" required />
                 </div>
                 <div class="form-group">
-                  <label>貨幣圖示 (Emoji)</label>
+                  <label for="econ-currency_emoji">貨幣圖示 (Emoji)</label>
                   <input autocomplete="off" type="text" id="econ-currency_emoji" class="form-control" required />
                 </div>
               </div>
 
               <div class="form-row-3">
                 <div class="form-group">
-                  <label>初始金幣 (新帳戶)</label>
+                  <label for="econ-initial_balance">初始金幣 (新帳戶)</label>
                   <input autocomplete="off" type="number" id="econ-initial_balance" class="form-control" min="0" required />
                 </div>
                 <div class="form-group">
-                  <label>轉帳手續費率 (%)</label>
+                  <label for="econ-transfer_tax_percent">轉帳手續費率 (%)</label>
                   <input autocomplete="off" type="number" id="econ-transfer_tax_percent" class="form-control" min="0" max="100" required />
                 </div>
                 <div class="form-group">
-                  <label>最低轉帳金額</label>
+                  <label for="econ-transfer_min">最低轉帳金額</label>
                   <input autocomplete="off" type="number" id="econ-transfer_min" class="form-control" min="1" required />
                 </div>
               </div>
@@ -1060,33 +1060,33 @@
               <h4 class="subpane-group-title">簽到獎勵設定 (UTC+8 00:00 / 整點刷新)</h4>
               <div class="form-row-2">
                 <div class="form-group">
-                  <label>每日簽到金額下限</label>
+                  <label for="econ-daily_min">每日簽到金額下限</label>
                   <input autocomplete="off" type="number" id="econ-daily_min" class="form-control" min="1" required />
                 </div>
                 <div class="form-group">
-                  <label>每日簽到金額上限</label>
+                  <label for="econ-daily_max">每日簽到金額上限</label>
                   <input autocomplete="off" type="number" id="econ-daily_max" class="form-control" min="1" required />
                 </div>
               </div>
 
               <div class="form-row-2">
                 <div class="form-group">
-                  <label>連簽每日額外加乘</label>
+                  <label for="econ-daily_streak_bonus">連簽每日額外加乘</label>
                   <input autocomplete="off" type="number" id="econ-daily_streak_bonus" class="form-control" min="0" required />
                 </div>
                 <div class="form-group">
-                  <label>連簽加乘最高上限</label>
+                  <label for="econ-daily_streak_max">連簽加乘最高上限</label>
                   <input autocomplete="off" type="number" id="econ-daily_streak_max" class="form-control" min="0" required />
                 </div>
               </div>
 
               <div class="form-row-2">
                 <div class="form-group">
-                  <label>每小時簽到金額下限</label>
+                  <label for="econ-hourly_min">每小時簽到金額下限</label>
                   <input autocomplete="off" type="number" id="econ-hourly_min" class="form-control" min="1" required />
                 </div>
                 <div class="form-group">
-                  <label>每小時簽到金額上限</label>
+                  <label for="econ-hourly_max">每小時簽到金額上限</label>
                   <input autocomplete="off" type="number" id="econ-hourly_max" class="form-control" min="1" required />
                 </div>
               </div>
@@ -1103,41 +1103,41 @@
               <h4 class="subpane-group-title">小遊戲下注與倍率設定</h4>
               <div class="form-row-2">
                 <div class="form-group">
-                  <label>最低下注限制</label>
+                  <label for="econ-bet_min">最低下注限制</label>
                   <input autocomplete="off" type="number" id="econ-bet_min" class="form-control" min="1" required />
                 </div>
                 <div class="form-group">
-                  <label>最高下注上限</label>
+                  <label for="econ-bet_max">最高下注上限</label>
                   <input autocomplete="off" type="number" id="econ-bet_max" class="form-control" min="1" required />
                 </div>
               </div>
 
               <div class="form-row-3">
                 <div class="form-group">
-                  <label>擲硬幣勝率倍率</label>
+                  <label for="econ-coinflip_multiplier">擲硬幣勝率倍率</label>
                   <input autocomplete="off" type="number" step="0.1" id="econ-coinflip_multiplier" class="form-control" required />
                 </div>
                 <div class="form-group">
-                  <label>骰子比大小倍率</label>
+                  <label for="econ-dice_multiplier">骰子比大小倍率</label>
                   <input autocomplete="off" type="number" step="0.1" id="econ-dice_multiplier" class="form-control" required />
                 </div>
                 <div class="form-group">
-                  <label>21點普勝倍率</label>
+                  <label for="econ-blackjack_multiplier">21點普勝倍率</label>
                   <input autocomplete="off" type="number" step="0.1" id="econ-blackjack_multiplier" class="form-control" required />
                 </div>
               </div>
 
               <div class="form-row-3">
                 <div class="form-group">
-                  <label>21點天生黑傑克倍率</label>
+                  <label for="econ-blackjack_natural_multiplier">21點天生黑傑克倍率</label>
                   <input autocomplete="off" type="number" step="0.1" id="econ-blackjack_natural_multiplier" class="form-control" required />
                 </div>
                 <div class="form-group">
-                  <label>拉霸機頭獎倍率 (777)</label>
+                  <label for="econ-slots_jackpot_multiplier">拉霸機頭獎倍率 (777)</label>
                   <input autocomplete="off" type="number" step="0.1" id="econ-slots_jackpot_multiplier" class="form-control" required />
                 </div>
                 <div class="form-group">
-                  <label>刮刮樂單張成本</label>
+                  <label for="econ-scratch_cost">刮刮樂單張成本</label>
                   <input autocomplete="off" type="number" id="econ-scratch_cost" class="form-control" required />
                 </div>
               </div>
@@ -1326,7 +1326,7 @@
                 </div>
 
                 <div class="form-group" style="margin-top: 16px;">
-                  <label>預設系統提示詞 / AI 人設指令 (System Instruction)</label>
+                  <label for="bot-default-ai-instruction">預設系統提示詞 / AI 人設指令 (System Instruction)</label>
                   <textarea autocomplete="off" id="bot-default-ai-instruction" class="form-control" rows="5" placeholder="輸入預設的系統提示詞..."></textarea>
                 </div>
 
@@ -1887,22 +1887,22 @@
         <form id="form-modal-auto-reply" class="modal-body">
           <input type="hidden" id="modal-rule-id" value="" />
           <div class="form-group">
-            <label>規則名稱 (管理用)</label>
+            <label for="modal-rule-name">規則名稱 (管理用)</label>
             <input autocomplete="off" type="text" id="modal-rule-name" class="form-control" maxlength="40" placeholder="例如：打招呼、社群連結" required />
           </div>
           <div class="form-group">
-            <label>觸發關鍵字 (多個請用逗號隔開)</label>
+            <label for="modal-rule-keywords">觸發關鍵字 (多個請用逗號隔開)</label>
             <input autocomplete="off" type="text" id="modal-rule-keywords" class="form-control" placeholder="例如：你好, 早安, hello" required />
           </div>
           <div class="form-group">
             <div class="reply-blocks-header">
-              <label>回覆內容 (單則支援直接換行；多則時隨機挑選一則回覆)</label>
+              <label id="modal-rule-replies-label">回覆內容 (單則支援直接換行；多則時隨機挑選一則回覆)</label>
               <button type="button" id="btn-add-reply-block" class="btn-icon-action btn-add-reply-block">＋ 新增回覆區塊</button>
             </div>
-            <div id="modal-rule-replies-list" class="reply-blocks-list"></div>
+            <div id="modal-rule-replies-list" class="reply-blocks-list" role="group" aria-labelledby="modal-rule-replies-label"></div>
           </div>
           <div class="form-group">
-            <label>限定生效文字頻道 (可選)</label>
+            <label for="modal-rule-channel">限定生效文字頻道 (可選)</label>
             <select id="modal-rule-channel" class="form-control">
               <option value="">-- 全伺服器所有文字頻道生效 --</option>
             </select>
@@ -1926,11 +1926,11 @@
     </div>
 
     <!-- 表符身分組 新增/編輯配置 Modal 彈出視窗 -->
-    <div id="modal-reaction-role" class="modal-backdrop" style="display: none;" aria-hidden="true">
+    <div id="modal-reaction-role" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="modal-rr-title" aria-hidden="true">
       <div class="modal-card modal-rr-card">
         <div class="modal-header">
           <h3 id="modal-rr-title">✏️ 編輯表符身分組配置</h3>
-          <button id="modal-rr-close" class="btn-close-modal" type="button">&times;</button>
+          <button id="modal-rr-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
         </div>
         <form id="form-modal-reaction-role" class="modal-body">
           <input type="hidden" id="modal-rr-message-id" value="" />
@@ -1951,12 +1951,12 @@
           </div>
 
           <div class="form-group">
-            <label>🧩 目前表符與身分組配對清單 (最多 20 組)</label>
-            <div id="modal-rr-pairs-list" class="rr-editor-pairs-list"></div>
+            <label id="modal-rr-pairs-label">🧩 目前表符與身分組配對清單 (最多 20 組)</label>
+            <div id="modal-rr-pairs-list" class="rr-editor-pairs-list" role="group" aria-labelledby="modal-rr-pairs-label"></div>
           </div>
 
           <div class="rr-add-pair-box">
-            <label class="rr-add-pair-title">➕ 新增表符配對</label>
+            <label for="modal-rr-new-emoji" class="rr-add-pair-title">➕ 新增表符配對</label>
             <div class="rr-add-pair-controls">
               <input autocomplete="off" type="text" id="modal-rr-new-emoji" class="form-control rr-emoji-input" placeholder="輸入表情符號 (如 🎉) 或點選下方表符" />
               <select id="modal-rr-new-role" class="form-control rr-role-select">
@@ -1972,7 +1972,7 @@
           </div>
 
           <div class="form-group">
-            <label id="modal-rr-content-label">📝 領取訊息文字 (可選填同步更新 Discord 訊息內文)</label>
+            <label for="modal-rr-content" id="modal-rr-content-label">📝 領取訊息文字 (可選填同步更新 Discord 訊息內文)</label>
             <textarea autocomplete="off" id="modal-rr-content" class="form-control" rows="3" placeholder="留空則保持原 Discord 訊息文字不變；或勾選下方自動排版"></textarea>
             <label class="custom-checkbox-label" style="margin-top: 4px;">
               <input type="checkbox" id="modal-rr-auto-sync-text" />

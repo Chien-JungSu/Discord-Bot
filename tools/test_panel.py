@@ -4280,3 +4280,19 @@ def test_panel_sidebar_tabs_and_server_cards_keyboard_accessible():
         assert f'enhanceSidebarTablist(' in js and call in js, call
     assert "btn.setAttribute('aria-selected'" in js
     assert "e.key === 'ArrowDown'" in js and "e.key === 'Home'" in js
+
+
+def test_panel_labels_are_linked_to_controls():
+    import re
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    html = open(_os.path.join(base, 'templates', 'panel.html'), encoding='utf-8').read()
+    ids = set(re.findall(r'\bid="([^"]+)"', html))
+    for m in re.finditer(r'<label\b[^>]*\bfor="([^"]+)"', html):
+        assert m.group(1) in ids, f'label for 指向不存在的 id：{m.group(1)}'
+    lines = html.split('\n')
+    for i, line in enumerate(lines):
+        m = re.search(r'<label(?![^>]*\bfor=)[^>]*>.*</label>', line)
+        if not m:
+            continue
+        nxt = '\n'.join(lines[i + 1:i + 3])
+        assert not re.match(r'\s*<(input|select|textarea)\b[^>]*\bid=', nxt), f'第 {i + 1} 行 label 未以 for 連結：{line.strip()[:60]}'
