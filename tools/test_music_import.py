@@ -1339,6 +1339,81 @@ async def test_session_lost_recovery():
         f"重新產生分享碼 ({code1} -> {code2}) 後舊分享碼與他人舊收藏立即失效",
     )
 
+    # 官方歌單：Bot 擁有者可建立多個，所有使用者皆可直接播放，選單排列於個人歌單之後
+    from cogs.database import (
+        create_official_playlist,
+        get_official_playlists,
+        rename_official_playlist,
+        add_tracks_to_official_playlist,
+        remove_track_from_official_playlist,
+        reorder_track_in_official_playlist,
+        delete_official_playlist,
+    )
+    off_a = create_official_playlist("官方精選 A", created_by="owner")
+    off_b = create_official_playlist("官方精選 B", created_by="owner")
+    check(off_a["id"] != off_b["id"] and len(get_official_playlists()) == 2, "官方歌單可建立多個")
+    try:
+        create_official_playlist("官方精選 a")
+        dup_blocked = False
+    except ValueError:
+        dup_blocked = True
+    check(dup_blocked, "官方歌單名稱不分大小寫不可重複")
+    off_a, added, dups, _ = add_tracks_to_official_playlist(
+        off_a["id"],
+        [
+            {"title": "Off-1", "uri": "https://x/off1"},
+            {"title": "Off-2", "uri": "https://x/off2"},
+            {"title": "Off-1 重複", "uri": "https://x/off1"},
+            {"title": "Live", "uri": "https://x/live", "is_stream": True},
+        ],
+    )
+    check(added == 2 and dups == 1 and off_a["track_count"] == 2, "官方歌單新增曲目會略過重複與直播")
+    off_a, moved = reorder_track_in_official_playlist(off_a["id"], 1, 0)
+    check(moved["title"] == "Off-2" and off_a["tracks"][0]["title"] == "Off-2", "官方歌單可重新排序")
+    off_a, removed = remove_track_from_official_playlist(off_a["id"], 0)
+    check(removed["title"] == "Off-2" and off_a["track_count"] == 1, "官方歌單可刪除單首曲目")
+    off_a = rename_official_playlist(off_a["id"], "官方精選 A2")
+    check(off_a["name"] == "官方精選 A2", "官方歌單可重新命名")
+
+    it_ac = make_interaction()
+    it_ac.user = SimpleNamespace(id=int(uid_owner), display_name="歌單主人")
+    it_ac.guild = None
+    ac_choices = await cog.play_playlist_autocomplete(it_ac, "")
+    ac_values = [c.value for c in ac_choices]
+    check(
+        ac_values[:3] == [f"own:{uid_owner}", f"official:{off_a['id']}", f"official:{off_b['id']}"],
+        "/music_play 歌單選單中官方歌單排列於個人歌單之後",
+    )
+    it_ac_kw = make_interaction()
+    it_ac_kw.user = SimpleNamespace(id=424242, display_name="路人")
+    it_ac_kw.guild = None
+    kw_values = [c.value for c in await cog.play_playlist_autocomplete(it_ac_kw, "官方")]
+    check(f"official:{off_a['id']}" in kw_values and f"official:{off_b['id']}" in kw_values, "沒有個人歌單的使用者也能在選單看到官方歌單")
+
+    it_off = make_interaction()
+    it_off.user = SimpleNamespace(id=424242, display_name="路人")
+    res_off, err_off, used_off = cog._resolve_playlist_selection(it_off, f"official:{off_a['id']}")
+    check(res_off is not None and res_off["is_official"] and err_off is None and used_off is False, "任何使用者皆可透過選單值播放官方歌單")
+    res_off_name, _, _ = cog._resolve_playlist_selection(it_off, "官方精選 a2")
+    check(res_off_name is not None and res_off_name["id"] == off_a["id"], "可直接輸入官方歌單名稱播放")
+
+    player_off = RecoverablePlayer()
+    cog_off = make_cog(player_off)
+    cog_off._check_music_channel = AsyncMock(return_value=True)
+    cog_off._ensure_player = AsyncMock(return_value=player_off)
+    cog_off._playlist_dict_to_playable = lambda item: fake_track(item["title"], uri=item["uri"])
+    it_off_play = make_interaction()
+    it_off_play.user = SimpleNamespace(id=424242, display_name="路人")
+    await cog_off.play.callback(cog_off, it_off_play, playlist=f"official:{off_a['id']}")
+    notice_off = str(cog_off._panel_notices.get(GID) or "")
+    check(getattr(player_off.current, "title", None) == "Off-1", "/music_play 播放官方歌單立即開始播放")
+    check("官方歌單" in notice_off, "播放官方歌單時面板通知標示為官方歌單")
+
+    check(delete_official_playlist(off_b["id"]) and len(get_official_playlists()) == 1, "官方歌單可刪除")
+    res_gone, err_gone, _ = cog._resolve_playlist_selection(it_off, f"official:{off_b['id']}")
+    check(res_gone is None and "官方歌單" in (err_gone or ""), "已刪除的官方歌單回傳友善錯誤訊息")
+    delete_official_playlist(off_a["id"])
+
     # 測試 PlaylistPaginationView / PlaylistEditView / PlaylistRemoveConfirmView 參數容錯與 slash 指令呼叫
     # 1. 驗證傳入 cog (self) 作為第一參數不會報 TypeError
     pv_cog = music_mod.PlaylistPaginationView(cog, int(uid_owner), page=0)

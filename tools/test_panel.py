@@ -4495,3 +4495,75 @@ def test_fluid_typography_uses_rem_based_clamp():
     assert 'font-size: 20px' not in docs and 'font-size: 28px' not in docs
     commit = open(_os.path.join(css_dir, 'commit.css'), encoding='utf-8').read()
     assert '.commit-time-meta {\n    font-size: 0.78rem;' not in commit
+
+
+def test_owner_official_playlists_api_and_ui():
+    """官方歌單：僅 Bot 擁有者可管理（可建立多個），API 即時寫入且面板具備對應介面。"""
+    from unittest.mock import patch
+    import cogs.panel_bp as pbp
+
+    _tmp, restore = _phase2_temp_db()
+    try:
+        base = '/api/panel/owner/official-playlists'
+        anon = app.test_client()
+        assert anon.get(base).status_code == 403
+        admin = app.test_client()
+        admin.get('/api/auth/dev-login?role=admin')
+        assert admin.post(base, json={'name': 'X'}).status_code == 403
+        assert 'owner-sub-official-playlists' not in admin.get('/panel').data.decode('utf-8')
+
+        owner = app.test_client()
+        owner.get('/api/auth/dev-login?role=owner')
+        html = owner.get('/panel/owner').data.decode('utf-8')
+        for token in ('owner-sub-official-playlists', 'form-create-official-playlist', 'id="official-playlists-list"',
+                      'id="modal-official-playlist" class="modal-backdrop"',
+                      'id="btn-delete-official-playlist" class="btn btn-clear-setting danger', 'form-add-official-track'):
+            assert token in html, token
+        assert 'select-official-playlist' not in html, '官方歌單改為摺疊列表＋彈窗，不再使用下拉選單'
+        # 曲目編輯區只存在於彈窗內，不直接展開於分頁中
+        pane = html[html.index('id="owner-sub-official-playlists"'):html.index('子分頁 5-1')]
+        assert 'official-tracks-list' not in pane and 'form-add-official-track' not in pane
+
+        assert owner.get(base).get_json()['playlists'] == []
+        assert owner.post(base, json={'name': '  '}).status_code == 400
+        r1 = owner.post(base, json={'name': '官方 A'}).get_json()
+        r2 = owner.post(base, json={'name': '官方 B'}).get_json()
+        assert r1['status'] == 'ok' and len(r2['playlists']) == 2
+        pid = r1['selected_id']
+        assert owner.post(base, json={'name': '官方 a'}).status_code == 400, '名稱重複應拒絕'
+
+        fake = [{'title': 'S1', 'uri': 'https://youtu.be/aaaaaaaaaaa'}]
+        with patch.object(pbp, '_resolve_playlist_track_query', return_value=(fake, False, None)):
+            res = owner.post(f'{base}/{pid}/add-track', json={'query': 'S1'}).get_json()
+            assert res['status'] == 'ok'
+            dup = owner.post(f'{base}/{pid}/add-track', json={'query': 'S1'}).get_json()
+            assert dup['status'] == 'warning'
+        with patch.object(pbp, '_resolve_playlist_track_query',
+                          return_value=([{'title': 'S2', 'uri': 'https://youtu.be/bbbbbbbbbbb'}], False, None)):
+            owner.post(f'{base}/{pid}/add-track', json={'query': 'S2'})
+        assert admin.post(f'{base}/{pid}/add-track', json={'query': 'S3'}).status_code == 403
+
+        res = owner.put(f'{base}/{pid}', json={'action': 'reorder_track', 'from_index': 1, 'to_index': 0}).get_json()
+        pl = next(p for p in res['playlists'] if p['id'] == pid)
+        assert [t['title'] for t in pl['tracks']] == ['S2', 'S1']
+        res = owner.put(f'{base}/{pid}', json={'action': 'remove_track', 'index': 0}).get_json()
+        pl = next(p for p in res['playlists'] if p['id'] == pid)
+        assert [t['title'] for t in pl['tracks']] == ['S1']
+        assert owner.put(f'{base}/{pid}', json={'action': 'remove_track', 'index': 'x'}).status_code == 400
+        assert owner.put(f'{base}/{pid}', json={'action': 'rename', 'name': '官方 B'}).status_code == 400
+        res = owner.put(f'{base}/{pid}', json={'action': 'rename', 'name': '官方 A2'}).get_json()
+        assert any(p['name'] == '官方 A2' for p in res['playlists'])
+
+        assert admin.delete(f'{base}/{pid}').status_code == 403
+        res = owner.delete(f'{base}/{pid}').get_json()
+        assert res['status'] == 'ok' and len(res['playlists']) == 1
+        assert owner.delete(f'{base}/{pid}').status_code == 404
+
+        js = open(_os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), 'static', 'js', 'panel.js'), encoding='utf-8').read()
+        assert "'owner-sub-official-playlists': 'official-playlists'" in js
+        assert 'bindImeSafeEnterSubmit(inputAddOfficialTrack' in js
+        assert 'class="official-playlist-item"' in js and 'openOfficialPlaylistModal(' in js
+        # 確認彈框疊在官方歌單彈窗上時，Escape 只關閉確認彈框
+        assert '!isModalVisible(modalConfirm)) {' in js and '}, { capture: true });' in js
+    finally:
+        restore()
