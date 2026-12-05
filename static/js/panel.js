@@ -860,7 +860,73 @@
 
   serverChips.forEach((chip) => {
     chip.addEventListener('click', () => selectGuild(chip, { push: true }));
+    // 伺服器卡片為 div，補上 Enter／空白鍵觸發，讓鍵盤使用者也能選擇伺服器
+    chip.addEventListener('keydown', (e) => {
+      if (e.target !== chip) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        chip.click();
+      }
+    });
   });
+
+  // ---------- 側邊欄分頁無障礙：tablist 語意、aria-selected 同步與方向鍵切換 ----------
+  // 各分頁按鈕原有的 click 切換邏輯維持不變；此處監看 .active 類別同步 ARIA 狀態，
+  // 並以「漫遊 tabindex」讓 Tab 鍵只停在目前分頁，上下方向鍵／Home／End 於分頁間移動。
+  function enhanceSidebarTablist(nav, buttonSelector, targetAttr) {
+    if (!nav || typeof nav.querySelectorAll !== 'function' || typeof nav.setAttribute !== 'function') return;
+    const buttons = Array.from(nav.querySelectorAll(buttonSelector) || []);
+    if (buttons.length === 0) return;
+    nav.setAttribute('role', 'tablist');
+    nav.setAttribute('aria-orientation', 'vertical');
+    nav.querySelectorAll('.sidebar-owner-group, .sidebar-owner-items').forEach((el) => {
+      el.setAttribute('role', 'presentation');
+    });
+
+    const syncState = () => {
+      const hasActive = buttons.some((btn) => btn.classList.contains('active'));
+      buttons.forEach((btn, index) => {
+        const selected = btn.classList.contains('active');
+        btn.setAttribute('aria-selected', selected ? 'true' : 'false');
+        btn.setAttribute('tabindex', selected || (!hasActive && index === 0) ? '0' : '-1');
+      });
+    };
+
+    buttons.forEach((btn) => {
+      btn.setAttribute('type', 'button');
+      btn.setAttribute('role', 'tab');
+      const paneId = btn.getAttribute(targetAttr);
+      const pane = paneId ? document.getElementById(paneId) : null;
+      if (pane) {
+        if (!btn.id) btn.id = `${paneId}-tab`;
+        btn.setAttribute('aria-controls', paneId);
+        pane.setAttribute('role', 'tabpanel');
+        pane.setAttribute('aria-labelledby', btn.id);
+      }
+      btn.addEventListener('keydown', (e) => {
+        const index = buttons.indexOf(btn);
+        let next = null;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = buttons[(index + 1) % buttons.length];
+        else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = buttons[(index - 1 + buttons.length) % buttons.length];
+        else if (e.key === 'Home') next = buttons[0];
+        else if (e.key === 'End') next = buttons[buttons.length - 1];
+        if (!next) return;
+        e.preventDefault();
+        next.focus();
+        next.click();
+      });
+    });
+
+    if (canObserveDom) {
+      const observer = new MutationObserver(syncState);
+      buttons.forEach((btn) => observer.observe(btn, { attributes: true, attributeFilter: ['class'] }));
+    }
+    syncState();
+  }
+
+  enhanceSidebarTablist(document.getElementById('sidebar-server-nav'), '.nav-tab', 'data-tab');
+  enhanceSidebarTablist(document.getElementById('sidebar-personal-nav'), '.personal-subtab-btn', 'data-personal-tab');
+  enhanceSidebarTablist(document.getElementById('sidebar-owner-nav'), '.owner-subtab-btn', 'data-subtab');
 
   // ---------- 載入伺服器資料與各模組設定 ----------
   async function loadGuildData(guildId) {

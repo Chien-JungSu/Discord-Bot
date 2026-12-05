@@ -4265,3 +4265,18 @@ def test_panel_modals_have_dialog_semantics_and_focus_management():
     assert "if (e.key !== 'Tab') return;" in js
     assert "typeof MutationObserver === 'function'" in js
     assert "e.key === 'Escape' && isModalVisible(modalBlockConfirm)" in js
+
+
+def test_panel_sidebar_tabs_and_server_cards_keyboard_accessible():
+    import re
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    html = open(_os.path.join(base, 'templates', 'panel.html'), encoding='utf-8').read()
+    js = open(_os.path.join(base, 'static', 'js', 'panel.js'), encoding='utf-8').read()
+    for m in re.finditer(r'<button class="nav-tab[^"]*"[^>]*>', html):
+        assert 'type="button"' in m.group(0), m.group(0)
+    assert 'id="sidebar-server-nav" aria-label=' in html
+    assert 'class="server-chip server-select-card" role="button" tabindex="0"' in html
+    for call in ["'.nav-tab', 'data-tab'", "'.personal-subtab-btn', 'data-personal-tab'", "'.owner-subtab-btn', 'data-subtab'"]:
+        assert f'enhanceSidebarTablist(' in js and call in js, call
+    assert "btn.setAttribute('aria-selected'" in js
+    assert "e.key === 'ArrowDown'" in js and "e.key === 'Home'" in js

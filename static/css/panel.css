@@ -6125,11 +6125,18 @@ progress.loading-spinner::-moz-progress-bar {
   }
 }
 
+/* ---------- 側邊欄分頁、伺服器卡片與彈窗關閉鈕的鍵盤焦點樣式 ---------- */
+.nav-tab:focus-visible,
+.owner-subtab-btn:focus-visible,
+.personal-subtab-btn:focus-visible,
+.btn-close-modal:focus-visible,
+button.dropdown-item:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
 
-
-
-
-
-
-
-
+.server-select-card:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+  border-color: rgba(125, 211, 252, 0.45);
+}

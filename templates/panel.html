@@ -125,7 +125,7 @@
 
       <div class="server-cards-grid">
         {% for g in guilds %}
-        <div class="server-chip server-select-card" data-guild-id="{{ g.id }}" data-guild-name="{{ g.name }}" data-bot-in="{{ 'true' if g.bot_in_guild else 'false' }}">
+        <div class="server-chip server-select-card" role="button" tabindex="0" data-guild-id="{{ g.id }}" data-guild-name="{{ g.name }}" data-bot-in="{{ 'true' if g.bot_in_guild else 'false' }}">
           <div class="card-server-icon-wrapper">
             {% if g.icon_url %}
             <img class="server-icon card-server-icon" src="{{ g.icon_url }}" alt="{{ g.name }}" />
@@ -201,28 +201,28 @@
           </div>
 
         {% if guilds %}
-        <nav class="sidebar-nav sidebar-server-nav" id="sidebar-server-nav">
-          <button class="nav-tab active" data-tab="tab-welcome">
+        <nav class="sidebar-nav sidebar-server-nav" id="sidebar-server-nav" aria-label="伺服器設定分類">
+          <button class="nav-tab active" data-tab="tab-welcome" type="button">
             <span class="tab-icon">👋</span>
             <span>歡迎訊息與身分組</span>
           </button>
-          <button class="nav-tab" data-tab="tab-music">
+          <button class="nav-tab" data-tab="tab-music" type="button">
             <span class="tab-icon">🎵</span>
             <span>音樂點歌文字頻道</span>
           </button>
-          <button class="nav-tab" data-tab="tab-auto-reply">
+          <button class="nav-tab" data-tab="tab-auto-reply" type="button">
             <span class="tab-icon">💬</span>
             <span>關鍵字自動回覆</span>
           </button>
-          <button class="nav-tab" data-tab="tab-reaction-roles">
+          <button class="nav-tab" data-tab="tab-reaction-roles" type="button">
             <span class="tab-icon">🎭</span>
             <span>表符身分組配置</span>
           </button>
-          <button class="nav-tab" data-tab="tab-ai">
+          <button class="nav-tab" data-tab="tab-ai" type="button">
             <span class="tab-icon">🤖</span>
             <span>AI 智慧助手設定</span>
           </button>
-          <button class="nav-tab" data-tab="tab-manage">
+          <button class="nav-tab" data-tab="tab-manage" type="button">
             <span class="tab-icon">🛡️</span>
             <span>伺服器管理</span>
           </button>
@@ -230,7 +230,7 @@
             <span class="tab-icon">🎨</span>
             <span>機器人檔案設定</span>
           </button>
-          <button class="nav-tab" data-tab="tab-commands">
+          <button class="nav-tab" data-tab="tab-commands" type="button">
             <span class="tab-icon">📜</span>
             <span>可用指令狀態</span>
           </button>
