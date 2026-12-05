@@ -101,11 +101,25 @@
     }
   }, { passive: true });
 
-  // 按 ESC 鍵關閉全站選單與使用者下拉
+  // 按 ESC 鍵一次只關閉最上層的選單（使用者下拉 → 全站選單 → 文檔側邊欄），並將焦點還給觸發按鈕；
+  // 頁面上若有開啟中的彈出視窗（aria-modal），交由彈窗自行處理 ESC，不連帶關閉選單。
+  function isModalDialogOpen() {
+    return Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
+      (el) => el.getAttribute('aria-hidden') !== 'true' && el.getClientRects().length > 0
+    );
+  }
+
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      toggleSiteNav(false);
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (isModalDialogOpen()) return;
+    if (userDropdown && userDropdown.classList.contains('is-open')) {
       toggleUserDropdown(false);
+      if (userBtn) userBtn.focus();
+    } else if (navDrawer && navDrawer.classList.contains('is-open')) {
+      toggleSiteNav(false);
+      if (menuBtn) menuBtn.focus();
+    } else if (typeof closeSidebarFn === 'function') {
+      closeSidebarFn();
     }
   });
 
@@ -275,13 +289,6 @@
     if (sidebarBackdrop) {
       sidebarBackdrop.addEventListener('click', () => closeSidebar());
     }
-
-    // ESC 鍵關閉側邊欄
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        closeSidebar();
-      }
-    });
 
     // 動態讀取文檔卡片生成側邊欄清單
     const cards = Array.from(document.querySelectorAll('.card[id]'));

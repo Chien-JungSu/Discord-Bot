@@ -4306,3 +4306,11 @@ def test_css_reduced_motion_and_focus_visible():
     assert 'animation-iteration-count: 1 !important' in common
     assert 'button:focus-visible' in common and '[role="tab"]:focus-visible' in common
     assert '.server-select-card:focus-visible' in panel and '.nav-tab:focus-visible' in panel
+
+
+def test_site_nav_single_escape_handler_closes_top_layer_only():
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    js = open(_os.path.join(base, 'static', 'js', 'site-nav.js'), encoding='utf-8').read()
+    assert js.count("'Escape'") == 1, '應僅保留一個 ESC 處理器'
+    assert 'isModalDialogOpen()' in js
+    assert 'userBtn.focus()' in js and 'menuBtn.focus()' in js
