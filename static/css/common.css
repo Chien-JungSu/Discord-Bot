@@ -1161,3 +1161,27 @@ body.site-nav-open .docs-edge-hotspot {
   }
 }
 
+
+/* ---------- 鍵盤焦點可見樣式（僅鍵盤操作時顯示，滑鼠點擊不顯示） ---------- */
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible,
+.dropdown-item:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* ---------- 減少動態效果：尊重系統「減少動態效果」設定，停用背景光暈與無限循環動畫 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

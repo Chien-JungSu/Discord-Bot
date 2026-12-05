@@ -4296,3 +4296,13 @@ def test_panel_labels_are_linked_to_controls():
             continue
         nxt = '\n'.join(lines[i + 1:i + 3])
         assert not re.match(r'\s*<(input|select|textarea)\b[^>]*\bid=', nxt), f'第 {i + 1} 行 label 未以 for 連結：{line.strip()[:60]}'
+
+
+def test_css_reduced_motion_and_focus_visible():
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    common = open(_os.path.join(base, 'static', 'css', 'common.css'), encoding='utf-8').read()
+    panel = open(_os.path.join(base, 'static', 'css', 'panel.css'), encoding='utf-8').read()
+    assert '@media (prefers-reduced-motion: reduce)' in common
+    assert 'animation-iteration-count: 1 !important' in common
+    assert 'button:focus-visible' in common and '[role="tab"]:focus-visible' in common
+    assert '.server-select-card:focus-visible' in panel and '.nav-tab:focus-visible' in panel
