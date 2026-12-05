@@ -3,12 +3,13 @@
 涵蓋項目：
 1. 持久化 View（MusicControlView）：
    - timeout 為 None。
-   - 所有 5 顆按鈕具備固定且唯一的 custom_id。
+   - 兩列 ActionRow 共 10 顆按鈕（包在 Components V2 Container 內），各具固定且唯一的 custom_id。
 2. refresh_buttons 動態按鈕狀態切換：
    - 無曲目/未播放時全部按鈕 disabled。
-   - 播放中顯示「暫停」（藍色 primary），暫停中顯示「繼續」（綠色 success）。
+   - 播放中顯示暫停圖示（藍色 primary），暫停中顯示播放圖示（綠色 success）。
    - 佇列為空時切歌按鈕 disabled，佇列有歌曲時 enabled。
    - 音量 0% 時「−」disabled；音量 100% 時「+」disabled；中間狀態皆 enabled。
+   - 直播時快進／倒退 disabled；循環與隨機依狀態切換圖示與顏色。
 3. interaction_check 權限防呆與重啟優雅處理：
    - Bot 重啟後（Player 不存在）：發送 ephemeral「目前沒有播放中的內容」，按鈕全 disabled，不拋出例外。
    - 使用者與 Bot 不在同一個語音頻道：以 ephemeral 提示拒絕。
@@ -18,7 +19,7 @@
 5. on_error 錯誤回報：
    - 異常時正確調用 bot.notify_owner_error。
 
-執行方式：.venv/Scripts/python.exe tools/test_music_panel.py
+執行方式：python tools/test_music_panel.py
 """
 import sys
 
@@ -59,6 +60,11 @@ class FakePlayer:
         self.current_requester = "測試者"
 
 
+def _buttons(view):
+    """面板按鈕包在 Container > ActionRow 內，必須用 walk_children() 才取得到。"""
+    return [item for item in view.walk_children() if isinstance(item, discord.ui.Button)]
+
+
 class FakeTrack:
     """模擬 wavelink.Playable。"""
     def __init__(self, title="測試歌曲", author="測試歌手", length=180000, uri="https://example.com"):
@@ -74,22 +80,28 @@ async def test_view_persistence():
     view = MusicControlView()
     check(view.timeout is None, "MusicControlView 的 timeout 為 None（持久化 View 必備）")
 
-    btn_map = {item.custom_id: item for item in view.children if isinstance(item, discord.ui.Button)}
+    buttons = _buttons(view)
+    btn_map = {b.custom_id: b for b in buttons}
     expected_ids = {
+        "music:rewind_10",
         "music:toggle_pause",
+        "music:forward_10",
         "music:skip",
         "music:stop",
         "music:vol_down",
         "music:vol_up",
+        "music:loop",
+        "music:shuffle",
+        "music:switch_node",
     }
-    check(set(btn_map.keys()) == expected_ids, "5 顆按鈕皆設定固定且唯一的 custom_id")
-    check(len(btn_map) == 5, "按鈕數量剛好為 5 顆（單一 ActionRow 容納）")
+    check(len(buttons) == 10 and set(btn_map.keys()) == expected_ids, "10 顆按鈕皆設定固定且唯一的 custom_id")
+    check([len(view.row1.children), len(view.row2.children)] == [5, 5], "按鈕分成兩列 ActionRow，每列 5 顆")
 
 
 async def test_refresh_buttons():
     """測試 2: refresh_buttons 動態狀態切換。"""
     view = MusicControlView()
-    btn_map = {item.custom_id: item for item in view.children if isinstance(item, discord.ui.Button)}
+    btn_map = {b.custom_id: b for b in _buttons(view)}
 
     # 1. Player 為 None（未播放）
     view.refresh_buttons(None)
@@ -110,6 +122,12 @@ async def test_refresh_buttons():
     check(not btn_stop.disabled, "播放中：停止鈕 enabled")
     check(not btn_vol_down.disabled, "音量 100%：音量 − enabled")
     check(btn_vol_up.disabled, "音量 100%：音量 + disabled（上限邊界）")
+    check(not btn_map["music:rewind_10"].disabled and not btn_map["music:forward_10"].disabled, "一般曲目：倒退／快進 enabled")
+    check(not btn_map["music:switch_node"].disabled, "播放中：切換節點 enabled")
+    btn_loop = btn_map["music:loop"]
+    btn_shuffle = btn_map["music:shuffle"]
+    check(btn_loop.style == discord.ButtonStyle.secondary and btn_shuffle.style == discord.ButtonStyle.secondary,
+          "循環與隨機關閉時為灰色")
 
     # 3. 暫停中、佇列有 1 首、音量 50%
     player.paused = True
@@ -126,6 +144,18 @@ async def test_refresh_buttons():
     view.refresh_buttons(player)
     check(btn_vol_down.disabled, "音量 0%：音量 − disabled（下限邊界）")
     check(not btn_vol_up.disabled, "音量 0%：音量 + enabled")
+
+    # 5. 單曲循環、隨機開啟
+    player.loop_mode = "single"
+    player.shuffle = True
+    view.refresh_buttons(player)
+    check(btn_loop.style == discord.ButtonStyle.primary and btn_loop.emoji.name == "🔂", "單曲循環：循環鈕改為單曲圖示並亮起")
+    check(btn_shuffle.style == discord.ButtonStyle.primary, "隨機開啟：隨機鈕亮起")
+
+    # 6. 直播無法 Seek
+    player.current.is_stream = True
+    view.refresh_buttons(player)
+    check(btn_map["music:rewind_10"].disabled and btn_map["music:forward_10"].disabled, "直播：倒退／快進 disabled")
 
 
 async def test_interaction_check():
@@ -157,7 +187,7 @@ async def test_interaction_check():
     interaction_restart.message.edit.assert_called_once()
     edit_args = interaction_restart.message.edit.call_args
     disabled_view = edit_args[1].get("view")
-    check(all(b.disabled for b in disabled_view.children if isinstance(b, discord.ui.Button)), "無 Player 時將舊面板按鈕全部 disable")
+    check(all(b.disabled for b in _buttons(disabled_view)), "無 Player 時將舊面板按鈕全部 disable")
 
     # 情境 2: 使用者與 Bot 不在同一個語音頻道
     player = FakePlayer(current=FakeTrack(), channel=fake_vc_channel, guild=fake_guild)
@@ -238,6 +268,8 @@ async def test_on_error_handling():
     view = MusicControlView()
     fake_bot = MagicMock()
     fake_bot.notify_owner_error = AsyncMock()
+    # 沒有 Music Cog：不走 Lavalink Session 失效的自動恢復分支
+    fake_bot.get_cog.return_value = None
 
     interaction = MagicMock(spec=discord.Interaction)
     interaction.client = fake_bot
