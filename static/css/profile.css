@@ -696,7 +696,7 @@ body:has(#mode-toggle) .profile-container {
 }
 
 .header-name {
-  font-size: 1.65rem;
+  font-size: clamp(1.35rem, 1.226rem + 0.53vw, 1.65rem);
   font-weight: 800;
   color: #ffffff;
   margin: 0;
@@ -2444,7 +2444,7 @@ body.is-editing #action-btn-tour,
   background: transparent;
   border: none;
   color: var(--muted, #b9c6db);
-  font-size: 13px;
+  font-size: clamp(0.75rem, 0.724rem + 0.11vw, 0.812rem);
   font-weight: 700;
   padding: 7px 16px;
   border-radius: 9999px;
@@ -2485,7 +2485,7 @@ body.is-editing #action-btn-tour,
   border: none;
   border-radius: 9999px;
   padding: 9px 18px;
-  font-size: 13.5px;
+  font-size: clamp(0.75rem, 0.711rem + 0.166vw, 0.844rem);
   font-weight: 700;
   cursor: pointer;
   transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -3934,7 +3934,6 @@ body.is-md-editing-mobile #editor-bar {
 
   .toggle-option {
     padding: 5px 10px;
-    font-size: 12px;
   }
 
   .editor-actions {
@@ -3943,7 +3942,6 @@ body.is-md-editing-mobile #editor-bar {
 
   .editor-btn {
     padding: 5px 10px;
-    font-size: 12px;
     border-radius: 9999px;
     white-space: nowrap;
   }
@@ -4003,10 +4001,6 @@ body.is-md-editing-mobile #editor-bar {
   .header-avatar-img {
     width: 64px;
     height: 64px;
-  }
-
-  .header-name {
-    font-size: 1.35rem;
   }
 
   .header-hashtags-list {

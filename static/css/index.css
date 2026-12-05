@@ -95,7 +95,7 @@ main {
   color: var(--secondary);
   padding: 8px 18px;
   border-radius: 9999px;
-  font-size: 13.5px;
+  font-size: clamp(0.781rem, 0.755rem + 0.11vw, 0.844rem);
   font-weight: 700;
   letter-spacing: 0.06em;
   white-space: nowrap; /* 核心修正：手機端絕不被擠壓逐字折行 */
@@ -165,7 +165,7 @@ main {
 /* Apple Presentation 標題 */
 h1 {
   margin: 24px 0 14px;
-  font-size: clamp(2.2rem, 4.2vw, 3.2rem);
+  font-size: clamp(1.85rem, 1.291rem + 2.387vw, 3.2rem);
   font-weight: 800;
   line-height: 1.15;
   letter-spacing: 0.03em;
@@ -179,7 +179,7 @@ h1 {
 .subtitle {
   color: var(--muted);
   margin: 0 0 28px;
-  font-size: 1.05rem;
+  font-size: clamp(0.92rem, 0.866rem + 0.23vw, 1.05rem);
   line-height: 1.8;
   max-width: 880px;
 }
@@ -221,7 +221,7 @@ h1 {
 
 .cta-link {
   color: var(--muted);
-  font-size: 0.95rem;
+  font-size: clamp(0.9rem, 0.879rem + 0.088vw, 0.95rem);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 4px;
@@ -455,7 +455,7 @@ h1 {
 
 .monitor-header h3 {
   margin: 0;
-  font-size: 1.35rem;
+  font-size: clamp(1.15rem, 1.067rem + 0.354vw, 1.35rem);
   font-weight: 700;
   line-height: 1.3;
   color: #ffffff;
@@ -464,7 +464,7 @@ h1 {
 .monitor-subtitle {
   margin: 3px 0 0;
   color: var(--muted);
-  font-size: 0.88rem;
+  font-size: clamp(0.8rem, 0.767rem + 0.141vw, 0.88rem);
 }
 
 .status-pill {
@@ -563,7 +563,7 @@ h1 {
 
 .metric-box strong {
   display: block;
-  font-size: 1.35rem;
+  font-size: clamp(1.15rem, 1.067rem + 0.354vw, 1.35rem);
   font-weight: 800;
   color: #ffffff;
   letter-spacing: -0.02em;
@@ -681,7 +681,7 @@ h1 {
 }
 
 .stat-value {
-  font-size: clamp(2.2rem, 3.2vw, 4.2rem);
+  font-size: clamp(2.2rem, 0.4rem + 2.6vw, 4.2rem);
   line-height: 1.18;
   font-weight: 800;
   letter-spacing: -0.04em;
@@ -704,7 +704,7 @@ h1 {
 }
 
 .stat-card.small .stat-value {
-  font-size: clamp(1.8rem, 2.4vw, 3.2rem);
+  font-size: clamp(1.8rem, 0.3rem + 2vw, 3.2rem);
 }
 
 .features {
@@ -714,7 +714,7 @@ h1 {
 .features-title {
   margin: 0 auto 24px;
   padding-bottom: 12px;
-  font-size: 1.75rem;
+  font-size: clamp(1.49rem, 1.382rem + 0.46vw, 1.75rem);
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -813,7 +813,7 @@ h1 {
 
 .card h2 {
   margin: 0 0 12px;
-  font-size: 1.3rem;
+  font-size: clamp(1.1rem, 1.017rem + 0.354vw, 1.3rem);
   font-weight: 700;
   color: #ffffff;
   line-height: 1.35;
@@ -848,7 +848,6 @@ h1 {
 
   .status {
     padding: 6px 14px;
-    font-size: 12.5px;
     gap: 7px;
     white-space: nowrap;
     flex-shrink: 0;
@@ -862,12 +861,10 @@ h1 {
   }
 
   h1 {
-    font-size: 1.85rem;
     margin-top: 16px;
   }
 
   .subtitle {
-    font-size: 0.92rem;
     line-height: 1.6;
     margin-bottom: 20px;
   }
@@ -894,10 +891,6 @@ h1 {
     padding-top: 4px;
   }
 
-  .cta-link {
-    font-size: 0.9rem;
-  }
-
   .monitor-card {
     padding: 18px 16px;
     border-radius: 20px;
@@ -905,14 +898,6 @@ h1 {
 
   .monitor-header-text {
     gap: 10px;
-  }
-
-  .monitor-header h3 {
-    font-size: 1.15rem;
-  }
-
-  .monitor-subtitle {
-    font-size: 0.8rem;
   }
 
   .monitor-metrics {

@@ -639,7 +639,7 @@ code:hover {
 }
 
 .topbar-name {
-  font-size: 1.05rem;
+  font-size: clamp(0.95rem, 0.909rem + 0.177vw, 1.05rem);
   font-weight: 800;
   letter-spacing: 0.03em;
   background: linear-gradient(180deg, #ffffff 40%, #cbd5e1 100%);
@@ -1149,10 +1149,6 @@ body.site-nav-open .docs-edge-hotspot {
     max-width: none;
     max-height: calc(100vh - 84px);
     max-height: calc(100dvh - 84px);
-  }
-
-  .topbar-name {
-    font-size: 0.95rem;
   }
 
   .topbar-logo {

@@ -231,7 +231,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.82rem;
+  font-size: clamp(0.78rem, 0.763rem + 0.071vw, 0.82rem);
   color: rgba(185, 198, 219, 0.8);
   white-space: nowrap;
 }
@@ -245,7 +245,7 @@
 /* Commit 標題主旨 */
 .commit-title {
   margin: 0 0 10px;
-  font-size: 1.15rem;
+  font-size: clamp(1.02rem, 0.966rem + 0.23vw, 1.15rem);
   font-weight: 700;
   color: #ffffff;
   line-height: 1.45;
@@ -261,7 +261,7 @@
   border-radius: 14px;
   padding: 12px 14px;
   margin: 0 0 12px;
-  font-size: 0.88rem;
+  font-size: clamp(0.84rem, 0.823rem + 0.071vw, 0.88rem);
   color: var(--muted);
   line-height: 1.6;
   white-space: pre-wrap;
@@ -376,7 +376,7 @@
   border: 1px solid rgba(255, 255, 255, 0.2);
   color: #ffffff !important;
   text-decoration: none !important;
-  font-size: 1.02rem;
+  font-size: clamp(0.95rem, 0.921rem + 0.124vw, 1.02rem);
   font-weight: 700;
   letter-spacing: 0.02em;
   box-shadow: inset 0 1px 1.5px 0 rgba(255, 255, 255, 0.35),
@@ -499,18 +499,12 @@
     gap: 6px;
   }
 
-  .commit-time-meta {
-    font-size: 0.78rem;
-  }
-
   .commit-title {
-    font-size: 1.02rem;
     margin-bottom: 8px;
     line-height: 1.4;
   }
 
   .commit-body {
-    font-size: 0.84rem;
     padding: 10px 12px;
     border-radius: 10px;
   }
@@ -542,7 +536,6 @@
     width: 100%;
     height: 48px;
     padding: 0 16px;
-    font-size: 0.95rem;
     gap: 8px;
   }
 

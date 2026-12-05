@@ -4472,3 +4472,26 @@ def test_unused_css_rules_removed_but_library_classes_kept():
     # gridstack 於執行期才加上的類別不可誤刪
     assert '.ui-resizable-handle' in profile_css and 'ui-draggable-dragging' in profile_css
     assert panel_css.count('{') == panel_css.count('}')
+
+
+def test_fluid_typography_uses_rem_based_clamp():
+    """字體大小以 clamp(最小 rem, rem + vw, 最大 rem) 流動縮放：中間值含 rem 才能隨瀏覽器縮放，
+    且原本斷點才縮小的字級已改由 clamp 處理，不應再於媒體查詢中重複覆寫。"""
+    import re
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    css_dir = _os.path.join(base, 'static', 'css')
+    pattern = re.compile(r'font-size:\s*clamp\(([^;]+)\);')
+    total = 0
+    for name in ('common.css', 'index.css', 'docs.css', 'commit.css', 'panel.css', 'profile.css', 'state-card.css'):
+        css = open(_os.path.join(css_dir, name), encoding='utf-8').read()
+        for m in pattern.finditer(css):
+            total += 1
+            lo, mid, hi = [p.strip() for p in m.group(1).split(',')]
+            assert lo.endswith('rem') and hi.endswith('rem'), (name, m.group(0))
+            assert 'rem' in mid and 'vw' in mid, f'{name} 中間值需同時含 rem 與 vw：{m.group(0)}'
+            assert float(lo[:-3]) < float(hi[:-3]), (name, m.group(0))
+    assert total >= 30, total
+    docs = open(_os.path.join(css_dir, 'docs.css'), encoding='utf-8').read()
+    assert 'font-size: 20px' not in docs and 'font-size: 28px' not in docs
+    commit = open(_os.path.join(css_dir, 'commit.css'), encoding='utf-8').read()
+    assert '.commit-time-meta {\n    font-size: 0.78rem;' not in commit

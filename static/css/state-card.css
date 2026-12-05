@@ -53,7 +53,7 @@
 }
 
 .unauth-title {
-  font-size: 1.35rem;
+  font-size: clamp(1.25rem, 1.209rem + 0.177vw, 1.35rem);
   font-weight: 700;
   color: #ffffff;
   margin: 0 0 8px;
@@ -130,10 +130,6 @@
     margin: 40px auto 60px;
     padding: 30px 20px;
     border-radius: 18px;
-  }
-
-  .unauth-title {
-    font-size: 1.25rem;
   }
 }
 
