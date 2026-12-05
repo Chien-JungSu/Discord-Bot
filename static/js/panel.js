@@ -74,6 +74,7 @@
     document.getElementById('modal-auto-reply'),
     document.getElementById('modal-reaction-role'),
     document.getElementById('modal-manage-warn'),
+    document.getElementById('modal-official-playlist'),
     modalConfirm,
   ].filter(Boolean);
 
@@ -488,6 +489,7 @@
     'owner-sub-ai-guilds': 'ai-guilds',
     'owner-sub-bot-defaults': 'bot-defaults',
     'owner-sub-status-rotation': 'status-rotation',
+    'owner-sub-official-playlists': 'official-playlists',
     'owner-sub-reload': 'reload',
     'owner-sub-sync': 'sync',
     'owner-sub-quota': 'quota',
@@ -634,6 +636,8 @@
       loadOwnerProfileAuthData();
     } else if (resolvedSubtab === 'owner-sub-blocked-users' && typeof loadOwnerBlockedUsers === 'function') {
       loadOwnerBlockedUsers();
+    } else if (resolvedSubtab === 'owner-sub-official-playlists' && typeof loadOfficialPlaylists === 'function') {
+      loadOfficialPlaylists();
     }
 
     if (updateUrl) {
@@ -7075,6 +7079,351 @@
         }
       } catch (err) {
         showToast('網路連線失敗', 'error');
+      }
+    });
+  }
+
+  // ---------- 擁有者：官方歌單管理（所有操作皆即時寫入，不接入未儲存提示列） ----------
+  let officialPlaylists = [];
+  let officialSelectedId = null;
+  let officialMaxTracks = 500;
+  let officialTracksPage = 1;
+  let isAddingOfficialTrack = false;
+
+  function getSelectedOfficialPlaylist() {
+    return officialPlaylists.find((p) => String(p.id) === String(officialSelectedId)) || null;
+  }
+
+  const modalOfficialPlaylist = document.getElementById('modal-official-playlist');
+
+  function openOfficialPlaylistModal(playlistId) {
+    if (!modalOfficialPlaylist) return;
+    officialSelectedId = playlistId;
+    officialTracksPage = 1;
+    if (!getSelectedOfficialPlaylist()) return;
+    const inputAdd = document.getElementById('input-add-official-track');
+    if (inputAdd) inputAdd.value = '';
+    renderOfficialPlaylistModal();
+    modalOfficialPlaylist.style.display = 'flex';
+    syncModalScrollLock();
+  }
+
+  function closeOfficialPlaylistModal() {
+    if (!modalOfficialPlaylist) return;
+    modalOfficialPlaylist.style.display = 'none';
+    officialSelectedId = null;
+    syncModalScrollLock();
+  }
+
+  function applyOfficialPlaylistsResponse(data) {
+    officialPlaylists = Array.isArray(data.playlists) ? data.playlists : [];
+    officialMaxTracks = Number(data.max_tracks || 500);
+    renderOfficialPlaylistsUI();
+    // 彈窗開啟中的歌單已被刪除時自動關閉
+    if (isModalVisible(modalOfficialPlaylist)) {
+      if (getSelectedOfficialPlaylist()) renderOfficialPlaylistModal();
+      else closeOfficialPlaylistModal();
+    }
+  }
+
+  async function loadOfficialPlaylists() {
+    try {
+      const res = await fetch('/api/panel/owner/official-playlists');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.status === 'ok') applyOfficialPlaylistsResponse(data);
+    } catch (err) {
+      console.error('載入官方歌單失敗:', err);
+    }
+  }
+
+  async function sendOfficialPlaylistRequest(url, method, body, fallbackError) {
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const data = await res.json();
+      if (res.ok && (data.status === 'ok' || data.status === 'warning')) {
+        applyOfficialPlaylistsResponse(data);
+        showToast(data.message || '已更新官方歌單', data.status === 'warning' ? 'warning' : 'success');
+        return data;
+      }
+      showToast(data.message || fallbackError, 'error');
+    } catch (err) {
+      showToast('連線失敗，請稍後再試', 'error');
+    }
+    return null;
+  }
+
+  // 摺疊列表：每個官方歌單只顯示名稱與曲目數，點選後以彈窗顯示完整內容
+  function renderOfficialPlaylistsUI() {
+    const listEl = document.getElementById('official-playlists-list');
+    if (!listEl) return;
+    if (officialPlaylists.length === 0) {
+      listEl.innerHTML = '<div class="empty-state">尚未建立官方歌單。</div>';
+      return;
+    }
+    listEl.innerHTML = officialPlaylists.map((p) => {
+      const count = Array.isArray(p.tracks) ? p.tracks.length : 0;
+      return `
+        <button type="button" class="official-playlist-item" data-official-id="${escapeHtmlText(p.id)}" aria-haspopup="dialog">
+          <span class="official-playlist-item-name">🏅 ${escapeHtmlText(p.name)}</span>
+          <span class="official-playlist-item-side">
+            <span class="cmd-badge">${count} 首</span>
+            <span aria-hidden="true">›</span>
+          </span>
+        </button>
+      `;
+    }).join('');
+    listEl.querySelectorAll('.official-playlist-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        openOfficialPlaylistModal(Number(btn.getAttribute('data-official-id')));
+      });
+    });
+  }
+
+  function renderOfficialPlaylistModal() {
+    const pl = getSelectedOfficialPlaylist();
+    if (!pl) return;
+    const titleEl = document.getElementById('modal-official-playlist-title');
+    const countBadge = document.getElementById('official-track-count-badge');
+    const tracks = Array.isArray(pl.tracks) ? pl.tracks : [];
+    if (titleEl) titleEl.textContent = `🏅 ${pl.name}`;
+    if (countBadge) countBadge.textContent = `${tracks.length} / ${officialMaxTracks} 首`;
+    renderOfficialTracksList();
+  }
+
+  function renderOfficialTracksList() {
+    const listEl = document.getElementById('official-tracks-list');
+    const paginationEl = document.getElementById('official-tracks-pagination');
+    const pl = getSelectedOfficialPlaylist();
+    if (!listEl || !pl) return;
+    const tracks = Array.isArray(pl.tracks) ? pl.tracks : [];
+
+    const totalPages = Math.max(1, Math.ceil(tracks.length / PERSONAL_TRACKS_PAGE_SIZE));
+    officialTracksPage = Math.min(Math.max(1, officialTracksPage), totalPages);
+    renderPaginationBar(paginationEl, {
+      currentPage: officialTracksPage,
+      totalItems: tracks.length,
+      totalPages,
+      onPageChange: (nextPage) => {
+        officialTracksPage = nextPage;
+        renderOfficialTracksList();
+      },
+    });
+
+    if (tracks.length === 0) {
+      listEl.innerHTML = '<div class="empty-state">此官方歌單還沒有歌曲。</div>';
+      return;
+    }
+
+    const start = (officialTracksPage - 1) * PERSONAL_TRACKS_PAGE_SIZE;
+    listEl.innerHTML = tracks.slice(start, start + PERSONAL_TRACKS_PAGE_SIZE).map((t, offset) => {
+      const idx = start + offset;
+      const title = String(t.title || '未知曲目');
+      const author = String(t.author || '未知演出者');
+      const uri = t.uri ? String(t.uri) : '';
+      const titleHtml = uri
+        ? `<a href="${escapeHtmlText(uri)}" target="_blank" rel="noreferrer" class="playlist-track-link">${escapeHtmlText(title)}</a>`
+        : `<span class="playlist-track-title-text">${escapeHtmlText(title)}</span>`;
+      return `
+        <div class="personal-track-row" data-track-idx="${idx}">
+          <div class="personal-track-left">
+            <span class="personal-track-index">#${idx + 1}</span>
+            <div class="personal-track-info">
+              <div class="personal-track-title">${titleHtml}</div>
+              <div class="personal-track-meta">
+                <span>👤 ${escapeHtmlText(author)}</span>
+                <span>•</span>
+                <span>⏱️ ${escapeHtmlText(formatDurationMs(t.length))}</span>
+              </div>
+            </div>
+          </div>
+          <div class="personal-track-actions">
+            <button type="button" class="btn-icon-action btn-official-up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="上移一位">⬆️</button>
+            <button type="button" class="btn-icon-action btn-official-down" data-idx="${idx}" ${idx === tracks.length - 1 ? 'disabled' : ''} title="下移一位">⬇️</button>
+            <button type="button" class="btn-icon-action danger delete btn-official-del" data-idx="${idx}" title="從官方歌單刪除此曲目">🗑️ 刪除</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const itemUrl = `/api/panel/owner/official-playlists/${encodeURIComponent(pl.id)}`;
+    const reorder = (fromIdx, toIdx) => {
+      officialTracksPage = Math.floor(toIdx / PERSONAL_TRACKS_PAGE_SIZE) + 1;
+      sendOfficialPlaylistRequest(itemUrl, 'PUT', { action: 'reorder_track', from_index: fromIdx, to_index: toIdx }, '調整順序失敗');
+    };
+    listEl.querySelectorAll('.btn-official-up').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (idx > 0) reorder(idx, idx - 1);
+      });
+    });
+    listEl.querySelectorAll('.btn-official-down').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (idx < tracks.length - 1) reorder(idx, idx + 1);
+      });
+    });
+    listEl.querySelectorAll('.btn-official-del').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-idx'));
+        const trackTitle = tracks[idx] ? (tracks[idx].title || '此歌曲') : '此歌曲';
+        showConfirmModal({
+          title: '🗑️ 確認刪除歌曲',
+          message: `確定要從官方歌單「${pl.name}」移除第 #${idx + 1} 首「${trackTitle}」嗎？`,
+          confirmText: '確認刪除',
+          cancelText: '取消',
+          onConfirm: () => {
+            sendOfficialPlaylistRequest(itemUrl, 'PUT', { action: 'remove_track', index: idx }, '刪除歌曲失敗');
+          },
+        });
+      });
+    });
+  }
+
+  if (modalOfficialPlaylist) {
+    const btnCloseOfficial = document.getElementById('modal-official-playlist-close');
+    if (btnCloseOfficial) btnCloseOfficial.addEventListener('click', closeOfficialPlaylistModal);
+    modalOfficialPlaylist.addEventListener('click', (e) => {
+      if (e.target === modalOfficialPlaylist) closeOfficialPlaylistModal();
+    });
+    // 以捕獲階段監聽，確保在確認彈框的 Escape 處理關閉它之前判斷：
+    // 確認彈框疊在上層時，Escape 只關閉確認彈框，不連帶關閉官方歌單彈窗
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && isModalVisible(modalOfficialPlaylist) && !isModalVisible(modalConfirm)) {
+        closeOfficialPlaylistModal();
+      }
+    }, { capture: true });
+  }
+
+  const formCreateOfficialPlaylist = document.getElementById('form-create-official-playlist');
+  const inputCreateOfficialPlaylist = document.getElementById('input-create-official-playlist');
+  if (formCreateOfficialPlaylist) {
+    bindImeSafeEnterSubmit(inputCreateOfficialPlaylist, formCreateOfficialPlaylist);
+    formCreateOfficialPlaylist.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = inputCreateOfficialPlaylist ? inputCreateOfficialPlaylist.value.trim() : '';
+      if (!name) {
+        showToast('請輸入歌單名稱', 'warning');
+        return;
+      }
+      const created = await sendOfficialPlaylistRequest('/api/panel/owner/official-playlists', 'POST', { name }, '建立官方歌單失敗');
+      if (created) {
+        if (inputCreateOfficialPlaylist) inputCreateOfficialPlaylist.value = '';
+        // 建立後直接彈出新歌單，方便立即新增歌曲
+        if (created.selected_id !== undefined && created.selected_id !== null) {
+          openOfficialPlaylistModal(created.selected_id);
+        }
+      }
+    });
+  }
+
+  const btnRenameOfficialPlaylist = document.getElementById('btn-rename-official-playlist');
+  if (btnRenameOfficialPlaylist) {
+    btnRenameOfficialPlaylist.addEventListener('click', () => {
+      const pl = getSelectedOfficialPlaylist();
+      if (!pl) return;
+      const newName = window.prompt('請輸入新的官方歌單名稱（最多 50 字）：', pl.name || '');
+      if (newName === null) return;
+      const trimmed = newName.trim();
+      if (!trimmed || trimmed === pl.name) return;
+      sendOfficialPlaylistRequest(
+        `/api/panel/owner/official-playlists/${encodeURIComponent(pl.id)}`,
+        'PUT',
+        { action: 'rename', name: trimmed },
+        '重新命名失敗'
+      );
+    });
+  }
+
+  const btnDeleteOfficialPlaylist = document.getElementById('btn-delete-official-playlist');
+  if (btnDeleteOfficialPlaylist) {
+    btnDeleteOfficialPlaylist.addEventListener('click', () => {
+      const pl = getSelectedOfficialPlaylist();
+      if (!pl) return;
+      showConfirmModal({
+        title: '🗑️ 確認刪除官方歌單',
+        message: `確定要永久刪除官方歌單「${pl.name}」嗎？所有使用者將無法再播放此歌單，且無法復原。`,
+        confirmText: '確認刪除',
+        cancelText: '取消',
+        onConfirm: () => {
+          sendOfficialPlaylistRequest(
+            `/api/panel/owner/official-playlists/${encodeURIComponent(pl.id)}`,
+            'DELETE',
+            null,
+            '刪除官方歌單失敗'
+          );
+        },
+      });
+    });
+  }
+
+  const formAddOfficialTrack = document.getElementById('form-add-official-track');
+  const inputAddOfficialTrack = document.getElementById('input-add-official-track');
+  if (formAddOfficialTrack) {
+    bindImeSafeEnterSubmit(inputAddOfficialTrack, formAddOfficialTrack, () => !isAddingOfficialTrack);
+    formAddOfficialTrack.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (isAddingOfficialTrack) return;
+      const pl = getSelectedOfficialPlaylist();
+      const query = inputAddOfficialTrack ? inputAddOfficialTrack.value.trim() : '';
+      if (!pl) return;
+      if (!query) {
+        showToast('請輸入歌曲名稱、關鍵字或網址', 'warning');
+        return;
+      }
+
+      isAddingOfficialTrack = true;
+      const submitBtn = document.getElementById('btn-add-official-track');
+      const statusBox = document.getElementById('official-add-status');
+      const origBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.setAttribute('aria-busy', 'true');
+        submitBtn.innerHTML = '<span>⏳ 新增中...</span>';
+      }
+      if (statusBox) statusBox.hidden = false;
+      const loadingToast = showToast('新增中...，正在解析曲目資訊', 'info', {
+        persistent: true,
+        loading: true,
+        silentAria: true,
+      });
+
+      try {
+        const res = await fetch(`/api/panel/owner/official-playlists/${encodeURIComponent(pl.id)}/add-track`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query }),
+        });
+        const data = await res.json();
+        if (loadingToast) loadingToast.dismiss(true);
+        if (res.ok && (data.status === 'ok' || data.status === 'warning')) {
+          if (inputAddOfficialTrack) inputAddOfficialTrack.value = '';
+          applyOfficialPlaylistsResponse(data);
+          const updated = getSelectedOfficialPlaylist();
+          const count = updated && Array.isArray(updated.tracks) ? updated.tracks.length : 0;
+          if (data.status === 'ok' && count > 0) {
+            officialTracksPage = Math.ceil(count / PERSONAL_TRACKS_PAGE_SIZE);
+            renderOfficialTracksList();
+          }
+          showToast(data.message || '已加入官方歌單', data.status === 'warning' ? 'warning' : 'success');
+        } else {
+          showToast(data.message || '加入官方歌單失敗', 'error');
+        }
+      } catch (err) {
+        showToast('連線錯誤，請稍後再試', 'error');
+      } finally {
+        if (loadingToast) loadingToast.dismiss(true);
+        isAddingOfficialTrack = false;
+        if (statusBox) statusBox.hidden = true;
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.removeAttribute('aria-busy');
+          submitBtn.innerHTML = origBtnHtml;
+        }
       }
     });
   }

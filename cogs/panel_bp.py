@@ -89,6 +89,15 @@ from cogs.database import (
     save_shared_playlist_for_user,
     remove_saved_playlist_for_user,
     get_saved_playlists_for_user,
+    OFFICIAL_PLAYLIST_MAX_COUNT,
+    get_official_playlists,
+    get_official_playlist,
+    create_official_playlist,
+    rename_official_playlist,
+    add_tracks_to_official_playlist,
+    remove_track_from_official_playlist,
+    reorder_track_in_official_playlist,
+    delete_official_playlist,
     get_message_history_settings,
     set_message_history_channel,
     disable_message_history,
@@ -3726,6 +3735,141 @@ def owner_blocked_users_remove():
 
 
 # ==============================================================================
+# 擁有者專屬 — 官方歌單管理 API（可建立多個，所有使用者皆可於 /music_play 直接播放）
+# ==============================================================================
+
+def _official_playlists_payload(message: str = '', selected_id: Optional[int] = None) -> dict:
+    return {
+        'status': 'ok',
+        'message': message,
+        'playlists': get_official_playlists(),
+        'selected_id': selected_id,
+        'max_tracks': PLAYLIST_MAX_TRACKS,
+        'max_count': OFFICIAL_PLAYLIST_MAX_COUNT,
+    }
+
+
+@panel_bp.route('/api/panel/owner/official-playlists', methods=['GET', 'POST'])
+def owner_official_playlists():
+    """擁有者專屬：讀取全部官方歌單，或建立新的官方歌單。"""
+    if not is_current_user_owner():
+        return jsonify({'status': 'error', 'message': '權限不足：僅 Bot 擁有者可操作'}), 403
+
+    if request.method == 'GET':
+        return jsonify(_official_playlists_payload())
+
+    payload = request.get_json(silent=True) or {}
+    name = str(payload.get('name') or '').strip()
+    if not name:
+        return jsonify({'status': 'error', 'message': '請輸入歌單名稱（最多 50 字）'}), 400
+    owner_user = session.get('user', {})
+    try:
+        pl = create_official_playlist(name, created_by=str(owner_user.get('id') or ''))
+    except ValueError as exc:
+        return jsonify({'status': 'error', 'message': str(exc)}), 400
+    return jsonify(_official_playlists_payload(f"已建立官方歌單「{pl['name']}」！", selected_id=pl['id']))
+
+
+@panel_bp.route('/api/panel/owner/official-playlists/<int:playlist_id>', methods=['PUT', 'DELETE'])
+def owner_official_playlist_item(playlist_id: int):
+    """擁有者專屬：重新命名、刪除／排序曲目，或刪除整個官方歌單（皆為即時寫入）。"""
+    if not is_current_user_owner():
+        return jsonify({'status': 'error', 'message': '權限不足：僅 Bot 擁有者可操作'}), 403
+
+    current = get_official_playlist(playlist_id)
+    if current is None:
+        return jsonify({'status': 'error', 'message': '找不到指定的官方歌單'}), 404
+
+    if request.method == 'DELETE':
+        delete_official_playlist(playlist_id)
+        return jsonify(_official_playlists_payload(f"已刪除官方歌單「{current['name']}」。"))
+
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get('action') or '').strip()
+
+    def _parse_index(raw: Any) -> Optional[int]:
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+
+    if action == 'rename':
+        try:
+            updated = rename_official_playlist(playlist_id, str(payload.get('name') or ''))
+        except ValueError as exc:
+            return jsonify({'status': 'error', 'message': str(exc)}), 400
+        return jsonify(_official_playlists_payload(f"已將歌單重新命名為「{updated['name']}」", selected_id=playlist_id))
+
+    if action == 'remove_track':
+        idx = _parse_index(payload.get('index'))
+        if idx is None:
+            return jsonify({'status': 'error', 'message': '❌ 歌曲編號格式無效'}), 400
+        _, removed = remove_track_from_official_playlist(playlist_id, idx)
+        if removed is None:
+            return jsonify({'status': 'error', 'message': '找不到指定的歌曲編號'}), 400
+        return jsonify(_official_playlists_payload(
+            f"已從歌單移除「{removed.get('title', '未知曲目')}」", selected_id=playlist_id
+        ))
+
+    if action == 'reorder_track':
+        from_idx = _parse_index(payload.get('from_index'))
+        to_idx = _parse_index(payload.get('to_index'))
+        if from_idx is None or to_idx is None:
+            return jsonify({'status': 'error', 'message': '❌ 排序編號格式無效'}), 400
+        _, moved = reorder_track_in_official_playlist(playlist_id, from_idx, to_idx)
+        if moved is None:
+            return jsonify({'status': 'error', 'message': '重新排序編號超出範圍'}), 400
+        return jsonify(_official_playlists_payload(
+            f"已將「{moved.get('title', '未知曲目')}」移至第 {to_idx + 1} 首", selected_id=playlist_id
+        ))
+
+    return jsonify({'status': 'error', 'message': f'未知的操作類型：{action}'}), 400
+
+
+@panel_bp.route('/api/panel/owner/official-playlists/<int:playlist_id>/add-track', methods=['POST'])
+def owner_official_playlist_add_track(playlist_id: int):
+    """擁有者專屬：以關鍵字、網址或 YouTube 播放清單新增歌曲至官方歌單。"""
+    if not is_current_user_owner():
+        return jsonify({'status': 'error', 'message': '權限不足：僅 Bot 擁有者可操作'}), 403
+
+    current = get_official_playlist(playlist_id)
+    if current is None:
+        return jsonify({'status': 'error', 'message': '找不到指定的官方歌單'}), 404
+    if len(current.get('tracks') or []) >= PLAYLIST_MAX_TRACKS:
+        return jsonify({
+            'status': 'error',
+            'message': f'歌單已達上限（{PLAYLIST_MAX_TRACKS} 首），請先刪除部分歌曲。',
+        }), 400
+
+    payload = request.get_json(silent=True) or {}
+    query = str(payload.get('query') or '').strip()
+    if not query:
+        return jsonify({'status': 'error', 'message': '請輸入歌曲名稱、關鍵字或網址'}), 400
+
+    track_dicts, is_batch, err_msg = _resolve_playlist_track_query(query, payload, target_label='官方歌單')
+    if err_msg:
+        return jsonify({'status': 'error', 'message': err_msg}), 400
+
+    _, added_count, dup_count, overflow_count = add_tracks_to_official_playlist(playlist_id, track_dicts)
+    if is_batch:
+        msg_parts = [f"已成功匯入 {added_count} 首歌曲！"]
+        if dup_count > 0:
+            msg_parts.append(f"忽略 {dup_count} 首重複")
+        if overflow_count > 0:
+            msg_parts.append(f"超過 {PLAYLIST_MAX_TRACKS} 首上限略過 {overflow_count} 首")
+        return jsonify(_official_playlists_payload("，".join(msg_parts), selected_id=playlist_id))
+
+    title = track_dicts[0].get('title', query)
+    if dup_count > 0:
+        res = _official_playlists_payload(f"歌單中已存在相同歌曲「{title}」，已自動忽略重複新增！", selected_id=playlist_id)
+        res['status'] = 'warning'
+        return jsonify(res)
+    if added_count <= 0:
+        return jsonify({'status': 'error', 'message': f'歌單已滿（上限 {PLAYLIST_MAX_TRACKS} 首）'}), 400
+    return jsonify(_official_playlists_payload(f"已將「{title}」加入官方歌單！", selected_id=playlist_id))
+
+
+# ==============================================================================
 # 個人設定 — 用戶音樂歌單管理 API (所有已登入 Discord 用戶皆可管理自己的歌單)
 # ==============================================================================
 
@@ -3929,6 +4073,88 @@ def user_playlist_regenerate_code_api():
     })
 
 
+def _resolve_playlist_track_query(
+    query: str,
+    payload: dict,
+    target_label: str = '歌單',
+) -> tuple[list[dict], bool, Optional[str]]:
+    """將網頁面板輸入的關鍵字／網址解析為可寫入歌單的曲目 dict 清單（個人歌單與官方歌單共用）。
+
+    回傳 (曲目清單, 是否為 YouTube 播放清單批次匯入, 錯誤訊息)；有錯誤訊息時曲目清單為空。
+    """
+    # 依指示：在具備 Premium 應用程式前，輸入 Spotify 連結一律提示不支援
+    if looks_like_spotify(query):
+        return [], False, '目前不支援 Spotify 音源，請改用 YouTube 或 SoundCloud 連結／關鍵字。'
+
+    from cogs.music import parse_youtube_playlist_url
+    yt_url = parse_youtube_playlist_url(query)
+    if yt_url:
+        scan_limit = max(PLAYLIST_MAX_TRACKS, 1000)
+        track_dicts = []
+        bot = get_bot()
+        if bot and getattr(bot, 'loop', None) and bot.loop.is_running():
+            music_cog = bot.get_cog('Music')
+            if music_cog is not None:
+                async def _resolve_yt_playlist():
+                    return await music_cog._fetch_youtube_playlist(
+                        yt_url, scan_limit, supplement_all=True
+                    )
+                try:
+                    fetch_res = run_coroutine_threadsafe(_resolve_yt_playlist(), timeout=45)
+                    for yt_trk in (fetch_res.tracks if fetch_res else []):
+                        td = music_cog._youtube_track_to_playlist_dict(yt_trk)
+                        if td is not None:
+                            track_dicts.append(td)
+                except Exception as exc:
+                    print(f"⚠️ 網頁面板透過 Lavalink 解析 YouTube 歌單失敗 ({redact_secrets(query)}): {redact_secrets(str(exc))}")
+
+        if not track_dicts:
+            return [], True, '無法解析此 YouTube 播放清單，或清單內曲目均為直播串流／私人影片。'
+        return track_dicts, True, None
+
+    track_dict = None
+    bot = get_bot()
+    if bot and getattr(bot, 'loop', None) and bot.loop.is_running():
+        music_cog = bot.get_cog('Music')
+        if music_cog is not None:
+            async def _resolve_via_lavalink():
+                tracks = await music_cog._fetch_tracks_with_fallback(query)
+                if not tracks:
+                    return None
+                first = tracks[0] if not hasattr(tracks, 'tracks') else (tracks.tracks[0] if tracks.tracks else None)
+                if first is None:
+                    return None
+                if music_cog._is_live_track(first):
+                    return 'IS_LIVE'
+                return music_cog._playable_to_playlist_dict(first, fallback_query=query)
+
+            try:
+                track_dict = run_coroutine_threadsafe(_resolve_via_lavalink(), timeout=12)
+            except Exception as exc:
+                print(f"⚠️ 網頁面板透過 Lavalink 解析歌曲失敗 ({redact_secrets(query)}): {redact_secrets(str(exc))}")
+
+    if track_dict == 'IS_LIVE':
+        return [], False, f'直播串流（Live Stream）無法加入{target_label}，請選擇一般的音訊或影片歌曲。'
+
+    # 若 Lavalink 暫時未連線或找不到，仍允許以關鍵字/網址預存，待實際於語音頻道播放時由 _play_track 即時解析
+    if track_dict is None:
+        is_url = query.startswith('http://') or query.startswith('https://')
+        track_dict = {
+            'title': str(payload.get('title') or query)[:120],
+            'author': str(payload.get('author') or ('外部連結' if is_url else '待播放時自動解析'))[:80],
+            'uri': query if is_url else None,
+            'identifier': None,
+            'length': 0,
+            'is_stream': False,
+            'is_seekable': True,
+            'source': 'youtube',
+            'artwork': get_track_artwork({'uri': query, 'source': 'youtube'}) if is_url else None,
+            'encoded': None,
+            'query': query,
+        }
+    return [track_dict], False, None
+
+
 @panel_bp.route('/api/panel/user/playlist/add-track', methods=['POST'])
 def user_playlist_add_track_api():
     """在網頁控制面板透過關鍵字或網址搜尋並新增歌曲至個人歌單。"""
@@ -3953,41 +4179,11 @@ def user_playlist_add_track_api():
     if not query:
         return jsonify({'status': 'error', 'message': '請輸入歌曲名稱、關鍵字或網址'}), 400
 
-    # 依指示：在具備 Premium 應用程式前，輸入 Spotify 連結一律提示不支援
-    if looks_like_spotify(query):
-        return jsonify({
-            'status': 'error',
-            'message': '目前不支援 Spotify 音源，請改用 YouTube 或 SoundCloud 連結／關鍵字。',
-        }), 400
+    track_dicts, is_batch, err_msg = _resolve_playlist_track_query(query, payload, target_label='個人歌單')
+    if err_msg:
+        return jsonify({'status': 'error', 'message': err_msg}), 400
 
-    from cogs.music import parse_youtube_playlist_url
-    yt_url = parse_youtube_playlist_url(query)
-    if yt_url:
-        scan_limit = max(PLAYLIST_MAX_TRACKS, 1000)
-        track_dicts = []
-        bot = get_bot()
-        if bot and getattr(bot, 'loop', None) and bot.loop.is_running():
-            music_cog = bot.get_cog('Music')
-            if music_cog is not None:
-                async def _resolve_yt_playlist():
-                    return await music_cog._fetch_youtube_playlist(
-                        yt_url, scan_limit, supplement_all=True
-                    )
-                try:
-                    fetch_res = run_coroutine_threadsafe(_resolve_yt_playlist(), timeout=45)
-                    for yt_trk in (fetch_res.tracks if fetch_res else []):
-                        td = music_cog._youtube_track_to_playlist_dict(yt_trk)
-                        if td is not None:
-                            track_dicts.append(td)
-                except Exception as exc:
-                    print(f"⚠️ 網頁面板透過 Lavalink 解析 YouTube 歌單失敗 ({query}): {exc}")
-
-        if not track_dicts:
-            return jsonify({
-                'status': 'error',
-                'message': '無法解析此 YouTube 播放清單，或清單內曲目均為直播串流／私人影片。',
-            }), 400
-
+    if is_batch:
         updated_pl, added_count, dup_count, overflow_count = add_tracks_to_user_playlist(
             user_id, track_dicts, owner_name=_user_display_name(user)
         )
@@ -4003,50 +4199,7 @@ def user_playlist_add_track_api():
             'added_count': added_count,
         })
 
-    track_dict = None
-    bot = get_bot()
-    if bot and getattr(bot, 'loop', None) and bot.loop.is_running():
-        music_cog = bot.get_cog('Music')
-        if music_cog is not None:
-            async def _resolve_via_lavalink():
-                tracks = await music_cog._fetch_tracks_with_fallback(query)
-                if not tracks:
-                    return None
-                first = tracks[0] if not hasattr(tracks, 'tracks') else (tracks.tracks[0] if tracks.tracks else None)
-                if first is None:
-                    return None
-                if music_cog._is_live_track(first):
-                    return 'IS_LIVE'
-                return music_cog._playable_to_playlist_dict(first, fallback_query=query)
-
-            try:
-                track_dict = run_coroutine_threadsafe(_resolve_via_lavalink(), timeout=12)
-            except Exception as exc:
-                print(f"⚠️ 網頁面板透過 Lavalink 解析歌曲失敗 ({query}): {exc}")
-
-    if track_dict == 'IS_LIVE':
-        return jsonify({
-            'status': 'error',
-            'message': '直播串流（Live Stream）無法加入個人歌單，請選擇一般的音訊或影片歌曲。',
-        }), 400
-
-    # 若 Lavalink 暫時未連線或找不到，仍允許以關鍵字/網址預存，待實際於語音頻道播放時由 _play_track 即時解析
-    if track_dict is None:
-        is_url = query.startswith('http://') or query.startswith('https://')
-        track_dict = {
-            'title': str(payload.get('title') or query)[:120],
-            'author': str(payload.get('author') or ('外部連結' if is_url else '待播放時自動解析'))[:80],
-            'uri': query if is_url else None,
-            'identifier': None,
-            'length': 0,
-            'is_stream': False,
-            'is_seekable': True,
-            'source': 'youtube',
-            'artwork': get_track_artwork({'uri': query, 'source': 'youtube'}) if is_url else None,
-            'encoded': None,
-            'query': query,
-        }
-
+    track_dict = track_dicts[0]
     updated_pl, added_count, dup_count, overflow_count = add_tracks_to_user_playlist(
         user_id, [track_dict], owner_name=_user_display_name(user)
     )

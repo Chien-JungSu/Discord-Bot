@@ -298,6 +298,10 @@
                 <span class="tab-icon">✨</span>
                 <span>狀態訊息輪替</span>
               </button>
+              <button class="owner-subtab-btn" data-subtab="owner-sub-official-playlists" data-tag="Official Playlists" data-title="官方歌單" type="button">
+                <span class="tab-icon">🏅</span>
+                <span>官方歌單</span>
+              </button>
             </div>
           </div>
 
@@ -1419,6 +1423,31 @@
             </div>
           </div>
 
+          <!-- 子分頁 3-4: 官方歌單（可建立多個，所有使用者皆可於 /music_play 直接播放；所有操作皆即時寫入） -->
+          <div id="owner-sub-official-playlists" class="owner-subpane">
+            <div class="personal-playlist-card">
+              <form id="form-create-official-playlist" class="personal-add-track-row" autocomplete="off">
+                <label for="input-create-official-playlist" class="visually-hidden">新官方歌單名稱</label>
+                <input
+                  type="text"
+                  id="input-create-official-playlist"
+                  class="form-control"
+                  maxlength="50"
+                  placeholder="新官方歌單名稱（最多 50 字）"
+                  autocomplete="off"
+                  required
+                />
+                <button type="submit" id="btn-create-official-playlist" class="btn btn-save-setting">
+                  <span>➕ 建立官方歌單</span>
+                </button>
+              </form>
+            </div>
+
+            <div id="official-playlists-list" class="official-playlist-list" style="margin-top: 20px;">
+              <div class="empty-state">尚未建立官方歌單。</div>
+            </div>
+          </div>
+
           <!-- 子分頁 5-1: 個人主頁編輯權限與申請審核 -->
           <div id="owner-sub-profile-auth" class="owner-subpane">
             <div class="auth-overview-strip" aria-label="個人檔案權限概況">
@@ -2093,6 +2122,56 @@
           </div>
 
           <div id="modal-auth-detail-actions" class="auth-detail-actions"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 官方歌單內容 Modal 彈出視窗（點選摺疊列表中的歌單後開啟，所有操作皆即時寫入） -->
+    <div id="modal-official-playlist" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="modal-official-playlist-title" aria-hidden="true">
+      <div class="modal-card modal-official-playlist-card">
+        <div class="modal-header">
+          <h3 id="modal-official-playlist-title">🏅 官方歌單</h3>
+          <button id="modal-official-playlist-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
+        </div>
+        <div class="modal-body">
+          <div class="personal-tracks-header">
+            <span id="official-track-count-badge" class="cmd-badge">0 / 500 首</span>
+            <div class="official-modal-actions">
+              <button type="button" id="btn-rename-official-playlist" class="btn secondary btn-sm-pill">
+                <span>✏️ 重新命名</span>
+              </button>
+              <button type="button" id="btn-delete-official-playlist" class="btn btn-clear-setting danger btn-sm-pill">
+                <span>🗑️ 刪除歌單</span>
+              </button>
+            </div>
+          </div>
+
+          <form id="form-add-official-track" class="personal-add-track-row" autocomplete="off">
+            <label for="input-add-official-track" class="visually-hidden">歌曲名稱、關鍵字或網址</label>
+            <input
+              type="text"
+              id="input-add-official-track"
+              class="form-control"
+              placeholder="輸入歌曲名稱 / 關鍵字，或貼上 YouTube / SoundCloud 網址..."
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              enterkeyhint="send"
+              required
+            />
+            <button type="submit" id="btn-add-official-track" class="btn btn-save-setting">
+              <span>➕ 新增歌曲</span>
+            </button>
+          </form>
+          <div id="official-add-status" class="playlist-add-status" role="status" aria-live="polite" hidden>
+            <progress class="loading-spinner loading-spinner-sm" aria-label="新增中"></progress>
+            <span>新增中...，正在解析曲目資訊</span>
+          </div>
+
+          <div id="official-tracks-list" class="personal-tracks-list">
+            <div class="empty-state">此官方歌單還沒有歌曲。</div>
+          </div>
+          <nav id="official-tracks-pagination" class="personal-tracks-pagination" aria-label="官方歌單曲目分頁" hidden></nav>
         </div>
       </div>
     </div>

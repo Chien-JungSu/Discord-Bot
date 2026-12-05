@@ -286,7 +286,10 @@ def init_db():
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_user_saved_playlists_user ON user_saved_playlists (user_id);")
 
-            # 20. 伺服器成員警告紀錄表 (供 cogs.manage 警告系統持久化儲存)
+            # 19-1. Bot 擁有者建立之官方歌單表（可建立多個，所有使用者皆可直接播放）
+            _ensure_official_playlist_table(cursor)
+
+            # 20.伺服器成員警告紀錄表 (供 cogs.manage 警告系統持久化儲存)
             cursor.execute("""
             CREATE TABLE IF NOT EXISTS moderation_warnings (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -4051,6 +4054,302 @@ def get_all_public_playlists(exclude_user_id: Optional[str | int] = None) -> lis
                 if d is not None:
                     out.append(d)
             return out
+        finally:
+            conn.close()
+
+
+# ==============================================================================
+# 官方歌單 (Official Playlists) SQLite 資料存取層
+# 由 Bot 擁有者於 Web 控制面板建立，可建立多個，所有使用者皆可在 /music_play 直接播放
+# ==============================================================================
+OFFICIAL_PLAYLIST_MAX_COUNT = 50
+OFFICIAL_PLAYLIST_NAME_MAX = 50
+
+
+def _ensure_official_playlist_table(cursor: sqlite3.Cursor) -> None:
+    """確保官方歌單資料表已存在（支援模組熱重載免重啟建表）。"""
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS official_playlists (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            tracks_json TEXT NOT NULL DEFAULT '[]',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        """
+    )
+
+
+def _row_to_official_playlist_dict(row: sqlite3.Row | None) -> Optional[dict[str, Any]]:
+    """將官方歌單資料列轉為與個人歌單相容的 dict（可直接交由音樂模組播放）。"""
+    if row is None:
+        return None
+    try:
+        tracks_raw = json.loads(row["tracks_json"] or "[]")
+        if not isinstance(tracks_raw, list):
+            tracks_raw = []
+    except Exception:
+        tracks_raw = []
+    tracks = [_normalize_playlist_track(t) for t in tracks_raw if isinstance(t, dict)][:PLAYLIST_MAX_TRACKS]
+    pid = int(row["id"])
+    return {
+        "id": pid,
+        "is_official": True,
+        "user_id": f"official:{pid}",
+        "owner_name": "官方",
+        "name": str(row["name"] or "未命名歌單"),
+        "is_public": True,
+        "share_code": "",
+        "tracks": tracks,
+        "track_count": len(tracks),
+        "created_at": float(row["created_at"] or 0.0),
+        "updated_at": float(row["updated_at"] or 0.0),
+    }
+
+
+def _parse_official_id(playlist_id: Any) -> Optional[int]:
+    try:
+        pid = int(str(playlist_id).strip())
+    except (TypeError, ValueError):
+        return None
+    return pid if pid > 0 else None
+
+
+def _fetch_official_row(cursor: sqlite3.Cursor, pid: int) -> Optional[dict[str, Any]]:
+    cursor.execute("SELECT * FROM official_playlists WHERE id = ?;", (pid,))
+    return _row_to_official_playlist_dict(cursor.fetchone())
+
+
+def get_official_playlists() -> list[dict[str, Any]]:
+    """取得所有官方歌單（依建立順序排列）。"""
+    init_db()
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_official_playlist_table(cursor)
+            cursor.execute("SELECT * FROM official_playlists ORDER BY id ASC;")
+            out = []
+            for r in cursor.fetchall():
+                d = _row_to_official_playlist_dict(r)
+                if d is not None:
+                    out.append(d)
+            return out
+        finally:
+            conn.close()
+
+
+def get_official_playlist(playlist_id: Any) -> Optional[dict[str, Any]]:
+    """依 ID 取得單一官方歌單（不存在時回傳 None）。"""
+    pid = _parse_official_id(playlist_id)
+    if pid is None:
+        return None
+    init_db()
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_official_playlist_table(cursor)
+            return _fetch_official_row(cursor, pid)
+        finally:
+            conn.close()
+
+
+def create_official_playlist(name: str, created_by: str = "") -> dict[str, Any]:
+    """建立官方歌單（名稱不可為空且不可與既有官方歌單重複，總數上限 OFFICIAL_PLAYLIST_MAX_COUNT 個）。"""
+    init_db()
+    clean_name = (name or "").strip()[:OFFICIAL_PLAYLIST_NAME_MAX]
+    if not clean_name:
+        raise ValueError("歌單名稱不可為空。")
+    now = time.time()
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_official_playlist_table(cursor)
+            cursor.execute("SELECT COUNT(*) FROM official_playlists;")
+            if int(cursor.fetchone()[0]) >= OFFICIAL_PLAYLIST_MAX_COUNT:
+                raise ValueError(f"官方歌單最多只能建立 {OFFICIAL_PLAYLIST_MAX_COUNT} 個！")
+            cursor.execute("SELECT 1 FROM official_playlists WHERE LOWER(name) = LOWER(?);", (clean_name,))
+            if cursor.fetchone() is not None:
+                raise ValueError(f"已存在名稱為「{clean_name}」的官方歌單。")
+            cursor.execute(
+                """
+                INSERT INTO official_playlists (name, tracks_json, created_by, created_at, updated_at)
+                VALUES (?, '[]', ?, ?, ?);
+                """,
+                (clean_name, str(created_by or "")[:80], now, now),
+            )
+            new_id = int(cursor.lastrowid)
+            conn.commit()
+            res = _fetch_official_row(cursor, new_id)
+            assert res is not None
+            return res
+        finally:
+            conn.close()
+
+
+def rename_official_playlist(playlist_id: Any, name: str) -> Optional[dict[str, Any]]:
+    """重新命名官方歌單（名稱不可為空或與其他官方歌單重複）；歌單不存在時回傳 None。"""
+    pid = _parse_official_id(playlist_id)
+    if pid is None:
+        return None
+    clean_name = (name or "").strip()[:OFFICIAL_PLAYLIST_NAME_MAX]
+    if not clean_name:
+        raise ValueError("歌單名稱不可為空。")
+    init_db()
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_official_playlist_table(cursor)
+            if _fetch_official_row(cursor, pid) is None:
+                return None
+            cursor.execute(
+                "SELECT 1 FROM official_playlists WHERE LOWER(name) = LOWER(?) AND id != ?;",
+                (clean_name, pid),
+            )
+            if cursor.fetchone() is not None:
+                raise ValueError(f"已存在名稱為「{clean_name}」的官方歌單。")
+            cursor.execute(
+                "UPDATE official_playlists SET name = ?, updated_at = ? WHERE id = ?;",
+                (clean_name, time.time(), pid),
+            )
+            conn.commit()
+            return _fetch_official_row(cursor, pid)
+        finally:
+            conn.close()
+
+
+def add_tracks_to_official_playlist(
+    playlist_id: Any,
+    new_tracks: list[dict[str, Any]],
+) -> tuple[Optional[dict[str, Any]], int, int, int]:
+    """將歌曲加入官方歌單（自動忽略重複與直播串流，遵守 PLAYLIST_MAX_TRACKS 上限）。
+    回傳 (更新後歌單, 實際新增首數, 重複首數, 超過上限略過首數)。
+    """
+    pid = _parse_official_id(playlist_id)
+    if pid is None:
+        return None, 0, 0, len(new_tracks)
+    init_db()
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_official_playlist_table(cursor)
+            current = _fetch_official_row(cursor, pid)
+            if current is None:
+                return None, 0, 0, len(new_tracks)
+            existing = list(current["tracks"])
+            valid_incoming = [
+                _normalize_playlist_track(t)
+                for t in new_tracks
+                if isinstance(t, dict) and not is_live_track_data(t)
+            ]
+            to_add: list[dict[str, Any]] = []
+            duplicate_count = 0
+            for t in valid_incoming:
+                if any(are_tracks_duplicate(t, ex) for ex in existing) or any(are_tracks_duplicate(t, a) for a in to_add):
+                    duplicate_count += 1
+                    continue
+                to_add.append(t)
+            remaining = max(0, PLAYLIST_MAX_TRACKS - len(existing))
+            final_to_add = to_add[:remaining]
+            overflow_count = max(0, len(to_add) - len(final_to_add))
+            if final_to_add:
+                existing.extend(final_to_add)
+                cursor.execute(
+                    "UPDATE official_playlists SET tracks_json = ?, updated_at = ? WHERE id = ?;",
+                    (json.dumps(existing, ensure_ascii=False), time.time(), pid),
+                )
+                conn.commit()
+            return _fetch_official_row(cursor, pid), len(final_to_add), duplicate_count, overflow_count
+        finally:
+            conn.close()
+
+
+def remove_track_from_official_playlist(
+    playlist_id: Any,
+    index_0_based: int,
+) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
+    """刪除官方歌單中指定索引（0-based）的歌曲，回傳 (更新後歌單, 被刪除的歌曲)。"""
+    pid = _parse_official_id(playlist_id)
+    if pid is None:
+        return None, None
+    init_db()
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_official_playlist_table(cursor)
+            current = _fetch_official_row(cursor, pid)
+            if current is None:
+                return None, None
+            tracks = list(current["tracks"])
+            if index_0_based < 0 or index_0_based >= len(tracks):
+                return current, None
+            removed = tracks.pop(index_0_based)
+            cursor.execute(
+                "UPDATE official_playlists SET tracks_json = ?, updated_at = ? WHERE id = ?;",
+                (json.dumps(tracks, ensure_ascii=False), time.time(), pid),
+            )
+            conn.commit()
+            return _fetch_official_row(cursor, pid), removed
+        finally:
+            conn.close()
+
+
+def reorder_track_in_official_playlist(
+    playlist_id: Any,
+    from_index_0: int,
+    to_index_0: int,
+) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
+    """將官方歌單中第 from_index_0 首移動至 to_index_0（皆為 0-based），回傳 (更新後歌單, 被移動的歌曲)。"""
+    pid = _parse_official_id(playlist_id)
+    if pid is None:
+        return None, None
+    init_db()
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_official_playlist_table(cursor)
+            current = _fetch_official_row(cursor, pid)
+            if current is None:
+                return None, None
+            tracks = list(current["tracks"])
+            if not tracks or from_index_0 < 0 or from_index_0 >= len(tracks):
+                return current, None
+            target = max(0, min(len(tracks) - 1, to_index_0))
+            item = tracks.pop(from_index_0)
+            tracks.insert(target, item)
+            cursor.execute(
+                "UPDATE official_playlists SET tracks_json = ?, updated_at = ? WHERE id = ?;",
+                (json.dumps(tracks, ensure_ascii=False), time.time(), pid),
+            )
+            conn.commit()
+            return _fetch_official_row(cursor, pid), item
+        finally:
+            conn.close()
+
+
+def delete_official_playlist(playlist_id: Any) -> bool:
+    """刪除指定官方歌單。"""
+    pid = _parse_official_id(playlist_id)
+    if pid is None:
+        return False
+    init_db()
+    with _lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            _ensure_official_playlist_table(cursor)
+            cursor.execute("DELETE FROM official_playlists WHERE id = ?;", (pid,))
+            deleted = cursor.rowcount > 0
+            conn.commit()
+            return deleted
         finally:
             conn.close()
 

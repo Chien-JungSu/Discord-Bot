@@ -586,6 +586,8 @@ from cogs.database import (
     save_shared_playlist_for_user,
     get_saved_playlists_for_user,
     get_all_public_playlists,
+    get_official_playlists,
+    get_official_playlist,
 )
 
 PLAYLIST_PAGE_SIZE = 10
@@ -7721,6 +7723,12 @@ class Music(commands.Cog):
                 return None, "❌ 你目前還沒有建立個人歌單，請先使用 `/music_playlist_create` 建立。", False
             return pl, None, False
 
+        if val.startswith("official:"):
+            pl = get_official_playlist(val.split(":", 1)[1])
+            if not pl:
+                return None, "❌ 找不到該官方歌單（可能已被管理員刪除）。", False
+            return pl, None, False
+
         if val.startswith("saved:"):
             target_uid = val.split(":", 1)[1].strip()
             saved_list = get_saved_playlists_for_user(user_id)
@@ -7749,11 +7757,15 @@ class Music(commands.Cog):
                     save_shared_playlist_for_user(user_id, pl["user_id"], pl["share_code"])
                 return pl, None, True
 
-        # 3. 依歌單名稱比對（先找自己的歌單 -> 已儲存的分享歌單 -> 伺服器公開歌單）
+        # 3. 依歌單名稱比對（自己的歌單 -> 官方歌單 -> 已儲存的分享歌單 -> 伺服器公開歌單）
         val_lower = val.lower()
         own_pl = get_user_playlist(user_id)
         if own_pl and (own_pl["name"].lower() == val_lower or own_pl["share_code"].lower() == val_lower):
             return own_pl, None, False
+
+        for o in get_official_playlists():
+            if o["name"].lower() == val_lower:
+                return o, None, False
 
         for s in get_saved_playlists_for_user(user_id):
             if s["name"].lower() == val_lower or s["share_code"].lower() == val_lower:
@@ -7797,7 +7809,8 @@ class Music(commands.Cog):
         tracks_raw = playlist_data.get("tracks") or []
         pl_name = playlist_data.get("name", "未命名歌單")
         owner_name = playlist_data.get("owner_name") or "未知用戶"
-        is_own = str(playlist_data.get("user_id")) == str(interaction.user.id)
+        is_official = bool(playlist_data.get("is_official"))
+        is_own = not is_official and str(playlist_data.get("user_id")) == str(interaction.user.id)
 
         if not tracks_raw:
             await self._ephemeral_error(
@@ -7812,7 +7825,10 @@ class Music(commands.Cog):
         requester_name = interaction.user.display_name
         requester_id = interaction.user.id
 
-        owner_tag = "你的歌單" if is_own else f"{owner_name} 的歌單"
+        if is_official:
+            owner_tag = "官方歌單"
+        else:
+            owner_tag = "你的歌單" if is_own else f"{owner_name} 的歌單"
         saved_hint = "（已透過分享碼自動收藏至你的歌單選單）" if (used_share_code and not is_own) else ""
         shuffle_hint = "（🔀 已隨機排列）" if shuffle else ""
         notice = (
@@ -8073,9 +8089,10 @@ class Music(commands.Cog):
     ) -> list[app_commands.Choice[str]]:
         """自動補全 /music_play 的 playlist 選單：
         1. 用戶自己的歌單
-        2. 用戶曾經透過 6 碼分享碼播放而自動儲存的歌單（若對方重產分享碼則自動從選單移除）
-        3. 該伺服器內其他成員設定為「公開」的歌單
-        4. 若正在輸入 6 碼分享碼，即時預覽對應的跨伺服器歌單
+        2. Bot 擁有者建立的官方歌單（所有使用者皆可直接播放）
+        3. 用戶曾經透過 6 碼分享碼播放而自動儲存的歌單（若對方重產分享碼則自動從選單移除）
+        4. 該伺服器內其他成員設定為「公開」的歌單
+        5. 若正在輸入 6 碼分享碼，即時預覽對應的跨伺服器歌單
         """
         user_id = interaction.user.id
         kw = (current or "").strip().lower()
@@ -8093,7 +8110,14 @@ class Music(commands.Cog):
             if not kw or kw in own_pl["name"].lower() or kw in own_pl["share_code"].lower() or kw in "我的歌單":
                 choices.append(app_commands.Choice(name=label[:100], value=f"own:{user_id}"))
 
-        # 2. 已透過分享碼自動儲存的歌單
+        # 2. 官方歌單（排列於個人歌單之後）
+        for o in get_official_playlists():
+            count = len(o.get("tracks") or [])
+            label = f"🏅 官方歌單：{o['name']}（{count} 首）"
+            if not kw or kw in o["name"].lower() or kw in "官方歌單":
+                choices.append(app_commands.Choice(name=label[:100], value=f"official:{o['id']}"))
+
+        # 3. 已透過分享碼自動儲存的歌單
         saved_list = get_saved_playlists_for_user(user_id)
         for s in saved_list:
             owner_key = str(s["user_id"])
@@ -8111,7 +8135,7 @@ class Music(commands.Cog):
             ):
                 choices.append(app_commands.Choice(name=label[:100], value=f"saved:{owner_key}"))
 
-        # 3. 伺服器內其他成員的公開歌單
+        # 4. 伺服器內其他成員的公開歌單
         guild_public = self._get_guild_public_playlists(interaction.guild, exclude_user_id=user_id)
         for p in guild_public:
             owner_key = str(p["user_id"])
@@ -8129,7 +8153,7 @@ class Music(commands.Cog):
             ):
                 choices.append(app_commands.Choice(name=label[:100], value=f"pub:{owner_key}"))
 
-        # 4. 若使用者輸入了 6 碼分享碼且不在上述清單中，即時查詢對應歌單方便點選
+        # 5. 若使用者輸入了 6 碼分享碼且不在上述清單中，即時查詢對應歌單方便點選
         raw_code = (current or "").strip().upper()
         if len(raw_code) == 6 and raw_code.isalnum():
             shared_pl = get_playlist_by_share_code(raw_code)

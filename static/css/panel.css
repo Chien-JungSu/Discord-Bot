@@ -3696,6 +3696,65 @@ progress.loading-spinner::-moz-progress-bar {
   border-radius: 14px;
 }
 
+/* 官方歌單：摺疊列表（點選後以彈窗顯示歌單內容） */
+.official-playlist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.official-playlist-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  color: #f8fafc;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.official-playlist-item:hover {
+  border-color: var(--primary);
+  background: rgba(30, 41, 59, 0.7);
+}
+
+.official-playlist-item-name {
+  font-weight: 700;
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
+
+.official-playlist-item-side {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  color: #94a3b8;
+}
+
+.modal-official-playlist-card {
+  max-width: 760px;
+}
+
+/* 彈窗內容區為可捲動的 flex 直欄，子區塊不可被壓縮，
+   否則 overflow: hidden 的分頁列會在曲目過多時被擠成 0 高度而消失 */
+.modal-official-playlist-card .modal-body > * {
+  flex-shrink: 0;
+}
+
+.official-modal-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .personal-saved-title {
   font-weight: 700;
   color: #f8fafc;
