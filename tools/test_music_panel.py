@@ -105,7 +105,7 @@ async def test_refresh_buttons():
     btn_vol_down = btn_map["music:vol_down"]
     btn_vol_up = btn_map["music:vol_up"]
 
-    check(not btn_toggle.disabled and btn_toggle.label == "暫停" and btn_toggle.emoji.name == "⏸️", "播放中：暫停鈕顯示「暫停」與 ⏸️")
+    check(not btn_toggle.disabled and btn_toggle.label is None and btn_toggle.emoji.name == "⏸️", "播放中：暫停鈕只顯示 ⏸️ 圖示（無文字標籤）")
     check(btn_skip.disabled, "佇列沒有下一首時：切歌鈕 disabled")
     check(not btn_stop.disabled, "播放中：停止鈕 enabled")
     check(not btn_vol_down.disabled, "音量 100%：音量 − enabled")
@@ -117,7 +117,7 @@ async def test_refresh_buttons():
     player.volume = 50
     view.refresh_buttons(player)
 
-    check(not btn_toggle.disabled and btn_toggle.label == "繼續" and btn_toggle.emoji.name == "▶️", "暫停中：切換鈕顯示「繼續」與 ▶️")
+    check(not btn_toggle.disabled and btn_toggle.label is None and btn_toggle.emoji.name == "▶️", "暫停中：切換鈕只顯示 ▶️ 圖示")
     check(not btn_skip.disabled, "佇列有下一首時：切歌鈕 enabled")
     check(not btn_vol_down.disabled and not btn_vol_up.disabled, "音量 50%：音量 − 與 + 皆 enabled")
 
@@ -257,6 +257,51 @@ async def test_on_error_handling():
     check("發生錯誤" in interaction.response.send_message.call_args[0][0], "向使用者回覆友善的錯誤訊息")
 
 
+async def test_custom_button_emojis():
+    print("\n--- 測試 6: 按鈕專屬表情符號（music_btn_*）同步與套用 ---")
+    from types import SimpleNamespace
+    import utils.music_emojis as me
+
+    me.reset_cache()
+    check(all(os.path.isfile(me.icon_path(k)) for k in me.FALLBACK_EMOJIS), "每個按鈕動作都有對應的 music_btn_*.png 圖檔")
+    check(all(me.emoji_name(k).startswith("music_btn_") and len(me.emoji_name(k)) <= 32 for k in me.FALLBACK_EMOJIS),
+          "表情符號名稱統一使用 music_btn_ 前綴且不超過 32 字元")
+    check(me.button_emoji("pause") == "⏸️", "尚未同步時退回 Unicode 圖示")
+
+    existing = SimpleNamespace(name="music_btn_pause", id=111, animated=False)
+    created_ids = iter(range(200, 300))
+
+    async def _create(name, image):
+        return SimpleNamespace(name=name, id=next(created_ids), animated=False)
+
+    bot = SimpleNamespace(
+        fetch_application_emojis=AsyncMock(return_value=[existing, SimpleNamespace(name="other", id=5)]),
+        create_application_emoji=AsyncMock(side_effect=_create),
+    )
+    count = await me.sync_music_emojis(bot)
+    created_names = [c.kwargs["name"] for c in bot.create_application_emoji.await_args_list]
+    check(count == len(me.FALLBACK_EMOJIS), "同步後所有按鈕皆取得專屬表情符號")
+    check("music_btn_pause" not in created_names and len(created_names) == len(me.FALLBACK_EMOJIS) - 1,
+          "已存在的同名表情符號直接沿用，只上傳缺少的圖示")
+    check(all(c.kwargs["image"][:8] == b"\x89PNG\r\n\x1a\n" for c in bot.create_application_emoji.await_args_list),
+          "上傳內容為 PNG 圖檔")
+    check(me.button_emoji("pause").id == 111, "button_emoji 回傳既有的專屬表情符號")
+
+    view = MusicControlView(None, player=FakePlayer(current=FakeTrack()))
+    buttons = [i for i in view.walk_children() if isinstance(i, discord.ui.Button)]
+    check(all(b.label is None for b in buttons), "控制面板按鈕全部不含文字標籤")
+    check(all(b.emoji is not None and b.emoji.id is not None and b.emoji.name.startswith("music_btn_") for b in buttons),
+          "同步後控制面板按鈕全部顯示專屬表情符號")
+
+    me.reset_cache()
+    fail_bot = SimpleNamespace(fetch_application_emojis=AsyncMock(side_effect=discord.MissingApplicationID()))
+    try:
+        await me.sync_music_emojis(fail_bot)
+    except discord.MissingApplicationID:
+        pass
+    check(me.button_emoji("stop") == "⏹️", "同步失敗時按鈕維持 Unicode 備援圖示")
+
+
 async def main():
     print("=== 開始執行第 5 週音樂面板單元測試 ===")
     await test_view_persistence()
@@ -264,6 +309,7 @@ async def main():
     await test_interaction_check()
     await test_multi_guild_isolation()
     await test_on_error_handling()
+    await test_custom_button_emojis()
 
     total = len(PASS) + len(FAIL)
     print(f"\n共 {total} 項測試：{len(PASS)} 通過，{len(FAIL)} 失敗")

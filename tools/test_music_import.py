@@ -365,7 +365,7 @@ async def test_loop_button_and_no_autoskip():
 
     view = music_mod.MusicControlView(cog, player=player)
     check(hasattr(view, "btn_loop") and view.btn_loop in view.row2.children, "控制面板第二列包含循環按鈕")
-    check(view.btn_loop.label == "循環：關閉" and not view.btn_loop.disabled, "初始狀態為『循環：關閉』且可點擊")
+    check(view.btn_loop.label is None and str(view.btn_loop.emoji) == "🔁" and view.btn_loop.style == music_mod.discord.ButtonStyle.secondary and not view.btn_loop.disabled, "初始狀態為循環關閉（灰色 🔁、無文字標籤）且可點擊")
 
     it = make_interaction()
     it.guild.voice_client = player
@@ -373,17 +373,17 @@ async def test_loop_button_and_no_autoskip():
     # 點擊第 1 次：off -> single
     await view.toggle_loop(it)
     view.refresh_buttons(player)
-    check(player.loop_mode == "single" and view.btn_loop.label == "循環：單曲", "點擊第 1 次切換為『循環：單曲』")
+    check(player.loop_mode == "single" and str(view.btn_loop.emoji) == "🔂" and view.btn_loop.style == music_mod.discord.ButtonStyle.primary, "點擊第 1 次切換為單曲循環（藍色 🔂）")
 
     # 點擊第 2 次：single -> all
     await view.toggle_loop(it)
     view.refresh_buttons(player)
-    check(player.loop_mode == "all" and view.btn_loop.label == "循環：佇列", "點擊第 2 次切換為『循環：佇列』")
+    check(player.loop_mode == "all" and str(view.btn_loop.emoji) == "🔁" and view.btn_loop.style == music_mod.discord.ButtonStyle.primary, "點擊第 2 次切換為佇列循環（藍色 🔁）")
 
     # 點擊第 3 次：all -> off（關閉循環狀態時絕不跳過當前歌曲）
     await view.toggle_loop(it)
     view.refresh_buttons(player)
-    check(player.loop_mode == "off" and view.btn_loop.label == "循環：關閉", "點擊第 3 次切換回『循環：關閉』")
+    check(player.loop_mode == "off" and view.btn_loop.style == music_mod.discord.ButtonStyle.secondary, "點擊第 3 次切換回循環關閉（灰色）")
     check(player.current is song_a and len(player.played) == 1, "關閉循環狀態時不會跳過當前播放中的 SongA")
 
     # 情境 A：SongA 自然結束（Lavalink v4 會在 TrackEndEvent 的 encoded 寫入結尾播放位置，導致 encoded 與開始時不同）
@@ -1166,7 +1166,7 @@ async def test_session_lost_recovery():
     cog_shuf = make_cog(player_shuf)
     view_shuf = music_mod.MusicControlView(cog_shuf, player=player_shuf)
     check(hasattr(view_shuf, "btn_shuffle") and view_shuf.btn_shuffle.custom_id == "music:shuffle", "控制面板具備隨機播放按鈕 (CUSTOM_ID_SHUFFLE)")
-    check(view_shuf.btn_shuffle.label == "隨機：關閉" and getattr(player_shuf, "shuffle", False) is False, "隨機播放預設關閉")
+    check(view_shuf.btn_shuffle.style == music_mod.discord.ButtonStyle.secondary and getattr(player_shuf, "shuffle", False) is False, "隨機播放預設關閉（灰色按鈕）")
 
     # 點擊開啟隨機播放模式：打亂佇列（不影響當前正在播放曲目）
     t_curr = fake_track("Playing", uri="https://x/playing")
@@ -1180,7 +1180,7 @@ async def test_session_lost_recovery():
     await view_shuf.toggle_shuffle(it_shuf)
     check(player_shuf.shuffle is True, "點擊按鈕成功切換 player.shuffle 為 True")
     view_shuf.refresh_buttons(player_shuf)
-    check(view_shuf.btn_shuffle.label == "隨機：開啟", "按鈕標籤刷新為「隨機：開啟」")
+    check(view_shuf.btn_shuffle.style == music_mod.discord.ButtonStyle.primary, "隨機開啟後按鈕刷新為藍色")
     check(player_shuf.current is t_curr, "隨機播放打亂佇列時，當前正在播放曲目保持不變")
 
     # /music_play 支援 shuffle 參數
