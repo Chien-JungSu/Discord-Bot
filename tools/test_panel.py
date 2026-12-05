@@ -4397,3 +4397,43 @@ def test_bot_live_profile_fetch_failure_cooldown_skips_repeat_stall():
         pbp.run_coroutine_threadsafe = original_run
         pbp._invalidate_bot_profile_cache()
         app.config.pop('BOT', None)
+
+
+def test_panel_command_list_follows_live_command_tree():
+    import types
+    import cogs.panel_bp as pbp
+
+    def cmd(name, module, admin=False, description='說明'):
+        perms = types.SimpleNamespace(value=8) if admin else None
+        return types.SimpleNamespace(name=name, qualified_name=name, module=module,
+                                     description=description, default_permissions=perms, root_parent=None)
+
+    group = types.SimpleNamespace(name='ai_config', module='cogs.ai')
+    sub = types.SimpleNamespace(name='persona', qualified_name='ai_config persona', module='cogs.ai',
+                                description='子指令', default_permissions=None, root_parent=group)
+    group.walk_commands = lambda: [sub]
+    global_cmds = [cmd('ping', 'cogs.general'), cmd('music_seek', 'cogs.music'), group]
+    owner_cmds = [cmd('node_kill', 'cogs.music', admin=True)]
+    tree = types.SimpleNamespace(get_commands=lambda guild=None, type=None: owner_cmds if guild is not None else global_cmds)
+    static = [
+        {'name': '/ping', 'description': 'p', 'category': 'General', 'permission': '所有成員'},
+        {'name': '/music_play', 'description': 'm', 'category': 'Music', 'permission': '所有成員'},
+        {'name': '/ai_config', 'description': 'a', 'category': 'AI', 'permission': '所有成員'},
+    ]
+    with app.app_context():
+        app.config['BOT'] = types.SimpleNamespace(tree=tree)
+        try:
+            merged = pbp._merge_live_slash_commands(list(static), '1477930950288478262', include_owner_guild=True)
+            names = [c['name'] for c in merged]
+            assert '/music_play' not in names, '已下架的指令應移除'
+            assert '/ai_config' in names and '/ai_config persona' not in names, '群組已列出時不重複列子指令'
+            seek = next(c for c in merged if c['name'] == '/music_seek')
+            assert seek['permission'] == '所有成員'
+            kill = next(c for c in merged if c['name'] == '/node_kill')
+            assert kill['owner_guild_only'] and kill['permission'] == '管理員'
+            hidden = pbp._merge_live_slash_commands(list(static), '1477930950288478262', include_owner_guild=False)
+            assert '/node_kill' not in [c['name'] for c in hidden]
+            app.config['BOT'] = types.SimpleNamespace(tree=types.SimpleNamespace(get_commands=lambda **_: []))
+            assert pbp._merge_live_slash_commands(list(static), '1', include_owner_guild=False) == static
+        finally:
+            app.config.pop('BOT', None)

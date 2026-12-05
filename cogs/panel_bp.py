@@ -841,6 +841,13 @@ def get_guild_data(guild_id: str):
             {"name": "/bot_steal", "description": "偷取表情符號並新增至機器人的表情符號", "category": "Owner / General", "permission": "管理員", "owner_guild_only": True},
         ])
 
+    # 以機器人實際註冊的斜線指令樹校正上方清單：移除已下架指令、補上新加入但尚未列入的指令，避免清單與實際指令脫節
+    commands_list = _merge_live_slash_commands(
+        commands_list,
+        owner_gid,
+        include_owner_guild=is_current_user_owner() and str(guild_id) == owner_gid,
+    )
+
     ai_cfg = get_guild_ai_settings(str(guild_id))
     ai_authorized = is_guild_ai_authorized(str(guild_id), owner_gid)
     from cogs.llm_router import router
@@ -1957,6 +1964,76 @@ async def _sync_discord_display_name_styles(
         cleared_style,
         'Discord API 未套用原生 Nitro 名稱樣式（此機器人帳號或伺服器目前可能未開放 Bot Display Name Styles），已保留其餘設定',
     )
+
+
+def _collect_live_slash_commands(tree: Any, guild: Any = None) -> dict[str, Any]:
+    """將指令樹中的斜線指令（含群組子指令）展開為 {"/名稱": 指令物件}。"""
+    collected: dict[str, Any] = {}
+    for cmd in tree.get_commands(guild=guild, type=discord.AppCommandType.chat_input):
+        walk = getattr(cmd, 'walk_commands', None)
+        if callable(walk):
+            for sub in walk():
+                if not callable(getattr(sub, 'walk_commands', None)):
+                    collected[f'/{sub.qualified_name}'] = sub
+        else:
+            collected[f'/{cmd.name}'] = cmd
+    return collected
+
+
+def _merge_live_slash_commands(
+    commands_list: list[dict[str, Any]],
+    owner_gid: str,
+    *,
+    include_owner_guild: bool,
+) -> list[dict[str, Any]]:
+    """以機器人實際指令樹校正面板指令清單；指令樹不可用或尚未載入時原樣回傳靜態清單。"""
+    bot = get_bot()
+    tree = getattr(bot, 'tree', None) if bot is not None else None
+    if tree is None or not callable(getattr(tree, 'get_commands', None)):
+        return commands_list
+    try:
+        live = _collect_live_slash_commands(tree)
+        owner_live: dict[str, Any] = {}
+        if include_owner_guild and str(owner_gid).isdigit():
+            owner_live = _collect_live_slash_commands(tree, discord.Object(id=int(owner_gid)))
+    except Exception:
+        return commands_list
+    if not live:
+        return commands_list
+
+    all_live = {**live, **owner_live}
+    live_roots = {name.split(' ', 1)[0] for name in all_live}
+    merged = [entry for entry in commands_list if entry.get('name') in all_live or entry.get('name') in live_roots]
+    known = {entry.get('name') for entry in merged}
+
+    # 依既有條目推導「模組 → 分類」，讓新指令沿用同模組的分類名稱
+    module_category: dict[str, str] = {}
+    for entry in merged:
+        cmd = all_live.get(entry.get('name'))
+        module = getattr(cmd, 'module', None) if cmd is not None else None
+        category = str(entry.get('category') or '')
+        if module and category and not category.startswith('Owner') and module not in module_category:
+            module_category[module] = category
+
+    for name, cmd in all_live.items():
+        if name in known or name.split(' ', 1)[0] in known:
+            continue
+        owner_only = name in owner_live and name not in live
+        root = getattr(cmd, 'root_parent', None) or cmd
+        perms = getattr(root, 'default_permissions', None)
+        is_admin = owner_only or bool(perms is not None and getattr(perms, 'value', 0))
+        base_category = module_category.get(getattr(cmd, 'module', None) or '', 'Other')
+        entry = {
+            'name': name,
+            'description': str(getattr(cmd, 'description', '') or ''),
+            'category': f'Owner / {base_category}' if owner_only else base_category,
+            'permission': '管理員' if is_admin else '所有成員',
+        }
+        if owner_only:
+            entry['owner_guild_only'] = True
+        merged.append(entry)
+        known.add(name)
+    return merged
 
 
 def _fetch_bot_live_profile_assets(guild_id: str, guild_obj: Optional[discord.Guild]) -> tuple[dict[str, Any], dict[str, Any]]:
