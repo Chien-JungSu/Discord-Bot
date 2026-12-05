@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/docs.css') }}" />
 </head>
 
-<body>
+<body data-specular=".docs-stack > .card">
   {% include '_site_shell.html' %}
 
   <main>
@@ -82,34 +82,6 @@
     </svg>
   </button>
 
-  <script>
-    (function () {
-      const backToTopBtn = document.getElementById('back-to-top');
-
-      function setupSpecularHighlight(el) {
-        if (!el) return;
-        el.addEventListener('mousemove', (e) => {
-          const rect = el.getBoundingClientRect();
-          const x = ((e.clientX - rect.left) / rect.width) * 100;
-          const y = ((e.clientY - rect.top) / rect.height) * 100;
-          el.style.setProperty('--mouse-x', `${x.toFixed(1)}%`);
-          el.style.setProperty('--mouse-y', `${y.toFixed(1)}%`);
-        });
-      }
-
-      setupSpecularHighlight(backToTopBtn);
-      document.querySelectorAll('.docs-stack > .card').forEach((card) => setupSpecularHighlight(card));
-
-      if (backToTopBtn) {
-        backToTopBtn.addEventListener('click', () => {
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        });
-        window.addEventListener('scroll', () => {
-          backToTopBtn.classList.toggle('is-visible', window.scrollY > 120);
-        }, { passive: true });
-      }
-    })();
-  </script>
   <script src="{{ url_for('static', filename='js/site-nav.js') }}"></script>
 </body>
 

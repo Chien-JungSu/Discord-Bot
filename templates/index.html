@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/index.css') }}" />
 </head>
 
-<body>
+<body data-specular=".hero, .monitor-card, .metric-box, .stat-card, .card, .btn">
   {% include '_site_shell.html' %}
 
   <main>
@@ -476,55 +476,6 @@
     setInterval(() => { if (!document.hidden) loadBotStats(); }, 60 * 1000);
     setInterval(() => { if (!document.hidden) loadUptimeStatus(); }, 5 * 60 * 1000);
 
-    // 互動式游標液態光澤追蹤（Apple Liquid Glass 光斑追蹤：快取幾何 + requestAnimationFrame 節流，消除強制重排）
-    function setupSpecularHighlight(el) {
-      if (!el) return;
-      let cachedRect = null;
-      let rafId = 0;
-      let lastX = 0;
-      let lastY = 0;
-
-      el.addEventListener('mouseenter', () => {
-        cachedRect = el.getBoundingClientRect();
-      }, { passive: true });
-
-      el.addEventListener('mouseleave', () => {
-        cachedRect = null;
-      }, { passive: true });
-
-      el.addEventListener('mousemove', (e) => {
-        lastX = e.clientX;
-        lastY = e.clientY;
-        if (rafId) return;
-        rafId = requestAnimationFrame(() => {
-          rafId = 0;
-          const rect = cachedRect || (cachedRect = el.getBoundingClientRect());
-          if (!rect.width || !rect.height) return;
-          const x = ((lastX - rect.left) / rect.width) * 100;
-          const y = ((lastY - rect.top) / rect.height) * 100;
-          el.style.setProperty('--mouse-x', `${x.toFixed(1)}%`);
-          el.style.setProperty('--mouse-y', `${y.toFixed(1)}%`);
-        });
-      }, { passive: true });
-    }
-
-    // 回到最頂端按鈕（滾動超過 120px 時顯現，點擊平滑置頂）
-    const backToTopBtn = document.getElementById('back-to-top');
-    if (backToTopBtn) {
-      let isFabVisible = false;
-      setupSpecularHighlight(backToTopBtn);
-      backToTopBtn.addEventListener('click', () => {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      });
-      window.addEventListener('scroll', () => {
-        const shouldShow = window.scrollY > 120;
-        if (shouldShow !== isFabVisible) {
-          isFabVisible = shouldShow;
-          backToTopBtn.classList.toggle('is-visible', shouldShow);
-        }
-      }, { passive: true });
-    }
-
     // 確保返回首頁時從網頁最頂端開始，而非先前點擊按鈕的滾動位置
     if ('scrollRestoration' in history) {
       history.scrollRestoration = 'manual';
@@ -543,11 +494,6 @@
       window.addEventListener('DOMContentLoaded', resetScrollToTop);
       window.addEventListener('load', resetScrollToTop);
     }
-
-    // 為所有液態玻璃主要元件綁定光學追蹤
-    document.querySelectorAll('.hero, .monitor-card, .metric-box, .stat-card, .card, .btn').forEach((el) => {
-      setupSpecularHighlight(el);
-    });
   </script>
   <script src="{{ url_for('static', filename='js/site-nav.js') }}"></script>
 </body>

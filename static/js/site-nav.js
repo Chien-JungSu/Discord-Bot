@@ -393,5 +393,68 @@
       sessionStorage.setItem('scroll_to_top', 'true');
     }
   });
+
+  // ==========================================================================
+  // 3. 全站共用：液態玻璃游標光斑追蹤與「回到最頂端」浮動按鈕
+  //    原本各頁面各自複製一份內嵌腳本且版本不一（部分未節流），統一收斂於此。
+  //    - <body data-specular="CSS 選擇器"> 指定該頁需要光斑追蹤的元素
+  //    - #back-to-top 若標記 data-fab-managed="page"，代表頁面腳本自行管理（如控制面板）
+  // ==========================================================================
+  function setupSpecularHighlight(el) {
+    if (!el || el.dataset.specularBound === '1') return;
+    el.dataset.specularBound = '1';
+    let cachedRect = null;
+    let rafId = 0;
+    let lastX = 0;
+    let lastY = 0;
+
+    el.addEventListener('mouseenter', () => {
+      cachedRect = el.getBoundingClientRect();
+    }, { passive: true });
+
+    el.addEventListener('mouseleave', () => {
+      cachedRect = null;
+    }, { passive: true });
+
+    el.addEventListener('mousemove', (e) => {
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const rect = cachedRect || (cachedRect = el.getBoundingClientRect());
+        if (!rect.width || !rect.height) return;
+        const x = ((lastX - rect.left) / rect.width) * 100;
+        const y = ((lastY - rect.top) / rect.height) * 100;
+        el.style.setProperty('--mouse-x', `${x.toFixed(1)}%`);
+        el.style.setProperty('--mouse-y', `${y.toFixed(1)}%`);
+      });
+    }, { passive: true });
+  }
+
+  window.setupSpecularHighlight = setupSpecularHighlight;
+
+  const specularSelector = document.body ? document.body.dataset.specular : '';
+  if (specularSelector) {
+    document.querySelectorAll(specularSelector).forEach((el) => setupSpecularHighlight(el));
+  }
+
+  const backToTopBtn = document.getElementById('back-to-top');
+  if (backToTopBtn && backToTopBtn.dataset.fabManaged !== 'page') {
+    let isFabVisible = false;
+    setupSpecularHighlight(backToTopBtn);
+    backToTopBtn.addEventListener('click', () => {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    const syncFabVisibility = () => {
+      const shouldShow = window.scrollY > 120;
+      if (shouldShow !== isFabVisible) {
+        isFabVisible = shouldShow;
+        backToTopBtn.classList.toggle('is-visible', shouldShow);
+      }
+    };
+    window.addEventListener('scroll', syncFabVisibility, { passive: true });
+    syncFabVisibility();
+  }
 })();
 

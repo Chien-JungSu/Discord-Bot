@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/docs.css') }}" />
 </head>
 
-<body>
+<body data-specular=".docs-stack > .card">
   {% include '_site_shell.html' %}
 
   <!-- 螢幕最左邊滑鼠感應熱區 (Edge Hotspot)：抵達螢幕最左側邊緣自動展開側邊欄 -->
@@ -276,61 +276,6 @@
     </svg>
   </button>
 
-  <script>
-    (function () {
-      const backToTopBtn = document.getElementById('back-to-top');
-
-      // 互動式游標液態光澤追蹤（Apple Liquid Glass 光斑追蹤：快取幾何 + requestAnimationFrame 節流）
-      function setupSpecularHighlight(el) {
-        if (!el) return;
-        let cachedRect = null;
-        let rafId = 0;
-        let lastX = 0;
-        let lastY = 0;
-
-        el.addEventListener('mouseenter', () => {
-          cachedRect = el.getBoundingClientRect();
-        }, { passive: true });
-
-        el.addEventListener('mouseleave', () => {
-          cachedRect = null;
-        }, { passive: true });
-
-        el.addEventListener('mousemove', (e) => {
-          lastX = e.clientX;
-          lastY = e.clientY;
-          if (rafId) return;
-          rafId = requestAnimationFrame(() => {
-            rafId = 0;
-            const rect = cachedRect || (cachedRect = el.getBoundingClientRect());
-            if (!rect.width || !rect.height) return;
-            const x = ((lastX - rect.left) / rect.width) * 100;
-            const y = ((lastY - rect.top) / rect.height) * 100;
-            el.style.setProperty('--mouse-x', `${x.toFixed(1)}%`);
-            el.style.setProperty('--mouse-y', `${y.toFixed(1)}%`);
-          });
-        }, { passive: true });
-      }
-
-      setupSpecularHighlight(backToTopBtn);
-      document.querySelectorAll('.docs-stack > .card').forEach((card) => setupSpecularHighlight(card));
-
-      // arrow_upward 圖示按鈕：回到最頂端
-      if (backToTopBtn) {
-        let isFabVisible = false;
-        backToTopBtn.addEventListener('click', () => {
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        });
-        window.addEventListener('scroll', () => {
-          const shouldShow = window.scrollY > 120;
-          if (shouldShow !== isFabVisible) {
-            isFabVisible = shouldShow;
-            backToTopBtn.classList.toggle('is-visible', shouldShow);
-          }
-        }, { passive: true });
-      }
-    })();
-  </script>
   <script src="{{ url_for('static', filename='js/site-nav.js') }}"></script>
 </body>
 

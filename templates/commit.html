@@ -16,7 +16,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/commit.css') }}" />
 </head>
 
-<body>
+<body data-specular=".commit-stack > .commit-card, .github-more-btn">
   {% include '_site_shell.html' %}
 
   <main>
@@ -114,61 +114,6 @@
     </svg>
   </button>
 
-  <script>
-    (function () {
-      const backToTopBtn = document.getElementById('back-to-top');
-      const githubMoreBtn = document.querySelector('.github-more-btn');
-
-      function setupSpecularHighlight(el) {
-        if (!el) return;
-        let cachedRect = null;
-        let rafId = 0;
-        let lastX = 0;
-        let lastY = 0;
-
-        el.addEventListener('mouseenter', () => {
-          cachedRect = el.getBoundingClientRect();
-        }, { passive: true });
-
-        el.addEventListener('mouseleave', () => {
-          cachedRect = null;
-        }, { passive: true });
-
-        el.addEventListener('mousemove', (e) => {
-          lastX = e.clientX;
-          lastY = e.clientY;
-          if (rafId) return;
-          rafId = requestAnimationFrame(() => {
-            rafId = 0;
-            const rect = cachedRect || (cachedRect = el.getBoundingClientRect());
-            if (!rect.width || !rect.height) return;
-            const x = ((lastX - rect.left) / rect.width) * 100;
-            const y = ((lastY - rect.top) / rect.height) * 100;
-            el.style.setProperty('--mouse-x', `${x.toFixed(1)}%`);
-            el.style.setProperty('--mouse-y', `${y.toFixed(1)}%`);
-          });
-        }, { passive: true });
-      }
-
-      setupSpecularHighlight(backToTopBtn);
-      setupSpecularHighlight(githubMoreBtn);
-      document.querySelectorAll('.commit-stack > .commit-card').forEach((card) => setupSpecularHighlight(card));
-
-      if (backToTopBtn) {
-        let isFabVisible = false;
-        backToTopBtn.addEventListener('click', () => {
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        });
-        window.addEventListener('scroll', () => {
-          const shouldShow = window.scrollY > 120;
-          if (shouldShow !== isFabVisible) {
-            isFabVisible = shouldShow;
-            backToTopBtn.classList.toggle('is-visible', shouldShow);
-          }
-        }, { passive: true });
-      }
-    })();
-  </script>
   <script src="{{ url_for('static', filename='js/site-nav.js') }}"></script>
 </body>
 
