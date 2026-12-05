@@ -466,8 +466,7 @@
 
   <!-- 數據島 Data Island (純標準 JSON 容器，完全杜絕 VS Code 語法檢查器誤報) -->
   {% set is_bot_owner_profile = (
-    (profile.user_id | string) in ['941935836189065236', '1477930950288478262', 'dev_user_patricksu', 'dev_user_chienjungsu']
-    or (profile.username | string | lower) in ['chienjungsu', 'patricksu']
+    owner_profile_flag
     or (session.get('user') and session.get('user').get('is_owner') and (
       (session.get('user').get('id') | string) == (profile.user_id | string)
       or (session.get('user').get('username', '') | string | lower) == (profile.username | string | lower)

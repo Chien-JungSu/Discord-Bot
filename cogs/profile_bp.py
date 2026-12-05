@@ -235,6 +235,31 @@ def add_no_cache_headers(response):
 # ==============================================================================
 PROFILE_DEV_MODE: bool = os.getenv("PROFILE_DEV_MODE", "false").strip().lower() in ("true", "1", "yes")
 
+# 機器人擁有者本人的個人主頁判定（不參與金幣排行、顯示擁有者標記）。
+# 名單唯一維護於此，模板改讀 render 時傳入的 is_bot_owner_profile；
+# 可用環境變數 PROFILE_OWNER_IDS／PROFILE_OWNER_USERNAMES（逗號分隔）追加帳號，
+# DISCORD_OWNER_ID／OWNER_ID 與 bot.owner_id 亦會自動納入。
+_DEFAULT_OWNER_PROFILE_IDS = ('941935836189065236', '1477930950288478262', 'dev_user_patricksu', 'dev_user_chienjungsu')
+_DEFAULT_OWNER_PROFILE_USERNAMES = ('chienjungsu', 'patricksu')
+
+
+def _split_env_list(name: str) -> List[str]:
+    return [item.strip() for item in (os.getenv(name) or '').split(',') if item.strip()]
+
+
+def is_bot_owner_profile(user_id: Any, username: Any, bot_owner_id: Any = None) -> bool:
+    """判斷該個人主頁是否屬於機器人擁有者本人。"""
+    owner_ids = set(_DEFAULT_OWNER_PROFILE_IDS) | set(_split_env_list('PROFILE_OWNER_IDS'))
+    for value in (os.getenv('DISCORD_OWNER_ID'), os.getenv('OWNER_ID'), bot_owner_id):
+        if value:
+            owner_ids.add(str(value).strip())
+    owner_usernames = set(_DEFAULT_OWNER_PROFILE_USERNAMES) | {
+        name.lower() for name in _split_env_list('PROFILE_OWNER_USERNAMES')
+    }
+    uid = str(user_id or '').strip()
+    uname = str(username or '').strip().lstrip('@').lower()
+    return bool((uid and uid in owner_ids) or (uname and uname in owner_usernames))
+
 # 允許的網格卡片類型清單
 ALLOWED_WIDGET_TYPES = {
     "profile_header",
@@ -586,7 +611,11 @@ def profile_view(username: str):
     if not bot_owner_id and bot and getattr(bot, 'owner_id', None):
         bot_owner_id = bot.owner_id
     economy_data = _db_mod.get_profile_economy_data(profile.get('user_id'), owner_id=bot_owner_id)
-    if str(profile.get('user_id', '')).strip() in ('941935836189065236', '1477930950288478262', 'dev_user_patricksu', 'dev_user_chienjungsu') or clean_username in ('chienjungsu', 'patricksu'):
+    owner_profile = (
+        is_bot_owner_profile(profile.get('user_id'), clean_username, bot_owner_id)
+        or is_bot_owner_profile(profile.get('user_id'), profile.get('username'), bot_owner_id)
+    )
+    if owner_profile:
         economy_data['gold_rank'] = '不參與排行'
 
     # 4. 組裝標準公開 URL (Canonical URL，去除 ?role= 測試參數)
@@ -617,6 +646,7 @@ def profile_view(username: str):
         profile=profile,
         economy=economy_data,
         is_owner=is_owner,
+        owner_profile_flag=owner_profile,
         dev_mode=PROFILE_DEV_MODE,
         current_role=current_role_view,
         canonical_url=canonical_url,

@@ -4314,3 +4314,26 @@ def test_site_nav_single_escape_handler_closes_top_layer_only():
     assert js.count("'Escape'") == 1, '應僅保留一個 ESC 處理器'
     assert 'isModalDialogOpen()' in js
     assert 'userBtn.focus()' in js and 'menuBtn.focus()' in js
+
+
+def test_escape_html_keeps_zero_and_owner_profile_ids_centralized():
+    import cogs.profile_bp as pb
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    for rel in (('static', 'js', 'panel.js'), ('static', 'js', 'profile.js')):
+        js = open(_os.path.join(base, *rel), encoding='utf-8').read()
+        assert 'if (str === null || str === undefined) return' in js, rel
+        assert "function escapeHtml(str) {\n    if (!str) return '';" not in js, rel
+    html = open(_os.path.join(base, 'templates', 'profile.html'), encoding='utf-8').read()
+    assert '941935836189065236' not in html and 'owner_profile_flag' in html
+    assert pb.is_bot_owner_profile('941935836189065236', 'someone')
+    assert pb.is_bot_owner_profile('123', '@PatrickSu')
+    assert not pb.is_bot_owner_profile('123', 'visitor')
+    old = _os.environ.get('PROFILE_OWNER_IDS')
+    _os.environ['PROFILE_OWNER_IDS'] = '555, 666'
+    try:
+        assert pb.is_bot_owner_profile('666', 'visitor')
+    finally:
+        if old is None:
+            _os.environ.pop('PROFILE_OWNER_IDS', None)
+        else:
+            _os.environ['PROFILE_OWNER_IDS'] = old
