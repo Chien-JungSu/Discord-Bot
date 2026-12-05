@@ -1,0 +1,1472 @@
+/* ==========================================================================
+   首頁（index.html）專屬樣式
+   首頁採獨立深色視覺，不沿用其他頁面的玻璃擬態：
+   - 版面為深藍「夜空」實色底、淺色文字，琥珀色只用在主要行動按鈕
+   - 斜線指令示範視窗完整模擬 Discord 介面，色票取自 Discord 本身
+   - 標題使用 justfont 粉圓（Huninn），內文使用系統繁中黑體
+   ========================================================================== */
+
+body.page-home {
+  --home-night: #0e1320;
+  --home-raised: #151b2b;
+  --home-ink: #e8ecf4;
+  --home-body-text: #c3cad8;
+  --home-muted: #939db1;
+  --home-line: #252e42;
+  --home-amber: #f2a516;
+  --home-amber-hover: #ffb92e;
+  --home-route: #8db4ff;
+  --home-route-hover: #b8cfff;
+  --home-good: #3fbf7f;
+  --home-warn: #e0a43a;
+  --home-bad: #f0686a;
+
+  /* Discord 介面色（僅用於示範視窗；取樣自 Discord 目前的深色主題實際畫面） */
+  --dc-bg: #1a1a1e;
+  --dc-secondary: #242429;
+  --dc-tertiary: #121214;
+  --dc-input: #222327;
+  --dc-hover: #2e2e34;
+  --dc-border: #323237;
+  --dc-text: #dbdee1;
+  --dc-strong: #f2f3f5;
+  --dc-muted: #81828a;
+  --dc-blurple: #5865f2;
+  --dc-link: #4d96ee;
+  --dc-button: #3e3f45;
+
+  --home-display: "Huninn", "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif;
+  --home-body: "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", -apple-system, "Segoe UI", sans-serif;
+
+  background: var(--home-night);
+  color: var(--home-ink);
+  font-family: var(--home-body);
+  font-size: 1rem;
+  line-height: 1.75;
+}
+
+.page-home .visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.page-home .topbar-name {
+  font-family: var(--home-display);
+  font-weight: 400;
+}
+
+/* ---------- 版面寬度：與全站相同，內容寬度等於頂部導覽列（common.css 的 .site-topbar），左右留白交給 body ---------- */
+.home {
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+}
+
+.home-h2 {
+  margin: 0 0 18px;
+  font-family: var(--home-display);
+  font-weight: 400;
+  font-size: clamp(1.6rem, 1.39rem + 0.88vw, 2.1rem);
+  line-height: 1.3;
+  color: var(--home-ink);
+}
+
+.home-h3 {
+  margin: 0 0 14px;
+  font-family: var(--home-display);
+  font-weight: 400;
+  font-size: clamp(1.25rem, 1.15rem + 0.44vw, 1.5rem);
+  line-height: 1.35;
+  color: var(--home-ink);
+}
+
+.page-home a.home-link,
+.page-home a.home-link:visited {
+  color: var(--home-route);
+  text-decoration: underline;
+  text-decoration-color: rgba(141, 180, 255, 0.4);
+  text-underline-offset: 0.22em;
+  text-decoration-thickness: 1px;
+}
+
+.page-home a.home-link:hover {
+  color: var(--home-route-hover);
+  text-decoration-color: currentColor;
+}
+
+.page-home a:focus-visible,
+.page-home button:focus-visible {
+  outline: 2px solid var(--home-route);
+  outline-offset: 3px;
+}
+
+.home-note {
+  margin: 18px 0 0;
+  font-size: 0.9rem;
+  color: var(--home-muted);
+}
+
+/* 連結整段不斷行：窄螢幕放不下時整個換到下一行，不會在字中間被切開 */
+.home-note .home-link {
+  margin-left: 0.5em;
+  white-space: nowrap;
+}
+
+/* ---------- 首屏：置中大標＋行動按鈕，下方為全寬指令示範 ---------- */
+.home-hero {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(44px, 6vw, 80px);
+  padding: clamp(40px, 8vw, 112px) 0 clamp(48px, 7vw, 88px);
+  text-align: center;
+}
+
+.home-hero-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* 點陣舞台：整片淡淡的點陣，游標附近一圈亮起並帶著藍紫光暈（位置由 home.js 寫入 --mx / --my） */
+.hero-stage {
+  --mx: 50%;
+  --my: 30%;
+  position: absolute;
+  z-index: -1;
+  top: -160px;
+  bottom: 30%;
+  left: calc(50% - 50vw);
+  right: calc(50% - 50vw);
+  pointer-events: none;
+  background-image: radial-gradient(rgba(184, 207, 255, 0.13) 1px, transparent 1.6px);
+  background-size: 26px 26px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
+  mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+
+.hero-stage::before,
+.hero-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+/* 游標附近的點陣：同一組點，亮度提高，只在游標周圍露出 */
+.hero-stage::before {
+  background-image: radial-gradient(rgba(214, 226, 255, 0.85) 1.2px, transparent 1.8px);
+  background-size: 26px 26px;
+  -webkit-mask-image: radial-gradient(260px circle at var(--mx) var(--my), #000, transparent 75%);
+  mask-image: radial-gradient(260px circle at var(--mx) var(--my), #000, transparent 75%);
+}
+
+.hero-stage::after {
+  background: radial-gradient(560px circle at var(--mx) var(--my), rgba(88, 101, 242, 0.2), transparent 65%);
+}
+
+.home-title {
+  margin: 0 0 clamp(20px, 3vw, 32px);
+  font-family: var(--home-display);
+  font-weight: 400;
+  font-size: clamp(3.4rem, 1rem + 10.5vw, 9rem);
+  line-height: 0.95;
+  letter-spacing: 0.02em;
+  color: var(--home-ink);
+}
+
+/* 標題逐字浮現：載入時唯一一段編排好的進場動畫 */
+.title-chars > span {
+  display: inline-block;
+  animation: title-rise 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--i) * 70ms + 120ms) both;
+}
+
+@keyframes title-rise {
+  from { opacity: 0; transform: translateY(0.35em); filter: blur(8px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+
+.home-lede {
+  max-width: 30em;
+  margin: 0 0 36px;
+  font-size: clamp(1.06rem, 1rem + 0.35vw, 1.28rem);
+  line-height: 1.85;
+  color: var(--home-body-text);
+  text-wrap: balance;
+}
+
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 12px 14px;
+  margin-bottom: 28px;
+}
+
+.page-home a.home-invite,
+.page-home a.home-invite:visited,
+.page-home a.home-secondary,
+.page-home a.home-secondary:visited {
+  display: inline-flex;
+  align-items: center;
+  min-height: 52px;
+  padding: 0 28px;
+  border-radius: 14px;
+  font-weight: 700;
+  font-size: 1.04rem;
+  text-decoration: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.page-home a.home-invite,
+.page-home a.home-invite:visited {
+  background: var(--home-amber);
+  color: #1a1405;
+  box-shadow: 0 14px 32px -14px rgba(242, 165, 22, 0.8);
+}
+
+.page-home a.home-invite:hover {
+  background: var(--home-amber-hover);
+  color: #1a1405;
+  transform: translateY(-2px);
+  box-shadow: 0 18px 36px -14px rgba(242, 165, 22, 0.9);
+}
+
+.page-home a.home-invite:focus-visible {
+  outline-color: var(--home-amber);
+}
+
+.page-home a.home-secondary,
+.page-home a.home-secondary:visited {
+  border: 1px solid var(--home-line);
+  background: rgba(21, 27, 43, 0.7);
+  color: var(--home-ink);
+}
+
+.page-home a.home-secondary:hover {
+  border-color: rgba(141, 180, 255, 0.5);
+  background: rgba(30, 38, 60, 0.85);
+  transform: translateY(-2px);
+}
+
+.page-home a.home-hero-status,
+.page-home a.home-hero-status:visited {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.92rem;
+  color: var(--home-muted);
+  text-decoration: none;
+}
+
+.page-home a.home-hero-status:hover {
+  color: var(--home-ink);
+}
+
+.status-dot {
+  position: relative;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--home-muted);
+}
+
+.home-hero-status.is-online .status-dot {
+  background: var(--home-good);
+}
+
+/* 在線時圓點外圍一圈緩慢擴散的脈動 */
+.home-hero-status.is-online .status-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--home-good);
+  animation: status-pulse 2.4s ease-out infinite;
+}
+
+@keyframes status-pulse {
+  from { opacity: 0.6; transform: scale(1); }
+  to { opacity: 0; transform: scale(3); }
+}
+
+.home-hero-status.is-warn .status-dot {
+  background: var(--home-warn);
+}
+
+.home-hero-status.is-bad .status-dot {
+  background: var(--home-bad);
+}
+
+/* 示範視窗：捲動前向後傾斜，隨捲動進入畫面逐漸攤平（傾斜量由 home.js 寫入 --tilt） */
+.page-home .chat-demo {
+  width: min(100%, 900px);
+  perspective: 1800px;
+  text-align: left;
+}
+
+.page-home .chat-window {
+  --tilt: 0;
+  transform: rotateX(calc(var(--tilt) * 1deg)) scale(calc(1 - var(--tilt) * 0.004));
+  transform-origin: 50% 0%;
+}
+
+/* ---------- 指令跑馬燈 ---------- */
+.cmd-ribbon {
+  margin: 0 calc(50% - 50vw);
+  padding: 18px 0;
+  border-block: 1px solid var(--home-line);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
+}
+
+.cmd-ribbon-track {
+  display: flex;
+  width: max-content;
+  animation: ribbon-scroll 60s linear infinite;
+}
+
+.cmd-ribbon:hover .cmd-ribbon-track {
+  animation-play-state: paused;
+}
+
+.cmd-ribbon-set {
+  display: flex;
+  gap: 12px;
+  padding-right: 12px;
+}
+
+.cmd-ribbon-item {
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(88, 101, 242, 0.14);
+  color: #c9cdfb;
+  font-weight: 600;
+  font-size: 0.95rem;
+  white-space: nowrap;
+}
+
+.cmd-ribbon-item:nth-child(3n + 2) {
+  background: rgba(242, 165, 22, 0.12);
+  color: #ffd48a;
+}
+
+@keyframes ribbon-scroll {
+  to { transform: translateX(-50%); }
+}
+
+/* ---------- 捲動進場：區塊進入畫面時淡入上移（僅在 home.js 加上 .motion-ok 後生效） ---------- */
+.motion-ok .reveal {
+  opacity: 0;
+  transform: translateY(28px);
+  transition: opacity 0.7s ease, transform 0.7s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition-delay: var(--reveal-delay, 0ms);
+}
+
+.motion-ok .reveal.is-in {
+  opacity: 1;
+  transform: none;
+}
+
+/* ==========================================================================
+   斜線指令示範視窗（模擬 Discord 頻道）
+   ========================================================================== */
+.chat-demo {
+  margin: 0;
+  min-width: 0;
+}
+
+.chat-window {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  /* 以最小高度保留固定版面；內容（如音樂面板）比視窗高時視窗跟著長高，不裁切任何訊息 */
+  min-height: clamp(480px, 37rem, 560px);
+  border: 1px solid var(--dc-border);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--dc-bg);
+  color: var(--dc-text);
+  font-family: var(--home-body);
+  font-size: 0.92rem;
+  line-height: 1.45;
+  /* 深色落影＋一圈淡淡的冷光，讓視窗浮在夜空上 */
+  box-shadow:
+    0 50px 100px -40px rgba(0, 0, 0, 0.9),
+    0 0 90px -24px rgba(141, 180, 255, 0.22);
+}
+
+/* 視窗上緣一道受光的細亮邊 */
+.chat-window::before {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 12%;
+  right: 4%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(184, 207, 255, 0.35) 50%, transparent);
+  pointer-events: none;
+}
+
+.chat-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 18px;
+  border-bottom: 1px solid var(--dc-tertiary);
+  font-weight: 600;
+  color: var(--dc-strong);
+}
+
+.chat-hash {
+  font-size: 1.35rem;
+  line-height: 1;
+  color: var(--dc-muted);
+}
+
+/* 頻道名稱右側的小字聲明：推到標題列最右邊 */
+.chat-note {
+  margin-left: auto;
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--dc-muted);
+  white-space: nowrap;
+}
+
+.chat-log {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 16px;
+  padding: 16px 18px 12px;
+  transition: opacity 0.5s ease;
+}
+
+/* 一段指令示範結束後整段淡出，再載入下一種 */
+.chat-log.is-leaving {
+  opacity: 0;
+}
+
+.dc-message.is-entering {
+  animation: dc-enter 0.24s ease-out;
+}
+
+@keyframes dc-enter {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------- 訊息：斜線指令呼叫列、頭像、作者 ---------- */
+/* 只有指令使用者看得到的私人訊息：Discord 以藍色半透明底色整列標示 */
+.dc-message.is-ephemeral {
+  margin: 0 -18px;
+  padding: 6px 18px 8px;
+  background: rgba(88, 101, 242, 0.05);
+}
+
+.dc-invoke {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 4px 52px;
+  font-size: 0.84rem;
+  color: var(--dc-muted);
+  position: relative;
+}
+
+/* Discord 以一條彎線把呼叫列接到下方訊息頭像 */
+.dc-invoke::before {
+  content: "";
+  position: absolute;
+  left: -32px;
+  top: 50%;
+  width: 26px;
+  height: 12px;
+  border-left: 2px solid #474851;
+  border-top: 2px solid #474851;
+  border-top-left-radius: 6px;
+}
+
+.dc-invoke-avatar {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--c, var(--dc-button));
+  color: #fff;
+  font-size: 0.56rem;
+  font-weight: 700;
+  font-style: normal;
+}
+
+.dc-invoke-user {
+  color: #a5a6ad;
+  font-weight: 700;
+}
+
+.dc-invoke-verb {
+  color: var(--dc-text);
+}
+
+/* 指令標籤：深藍底、藍字，前面是應用程式指令的四點圖示 */
+.dc-invoke-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #2b2f59;
+  color: var(--dc-link);
+}
+
+.dc-invoke-cmd::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  background:
+    radial-gradient(circle, currentColor 1.4px, transparent 1.6px) 50% 0 / 4px 4px no-repeat,
+    radial-gradient(circle, currentColor 1.4px, transparent 1.6px) 0 50% / 4px 4px no-repeat,
+    radial-gradient(circle, currentColor 1.4px, transparent 1.6px) 100% 50% / 4px 4px no-repeat,
+    radial-gradient(circle, currentColor 1.4px, transparent 1.6px) 50% 100% / 4px 4px no-repeat;
+}
+
+.dc-msg {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.dc-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--dc-tertiary);
+}
+
+.dc-body {
+  min-width: 0;
+}
+
+.dc-author {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 3px;
+  font-weight: 600;
+  color: var(--dc-strong);
+}
+
+.dc-app-tag {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--dc-blurple);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.dc-time {
+  margin-left: 2px;
+  font-size: 0.76rem;
+  font-weight: 400;
+  color: var(--dc-muted);
+}
+
+/* 訊息被機器人就地編輯過時，Discord 在內容下方標註「(已編輯)」 */
+.dc-edited {
+  margin: 4px 0 0;
+  font-size: 0.68rem;
+  color: var(--dc-muted);
+}
+
+.dc-text {
+  margin: 0;
+}
+
+.dc-thinking {
+  margin: 0;
+  color: var(--dc-muted);
+  font-style: italic;
+}
+
+.dc-thinking-dots {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.dc-thinking-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dc-muted);
+  animation: dc-dot 1.2s infinite ease-in-out;
+}
+
+.dc-thinking-dots span:nth-child(2) { animation-delay: 0.15s; }
+.dc-thinking-dots span:nth-child(3) { animation-delay: 0.3s; }
+
+@keyframes dc-dot {
+  0%, 60%, 100% { opacity: 0.3; transform: none; }
+  30% { opacity: 1; transform: translateY(-2px); }
+}
+
+/* 只有指令使用者看得到的訊息：眼睛圖示＋說明＋刪除連結 */
+.dc-ephemeral {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  font-size: 0.8rem;
+  color: var(--dc-muted);
+}
+
+.dc-ephemeral svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.dc-ephemeral b {
+  font-weight: 400;
+  color: var(--dc-link);
+}
+
+/* ---------- Embed（/weather） ---------- */
+.dc-embed {
+  max-width: 420px;
+  padding: 10px 14px 12px 12px;
+  border-left: 4px solid var(--accent, var(--dc-blurple));
+  border-radius: 4px;
+  background: var(--dc-secondary);
+}
+
+.dc-embed-title {
+  margin: 0 0 6px;
+  font-weight: 700;
+  color: var(--dc-strong);
+}
+
+.dc-embed-desc {
+  margin: 0 0 8px;
+  font-size: 0.88rem;
+}
+
+.dc-embed-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+
+.dc-field {
+  margin: 0;
+  font-size: 0.86rem;
+}
+
+.dc-field.is-wide {
+  grid-column: 1 / -1;
+}
+
+.dc-field b,
+.dc-embed-desc b {
+  font-weight: 700;
+  color: var(--dc-strong);
+}
+
+.dc-field b {
+  display: block;
+}
+
+.dc-embed-footer {
+  margin: 10px 0 0;
+  font-size: 0.72rem;
+  color: var(--dc-muted);
+}
+
+/* ---------- Components V2 Container（/bus、音樂面板） ---------- */
+.dc-container {
+  max-width: 440px;
+  padding: 14px 16px;
+  border: 1px solid var(--dc-border);
+  border-left: 4px solid var(--accent, var(--dc-blurple));
+  border-radius: 8px;
+  background: var(--dc-secondary);
+}
+
+.dc-container > * + * {
+  margin-top: 8px;
+}
+
+.dc-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--dc-muted);
+}
+
+.dc-sub b {
+  color: #a5a6ad;
+  font-weight: 700;
+}
+
+.dc-h2 {
+  margin: 0;
+  font-size: 1.42rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--dc-strong);
+}
+
+.dc-h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 1.22rem;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--dc-strong);
+}
+
+/* 到站狀態圓點：Discord 以 Twemoji 呈現的扁平色圓，改用 CSS 繪製以免受系統表情字型影響 */
+.dc-dot {
+  display: inline-block;
+  width: 1.15em;
+  height: 1.15em;
+  border-radius: 50%;
+  flex: none;
+  background: var(--dot, #e6e7e8);
+}
+
+.dc-time-chip {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #36363c;
+  color: var(--dc-text);
+}
+
+/* 曲名為真實連結：比照 Discord，平時無底線、滑過才出現 */
+.dc-h2.is-link,
+.dc-h2.is-link:visited {
+  display: block;
+  color: var(--dc-link);
+  text-decoration: none;
+}
+
+.dc-h2.is-link:hover {
+  text-decoration: underline;
+}
+
+.dc-line {
+  margin: 0;
+  font-size: 0.86rem;
+}
+
+.dc-code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--dc-tertiary);
+  font-family: Consolas, "SFMono-Regular", Menlo, monospace;
+  font-size: 0.8rem;
+}
+
+.dc-sep {
+  height: 1px;
+  margin: 8px 0;
+  background: var(--dc-border);
+}
+
+.dc-container > .dc-sep {
+  margin: 12px 0;
+}
+
+.dc-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px;
+  gap: 12px;
+  align-items: start;
+}
+
+.dc-thumb {
+  width: 72px;
+  height: 72px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: var(--dc-tertiary);
+}
+
+.dc-bars {
+  margin: 0;
+  font-size: 0.82rem;
+  letter-spacing: -0.02em;
+}
+
+/* 下拉選單 */
+.dc-select {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--dc-tertiary);
+  border-radius: 8px;
+  background: var(--dc-tertiary);
+  color: var(--dc-muted);
+  font-size: 0.86rem;
+  transition: border-color 0.15s ease;
+}
+
+.dc-select::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.dc-select.is-open {
+  border-color: var(--dc-link);
+}
+
+.dc-select.is-open::after {
+  transform: translateY(2px) rotate(-135deg);
+}
+
+.dc-select.is-picked {
+  color: var(--dc-text);
+}
+
+.dc-options {
+  margin: 4px 0 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--dc-tertiary);
+  border-radius: 8px;
+  background: var(--dc-secondary);
+  font-size: 0.86rem;
+}
+
+.dc-options li {
+  padding: 6px 10px;
+  border-radius: 4px;
+}
+
+.dc-options li.is-active {
+  background: var(--dc-hover);
+  color: var(--dc-strong);
+}
+
+/* 按鈕 */
+.dc-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dc-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--dc-button);
+  color: #fff;
+  font-size: 0.76rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: filter 0.15s ease;
+}
+
+.dc-btn.is-primary {
+  background: var(--dc-blurple);
+}
+
+.dc-btn.is-danger {
+  background: #da373c;
+}
+
+/* 只有表情符號的按鈕（音樂控制面板），尺寸比照 Discord 純圖示按鈕 */
+.dc-btn.is-icon {
+  justify-content: center;
+  min-width: 40px;
+  min-height: 32px;
+  padding: 0 10px;
+}
+
+.dc-btn.is-icon img {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+
+.dc-btn.is-disabled {
+  opacity: 0.5;
+}
+
+.dc-btn.is-pressed {
+  filter: brightness(1.25);
+}
+
+/* ---------- 表單彈窗（/bus 輸入路線） ---------- */
+.dc-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.7);
+  animation: dc-fade 0.18s ease-out;
+}
+
+@keyframes dc-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.dc-modal {
+  width: min(100%, 360px);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--dc-bg);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+}
+
+.dc-modal-body {
+  padding: 16px;
+}
+
+.dc-modal-title {
+  margin: 0 0 14px;
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--dc-strong);
+}
+
+.dc-modal-label {
+  margin: 0 0 6px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--dc-text);
+}
+
+.dc-modal-label i {
+  font-style: normal;
+  color: #f23f43;
+}
+
+.dc-modal-input {
+  min-height: 38px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: var(--dc-tertiary);
+  color: var(--dc-text);
+}
+
+.dc-modal-input:empty::before {
+  content: attr(data-placeholder);
+  color: var(--dc-muted);
+}
+
+.dc-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  background: var(--dc-secondary);
+  font-size: 0.86rem;
+}
+
+/* ---------- 輸入框與指令選單 ---------- */
+.chat-composer {
+  position: relative;
+  margin: 0 18px 18px;
+}
+
+.chat-input {
+  display: flex;
+  align-items: center;
+  /* 指令與選項太長時換行，和 Discord 輸入框一樣往下長，不截斷文字 */
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: var(--dc-input);
+  color: var(--dc-muted);
+  overflow-wrap: anywhere;
+}
+
+.chat-input.is-active {
+  color: var(--dc-text);
+}
+
+.chat-caret {
+  display: none;
+  width: 1px;
+  height: 1.15em;
+  margin-left: -4px;
+  background: var(--dc-text);
+}
+
+.chat-input.is-active .chat-caret {
+  display: inline-block;
+}
+
+.dc-cmd-name {
+  font-weight: 600;
+  color: var(--dc-strong);
+}
+
+.dc-opt {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 4px;
+  max-width: 100%;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.dc-opt-name {
+  flex: none;
+  padding: 1px 6px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--dc-strong);
+  font-size: 0.84rem;
+}
+
+.dc-opt-value {
+  min-width: 0;
+  padding: 1px 6px;
+  color: var(--dc-text);
+}
+
+.dc-opt-value:empty {
+  padding: 1px 2px;
+}
+
+.dc-picker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 2;
+  padding: 8px;
+  border: 1px solid var(--dc-tertiary);
+  border-radius: 8px;
+  background: var(--dc-secondary);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  animation: dc-fade 0.12s ease-out;
+}
+
+.dc-picker-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--dc-muted);
+}
+
+.dc-picker-head img {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+}
+
+.dc-picker-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dc-picker-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  padding: 6px 8px;
+  border-radius: 4px;
+}
+
+.dc-picker-list li.is-active {
+  background: var(--dc-hover);
+}
+
+.dc-picker-name {
+  font-weight: 600;
+  color: var(--dc-strong);
+}
+
+.dc-picker-desc {
+  font-size: 0.8rem;
+  color: var(--dc-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dc-message.is-entering,
+  .dc-modal-backdrop,
+  .dc-picker,
+  .dc-thinking-dots span {
+    animation: none;
+  }
+
+  .chat-log {
+    transition: none;
+  }
+
+  .title-chars > span,
+  .home-hero-status.is-online .status-dot::after,
+  .cmd-ribbon-track {
+    animation: none;
+  }
+
+  /* 跑馬燈改為靜態換行排列 */
+  .cmd-ribbon-track,
+  .cmd-ribbon-set {
+    flex-wrap: wrap;
+    justify-content: center;
+    width: auto;
+  }
+
+  .cmd-ribbon-set + .cmd-ribbon-set {
+    display: none;
+  }
+
+  .cmd-ribbon {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+/* ---------- 現在的狀態 ---------- */
+.home-status {
+  padding: clamp(40px, 6vw, 72px) 0;
+  border-top: 1px solid var(--home-line);
+}
+
+/* 即時數字：大字顯示，數值更新時由 home.js 從舊值滾動到新值 */
+.live-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 8px 0 18px;
+}
+
+.live-stat {
+  padding: 4px 24px;
+  border-left: 1px solid var(--home-line);
+}
+
+.live-stat:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.live-stat dt {
+  font-size: 0.92rem;
+  color: var(--home-muted);
+}
+
+.live-stat dd {
+  display: flex;
+  align-items: baseline;
+  align-content: flex-end;
+  flex-wrap: wrap;
+  /* 與大數字同高，文字型數值（連續運作時間）貼齊底部，四格底線對齊 */
+  min-height: calc(clamp(2.2rem, 1.5rem + 2.6vw, 3.8rem) * 1.15);
+  margin: 2px 0 0;
+}
+
+.live-num {
+  font-family: var(--home-display);
+  font-size: clamp(2.2rem, 1.5rem + 2.6vw, 3.8rem);
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  color: var(--home-ink);
+}
+
+.live-num.is-text {
+  /* 「1 小時 16 分」這類文字不換行 */
+  font-size: clamp(1.25rem, 0.95rem + 1.3vw, 2.1rem);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.live-unit {
+  margin-left: 0.4em;
+  font-size: 0.95rem;
+  color: var(--home-muted);
+}
+
+.status-sentence {
+  margin: 0 0 32px;
+  font-size: 0.95rem;
+  color: var(--home-muted);
+}
+
+.uptime-list {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px 32px;
+  margin: 0;
+}
+
+.uptime-item dt {
+  font-size: 0.88rem;
+  color: var(--home-muted);
+}
+
+.uptime-item dd {
+  margin: 4px 0 0;
+}
+
+.uptime-value {
+  display: block;
+  font-family: var(--home-display);
+  font-size: clamp(1.6rem, 1.4rem + 0.8vw, 2.1rem);
+  font-weight: 400;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--home-ink);
+}
+
+/* 刻度式量條：以等距刻痕切成一格一格，像儀表而不是進度條 */
+.uptime-bar {
+  display: block;
+  height: 8px;
+  margin-top: 10px;
+  background: repeating-linear-gradient(90deg, var(--home-line) 0 5px, transparent 5px 8px);
+}
+
+.uptime-bar-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--home-good);
+  -webkit-mask-image: repeating-linear-gradient(90deg, #000 0 5px, transparent 5px 8px);
+  mask-image: repeating-linear-gradient(90deg, #000 0 5px, transparent 5px 8px);
+  filter: drop-shadow(0 0 4px rgba(63, 191, 127, 0.45));
+  /* 寬度由 home.js 逐格更新，與上方百分比同步長滿，不另外加 CSS 過渡 */
+}
+
+.uptime-bar-fill.is-warn {
+  background: var(--home-warn);
+}
+
+.uptime-bar-fill.is-bad {
+  background: var(--home-bad);
+}
+
+/* ---------- 它能幫你做的事 ---------- */
+.home-features {
+  padding: clamp(40px, 6vw, 72px) 0;
+  border-top: 1px solid var(--home-line);
+}
+
+.feature-groups {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 18px;
+}
+
+/* 三組各為「標題 + 5 項指令」共 6 列，以 subgrid 共用同一組列高，
+   任一欄的說明換行時，同一列的其他欄也一起撐高，橫向始終對齊 */
+.feature-group {
+  --x: 50%;
+  --y: -200px;
+  position: relative;
+  display: grid;
+  grid-row: span 6;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+  padding: 24px 24px 10px;
+  border: 1px solid var(--home-line);
+  border-radius: 20px;
+  background: var(--home-raised);
+}
+
+.feature-group > * {
+  position: relative;
+}
+
+/* 聚光卡片：游標在三張卡片上移動時，卡片內部與邊框跟著游標亮起（座標由 home.js 寫入 --x / --y） */
+.feature-group::before,
+.feature-group::after {
+  content: "";
+  position: absolute;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.feature-group::before {
+  inset: 0;
+  background: radial-gradient(380px circle at var(--x) var(--y), rgba(88, 101, 242, 0.14), transparent 60%);
+}
+
+.feature-group::after {
+  inset: -1px;
+  padding: 1px;
+  background: radial-gradient(260px circle at var(--x) var(--y), rgba(184, 207, 255, 0.75), transparent 60%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.feature-groups:hover .feature-group::before,
+.feature-groups:hover .feature-group::after {
+  opacity: 1;
+}
+
+.cmd-list {
+  display: grid;
+  grid-row: span 5;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cmd-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 0;
+  border-top: 1px solid var(--home-line);
+  color: var(--home-body-text);
+  font-size: 0.95rem;
+  line-height: 1.65;
+}
+
+.cmd {
+  align-self: flex-start;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: rgba(88, 101, 242, 0.22);
+  color: #c9cdfb;
+  font-weight: 600;
+  font-size: 0.92rem;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.cmd-list li:hover .cmd {
+  background: rgba(88, 101, 242, 0.4);
+  color: #eef0ff;
+}
+
+.home-more {
+  margin: 36px 0 0;
+  color: var(--home-muted);
+}
+
+/* ---------- 響應式 ---------- */
+@media (max-width: 900px) {
+  .feature-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .feature-group + .feature-group {
+    margin-top: 16px;
+  }
+
+  .live-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 20px;
+  }
+
+  .live-stat:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .uptime-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .page-home a.home-invite,
+  .page-home a.home-secondary {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+
+  .chat-window {
+    min-height: 540px;
+    font-size: 0.86rem;
+  }
+
+  .chat-log,
+  .chat-header {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .chat-composer {
+    margin: 0 12px 12px;
+  }
+
+  .dc-message.is-ephemeral {
+    margin: 0 -12px;
+    padding: 6px 12px 8px;
+  }
+
+  .dc-msg {
+    grid-template-columns: 32px minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .dc-avatar {
+    width: 32px;
+    height: 32px;
+  }
+
+  .dc-invoke {
+    margin-left: 42px;
+  }
+
+  .dc-invoke::before {
+    left: -26px;
+    width: 20px;
+  }
+
+  .dc-section {
+    grid-template-columns: minmax(0, 1fr) 56px;
+  }
+
+  .dc-thumb {
+    width: 56px;
+    height: 56px;
+  }
+
+  .dc-bars {
+    font-size: 0.72rem;
+  }
+}
