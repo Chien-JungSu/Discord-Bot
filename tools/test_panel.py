@@ -4437,3 +4437,25 @@ def test_panel_command_list_follows_live_command_tree():
             assert pbp._merge_live_slash_commands(list(static), '1', include_owner_guild=False) == static
         finally:
             app.config.pop('BOT', None)
+
+
+def test_fonts_sri_shared_fab_and_commit_link():
+    import re
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    tdir = _os.path.join(base, 'templates')
+    for name in _os.listdir(tdir):
+        html = open(_os.path.join(tdir, name), encoding='utf-8').read()
+        assert 'family=Roboto' not in html, name
+        for m in re.finditer(r'<(script|link)\b[^>]*cdn\.jsdelivr\.net/npm/[^>]*>', html):
+            assert 'integrity="sha384-' in m.group(0) and 'crossorigin="anonymous"' in m.group(0), m.group(0)[:80]
+        if name in ('index.html', 'docs.html', 'terms.html', 'privacy.html', 'commit.html'):
+            assert 'function setupSpecularHighlight' not in html, name
+            assert '<body data-specular="' in html, name
+    panel = open(_os.path.join(tdir, 'panel.html'), encoding='utf-8').read()
+    assert 'family=Bangers' in panel and 'media="print" onload="this.media=\'all\'"' in panel
+    assert 'id="back-to-top" data-fab-managed="page"' in panel
+    nav = open(_os.path.join(base, 'static', 'js', 'site-nav.js'), encoding='utf-8').read()
+    assert 'function setupSpecularHighlight(el)' in nav and "dataset.fabManaged !== 'page'" in nav
+    res = app.test_client().get('/commits')
+    assert res.status_code == 200
+    assert 'https://github.com/Chien-JungSu/Discord-Bot/commits/main' in res.data.decode('utf-8')

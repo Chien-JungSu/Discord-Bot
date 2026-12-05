@@ -461,6 +461,20 @@ _COMMITS_BG_SYNC_INTERVAL = 60.0  # 背景定期向 GitHub 同步 commits_cache.
 _COMMITS_ERROR_COOLDOWN = 30.0  # 外部同步失敗後的最短重試冷卻時間（秒）
 
 
+_DEFAULT_GITHUB_REPO = 'Chien-JungSu/Discord-Bot'
+
+
+def _github_repo() -> str:
+    """GitHub 儲存庫（owner/name），統一由 GITHUB_REPO 環境變數設定。"""
+    return (os.getenv('GITHUB_REPO') or _DEFAULT_GITHUB_REPO).strip() or _DEFAULT_GITHUB_REPO
+
+
+def _github_commits_url() -> str:
+    """開發更新紀錄頁「查看更多」連結：與抓取提交紀錄使用同一儲存庫與分支設定。"""
+    branch = (os.getenv('GITHUB_COMMITS_BRANCH') or 'main').strip() or 'main'
+    return f"https://github.com/{_github_repo()}/commits/{urllib.parse.quote(branch, safe='')}"
+
+
 def _format_relative_time_zh(iso_date: str, fallback_date: str = '') -> tuple[str, str, str]:
     """將 ISO 時間正規化為 UTC+8 日期字串與中文相對時間。"""
     date_str = fallback_date or iso_date
@@ -553,7 +567,7 @@ def _format_commit_info(
     }.get(c_type, {'label': '提交更新', 'tag': c_type.upper() if len(c_type) <= 6 else 'COMMIT', 'cls': 'badge-commit'})
 
     date_str, iso_date, relative_time = _format_relative_time_zh(iso_date, date_str)
-    repo = (os.getenv('GITHUB_REPO') or 'Chien-JungSu/Discord-Bot').strip() or 'Chien-JungSu/Discord-Bot'
+    repo = _github_repo()
 
     return {
         'full_hash': full_hash,
@@ -752,7 +766,7 @@ def _parse_github_atom_commits(xml_text: str, limit: int = 10) -> list[dict[str,
 
 def _fetch_commits_from_github_atom(limit: int = 10) -> list[dict[str, Any]]:
     """當 GitHub REST API 遭遇共享 IP 限流 (403/429) 時，改由 commits Atom feed 同步最新紀錄。"""
-    repo = (os.getenv('GITHUB_REPO') or 'Chien-JungSu/Discord-Bot').strip() or 'Chien-JungSu/Discord-Bot'
+    repo = _github_repo()
     branch = (os.getenv('GITHUB_COMMITS_BRANCH') or 'main').strip() or 'main'
     safe_branch = urllib.parse.quote(branch, safe='')
     url = f"https://github.com/{repo}/commits/{safe_branch}.atom"
@@ -782,7 +796,7 @@ def _fetch_commits_from_github_api_with_etag(
 
     回傳 (status, etag, commits)，其中 status 為 'ok'、'not_modified' 或 'error'。
     """
-    repo = (os.getenv('GITHUB_REPO') or 'Chien-JungSu/Discord-Bot').strip() or 'Chien-JungSu/Discord-Bot'
+    repo = _github_repo()
     branch = (os.getenv('GITHUB_COMMITS_BRANCH') or '').strip()
     per_page = min(100, max(30, limit * 4))
     params = {'per_page': str(per_page)}
@@ -1093,7 +1107,7 @@ def _ensure_commits_sync_started():
 @app.route('/commits')
 def commits_page():
     commits = [c for c in get_latest_commits(10) if not _is_cache_commit(c)]
-    return render_template('commit.html', commits=commits)
+    return render_template('commit.html', commits=commits, github_commits_url=_github_commits_url())
 
 
 @app.route('/logo.png')
