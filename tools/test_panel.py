@@ -11,11 +11,11 @@ def test_home_page():
     res = client.get('/')
     assert res.status_code == 200
     html = res.data.decode('utf-8')
-    assert 'hero-top-row' in html
+    assert 'home-hero' in html
     assert '登入' in html
-    assert 'top-nav-link' in html
+    assert '邀請到你的伺服器' in html
     assert '加入官方支援群' in html
-    assert 'GitHub Repository' in html
+    assert 'GitHub 原始碼' in html
     assert 'AI 智慧助手' in html
     assert 'cta-links-row' not in html
     assert 'top-right-nav' not in html
@@ -207,12 +207,16 @@ def test_site_topbar_and_sidebar_ui():
     res_privacy = client.get('/privacy')
     assert '隱私權政策' in res_privacy.data.decode('utf-8')
 
-    # 3. 檢驗首頁介紹下方三個按鈕樣式統一為 btn secondary
+    # 3. 檢驗首頁行動區：一個主要邀請按鈕＋一個次要按鈕；支援群與 GitHub 移到頂部列（只有首頁顯示）
     res_home = client.get('/')
     home_html = res_home.data.decode('utf-8')
-    assert 'btn primary cta-primary' not in home_html
-    cta_section = home_html.split('<div class="cta-row">')[1].split('</div>')[0]
-    assert cta_section.count('class="btn secondary"') == 3
+    actions = home_html.split('<div class="home-actions">')[1].split('</div>')[0]
+    assert actions.count('class="home-invite" href="/invite"') == 1
+    assert actions.count('class="home-secondary" href="/docs"') == 1
+    topbar = home_html.split('class="topbar-right"', 1)[1].split('</header>', 1)[0]
+    assert topbar.count('class="topbar-ext-link"') == 2
+    assert 'aria-label="加入官方支援群"' in topbar and 'aria-label="GitHub 原始碼"' in topbar
+    assert 'topbar-ext-links' not in client.get('/docs').data.decode('utf-8')
 
     # 4. 檢驗 docs.html 專屬的側邊欄 UI 與邊緣熱區
     res_docs = client.get('/docs')
@@ -4448,9 +4452,9 @@ def test_fonts_sri_shared_fab_and_commit_link():
         assert 'family=Roboto' not in html, name
         for m in re.finditer(r'<(script|link)\b[^>]*cdn\.jsdelivr\.net/npm/[^>]*>', html):
             assert 'integrity="sha384-' in m.group(0) and 'crossorigin="anonymous"' in m.group(0), m.group(0)[:80]
-        if name in ('index.html', 'docs.html', 'terms.html', 'privacy.html', 'commit.html'):
+        if name in ('docs.html', 'terms.html', 'privacy.html', 'commit.html'):
             assert 'function setupSpecularHighlight' not in html, name
-            assert '<body data-specular="' in html, name
+            assert '<body class="site-night" data-specular="' in html, name
     panel = open(_os.path.join(tdir, 'panel.html'), encoding='utf-8').read()
     assert 'family=Bangers' in panel and 'media="print" onload="this.media=\'all\'"' in panel
     assert 'id="back-to-top" data-fab-managed="page"' in panel
@@ -4482,7 +4486,7 @@ def test_fluid_typography_uses_rem_based_clamp():
     css_dir = _os.path.join(base, 'static', 'css')
     pattern = re.compile(r'font-size:\s*clamp\(([^;]+)\);')
     total = 0
-    for name in ('common.css', 'index.css', 'docs.css', 'commit.css', 'panel.css', 'profile.css', 'state-card.css'):
+    for name in ('common.css', 'index.css', 'home.css', 'docs.css', 'commit.css', 'panel.css', 'profile.css', 'state-card.css'):
         css = open(_os.path.join(css_dir, name), encoding='utf-8').read()
         for m in pattern.finditer(css):
             total += 1
@@ -4567,3 +4571,305 @@ def test_owner_official_playlists_api_and_ui():
         assert '!isModalVisible(modalConfirm)) {' in js and '}, { capture: true });' in js
     finally:
         restore()
+
+
+def test_home_page_dark_visual_and_command_demo():
+    """首頁採獨立深色視覺（home.css），不載入玻璃擬態專用樣式；
+    英雄區依各指令在 Discord 的實際操作流程演出，未啟用 JavaScript 時也有靜態訊息可看。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    html = app.test_client().get('/').data.decode('utf-8')
+    assert 'css/home.css' in html and 'js/home.js' in html
+    assert 'css/index.css' not in html and 'tailwind.output.css' not in html
+    assert '<body class="page-home">' in html
+    # 示範視窗對輔助科技隱藏，改由 figcaption 說明；一次只演示一種指令，靜態保底訊息一則
+    assert 'class="chat-log" id="chat-log" aria-hidden="true"' in html
+    assert 'class="chat-composer" id="chat-composer" aria-hidden="true"' in html
+    assert 'id="chat-demo-caption"' in html
+    assert html.count('<div class="dc-message">') == 1
+    assert 'id="chat-composer"' in html and 'id="chat-input"' in html
+    # 狀態句與正常運行率欄位
+    assert 'id="status-sentence" aria-live="polite"' in html
+    for key in ('24h', '7d', '30d', '90d'):
+        assert f'id="uptime-{key}"' in html and f'id="bar-{key}"' in html
+
+    js = open(_os.path.join(base, 'static', 'js', 'home.js'), encoding='utf-8').read()
+    # 四段示範皆存在，且使用與正式指令一致的名稱、選項與說明文字
+    for fn in ('sceneWeather', 'sceneBus', 'sceneMusic', 'sceneGanhua'):
+        assert f'async function {fn}()' in js, fn
+    assert "['/weather', '查詢各縣市即時天氣']" in js
+    assert "fillOption(caret, 'city'," in js
+    assert "['/bus', '使用下拉式選單查詢台灣公車']" in js
+    assert "'輸入公車路線'" in js and "'選擇縣市'" in js
+    # /bus 結果使用 307 實際站名與方向，呼叫列與標籤沿用 Discord 繁中介面用語
+    assert "'10. 北門街(黃石市場)'" in js and "'往板橋方向'" in js
+    assert "'已使用'" in js and "'應用'" in js and "'(已編輯)'" in js
+    assert "'只有您才能看到這個 • '" in js and "'刪除這則訊息'" in js
+    assert "['/music_play', '播放音樂或歌單（query 與 playlist 擇一）']" in js
+    assert "fillOption(caret, 'query'," in js
+    assert "['/幹話', '隨機生成一句道地台灣幹話吐槽']" in js
+    # 偏好減少動態效果時不播放、分頁隱藏或不在畫面內時暫停
+    assert 'prefers-reduced-motion: reduce' in js
+    assert 'IntersectionObserver' in js and 'document.hidden' in js
+    # 指令選單打字時就地更新、不重建（避免閃爍）；每段示範結束整段淡出
+    assert 'if (picker && signature === pickerSignature) return;' in js
+    assert 'async function fadeOutLog()' in js and 'await fadeOutLog();' in js
+    # 播放示範時先清空靜態訊息，從空白頻道開始
+    assert 'chatLog.replaceChildren();\n    runDemo();' in js
+    # /bus 的選單為僅自己可見的私人訊息，需帶藍色半透明底色
+    assert "botReply(USERS.yuzu, '/bus', [cityBox, ephemeralNote()], true);" in js
+
+    css = open(_os.path.join(base, 'static', 'css', 'home.css'), encoding='utf-8').read()
+    assert css.count('{') == css.count('}')
+    assert 'prefers-reduced-motion' in css
+    assert '--home-night: #0e1320;' in css
+    assert '.dc-message.is-ephemeral {' in css and 'background: rgba(88, 101, 242, 0.05);' in css
+    assert '.chat-log.is-leaving {' in css
+    # 首頁導覽列寬度與內容區同寬、左右切齊
+    # 首頁內容寬度與全站頂部導覽列相同（1040px），不再另外覆寫導覽列寬度
+    assert '.page-home .site-topbar' not in css and 'max-width: 1040px;' in css.split('.home {', 1)[1].split('}', 1)[0]
+
+
+def test_home_feature_groups_put_commands_in_matching_category():
+    """首頁功能清單：/tts（語音頻道朗讀）歸在「一起玩」，/temp_message（限時訊息）歸在「查詢與小工具」，
+    兩者都不屬於「管伺服器」。"""
+    html = app.test_client().get('/').data.decode('utf-8')
+    groups = {}
+    for block in html.split('<div class="feature-group">')[1:]:
+        title = block.split('<h3 class="home-h3">')[1].split('</h3>')[0]
+        groups[title] = block.split('</ul>')[0]
+    assert set(groups) == {'查詢與小工具', '管伺服器', '一起玩'}
+    assert '/temp_message' in groups['查詢與小工具']
+    assert '/tts' in groups['一起玩']
+    assert '/tts' not in groups['查詢與小工具'] and '/temp_message' not in groups['管伺服器']
+    # 三組數量相同，搭配 subgrid 讓各列橫向對齊
+    assert [g.count('<li>') for g in groups.values()] == [5, 5, 5]
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    css = open(_os.path.join(base, 'static', 'css', 'home.css'), encoding='utf-8').read()
+    assert css.count('grid-template-rows: subgrid;') == 2
+
+
+def test_home_demo_matches_real_command_definitions():
+    """首頁示範的指令說明與選項必須和實際斜線指令定義一致，避免改了指令後示範過時。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    js = open(_os.path.join(base, 'static', 'js', 'home.js'), encoding='utf-8').read()
+    def read(name):
+        return open(_os.path.join(base, 'cogs', name), encoding='utf-8').read()
+    weather, bus, music, ganhua = read('weather.py'), read('bus.py'), read('music.py'), read('ganhua.py')
+    assert 'name="weather", description="查詢各縣市即時天氣"' in weather
+    assert 'city="請輸入縣市名稱（中英皆可，英文請確保首字母大寫）"' in weather
+    assert "'請輸入縣市名稱（中英皆可，英文請確保首字母大寫）'" in js
+    assert 'name="bus", description="使用下拉式選單查詢台灣公車"' in bus
+    assert 'title="輸入公車路線"' in bus and 'placeholder="選擇縣市"' in bus
+    assert '("臺北市", "Taipei"), ("新北市", "NewTaipei"), ("基隆市", "Keelung"), ("桃園市", "Taoyuan"),' in bus
+    assert "['臺北市', '新北市', '基隆市', '桃園市', '新竹市']" in js
+    assert 'placeholder="例如：307、紅2、藍20"' in bus and "'例如：307、紅2、藍20'" in js
+    assert 'name="music_play", description="播放音樂或歌單（query 與 playlist 擇一）"' in music
+    for opt in ('query="歌曲名稱、關鍵字或網址"', 'playlist="選擇歌單或輸入 6 碼分享碼"', 'shuffle="隨機排列歌單"'):
+        assert opt in music, opt
+        name, desc = opt.split('=', 1)
+        assert f"['{name}', '{desc.strip(chr(34))}']" in js, opt
+    assert 'name="幹話",' in ganhua and 'description="隨機生成一句道地台灣幹話吐槽"' in ganhua
+
+
+def test_home_music_demo_song_edited_mark_and_silent_autoplay():
+    """音樂示範：曲目為 Never Gonna Give You Up、面板每 5 秒編輯後出現「(已編輯)」；
+    演示時嘗試播放站方放置的前奏音檔，被瀏覽器擋下或找不到音檔就安靜略過，不顯示聲音開關。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    html = app.test_client().get('/').data.decode('utf-8')
+    assert 'chat-sound' not in html
+    assert 'id="demo-audio" preload="none"' in html and 'audio/demo-intro.mp3' in html
+    assert 'autoplay' not in html
+    js = open(_os.path.join(base, 'static', 'js', 'home.js'), encoding='utf-8').read()
+    assert "id: 'dQw4w9WgXcQ'" in js and "author: 'Rick Astley'" in js
+    assert "fillOption(caret, 'query', 'never gonna give you up')" in js
+    assert 'if (i === 0) panelBody.appendChild(editedMark());' in js
+    assert 'soundBtn' not in js
+    # 被擋下時靜默；分頁隱藏或捲出畫面時不播放；找不到音檔後不再嘗試
+    assert 'if (!demoAudio || audioMissing || !introActive || document.hidden || !demoVisible) return;' in js
+    assert "demoAudio.play().catch(() => {" in js
+    assert "demoAudio.addEventListener('error', () => { audioMissing = true; });" in js
+    css = open(_os.path.join(base, 'static', 'css', 'home.css'), encoding='utf-8').read()
+    assert 'chat-sound' not in css
+
+
+def test_home_demo_only_plays_while_mostly_in_view():
+    """指令示範只在使用者看著時播放：大半在畫面內才計時，捲走就在原處凍結（音檔一起停），
+    回來再接著跑；尚未看到前不先開演。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    js = open(_os.path.join(base, 'static', 'js', 'home.js'), encoding='utf-8').read()
+    assert "let demoVisible = !('IntersectionObserver' in window);" in js
+    pause_fn = js.split('async function pause(ms) {', 1)[1].split('\n  }\n', 1)[0]
+    assert 'if (!document.hidden && demoVisible) remaining -= slice;' in pause_fn
+    assert 'entry.intersectionRect.height / base >= 0.6' in js
+    assert '{ threshold: thresholds }' in js
+    # 音檔不依牆上時間跳轉，而是停在原處後接著播
+    assert 'introStartedAt' not in js and 'function resumeIntro()' in js
+    assert 'progressBar((i + 1) * 5, SONG.length, 14)' in js
+    # 淡出以固定格數結束後一定暫停（iOS Safari volume 唯讀，不能等音量歸零）
+    fade = js.split('function fadeOutAudio() {', 1)[1].split('\n  }\n', 1)[0]
+    assert 'if (step >= FADE_STEPS) {' in fade and 'demoAudio.pause();' in fade
+    assert 'demoAudio.volume <= 0.01' not in js
+    assert "demoAudio.addEventListener('playing', () => {" in js
+    # 播放面板曲名是連到 YouTube 原影片的真實連結（示範區 aria-hidden，不進 Tab 順序）
+    assert "h('a.dc-h2.is-link', {" in js
+    assert "href: `https://www.youtube.com/watch?v=${SONG.id}`," in js
+    assert "tabindex: '-1'," in js and "rel: 'noreferrer'," in js
+
+
+def test_home_demo_header_notes_it_is_not_live():
+    """示範視窗標題列在「閒聊大廳」右側以小字標示「指令演示非即時內容」。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    html = app.test_client().get('/').data.decode('utf-8')
+    header = html.split('<div class="chat-header">', 1)[1].split('</div>', 1)[0]
+    assert header.index('閒聊大廳') < header.index('<span class="chat-note">指令演示非即時內容</span>')
+    css = open(_os.path.join(base, 'static', 'css', 'home.css'), encoding='utf-8').read()
+    assert 'margin-left: auto;' in css.split('.chat-note {', 1)[1].split('}', 1)[0]
+
+
+def test_topbar_right_side_never_overflows_on_narrow_screens():
+    """頂部列在窄螢幕不可把右側圖示與頭像擠出：左側可收縮、名稱可省略，極窄時只留 Logo。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    css = open(_os.path.join(base, 'static', 'css', 'common.css'), encoding='utf-8').read()
+    left = css.split('.topbar-left {', 1)[1].split('}', 1)[0]
+    assert 'flex: 1 1 auto;' in left and 'min-width: 0;' in left
+    name = css.split('.topbar-name {', 1)[1].split('}', 1)[0]
+    assert 'text-overflow: ellipsis;' in name and 'min-width: 0;' in name
+    assert 'flex: none;' in css.split('.topbar-right {', 1)[1].split('}', 1)[0]
+    narrow = css.split('@media (max-width: 360px) {', 1)[1].split('\n}\n', 1)[0]
+    assert '.topbar-name {' in narrow and 'display: none;' in narrow
+
+
+def test_home_chat_demo_never_clips_content_on_narrow_screens():
+    """手機版指令示範：聊天視窗只設最小高度，內容較高時跟著長高；
+    輸入框、選項值與進度條在窄螢幕換行，不以 nowrap／隱藏溢位裁掉文字。"""
+    import re
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    css = open(_os.path.join(base, 'static', 'css', 'home.css'), encoding='utf-8').read()
+
+    def rule(selector):
+        m = re.search(r'(?m)^' + re.escape(selector) + r' \{([^}]*)\}', css)
+        assert m, selector
+        return m.group(1)
+
+    window = rule('.chat-window')
+    assert 'min-height:' in window and not re.search(r'(?m)^\s*height:', window)
+    assert 'mask-image' not in rule('.chat-log')
+    assert 'overflow: hidden' not in rule('.chat-log')
+    chat_input = rule('.chat-input')
+    assert 'flex-wrap: wrap' in chat_input and 'nowrap' not in chat_input
+    bars = rule('.dc-bars')
+    assert 'nowrap' not in bars and 'overflow' not in bars
+    assert 'max-width: 100%' in rule('.dc-opt') and 'min-width: 0' in rule('.dc-opt-value')
+
+
+def test_home_hero_motion_layers_are_decorative_and_respect_reduced_motion():
+    """首屏置中大標＋全寬示範；點陣舞台與指令跑馬燈只作裝飾（aria-hidden），
+    即時數字、捲動傾斜、聚光卡片等動態互動在偏好減少動態效果時全部停用。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    html = app.test_client().get('/').data.decode('utf-8')
+    assert '<div class="hero-stage" id="hero-stage" aria-hidden="true"></div>' in html
+    assert '<span class="visually-hidden">炙彗JI器人</span><span class="title-chars" aria-hidden="true">' in html
+    assert '<div class="cmd-ribbon" aria-hidden="true">' in html
+    for key in ('guilds', 'users', 'latency', 'uptime'):
+        assert f'id="stat-{key}"' in html
+    for removed in ('hero-cmd', 'hero-avatar', 'hero-app-tag', 'hero-sky', 'hero-comet'):
+        assert removed not in html
+
+    css = open(_os.path.join(base, 'static', 'css', 'home.css'), encoding='utf-8').read()
+    reduced = css.split('@media (prefers-reduced-motion: reduce)', 1)[1].split('\n}\n', 1)[0]
+    for selector in ('.title-chars > span', '.cmd-ribbon-track', '.home-hero-status.is-online .status-dot::after'):
+        assert selector in reduced
+    assert '.motion-ok .reveal' in css
+
+    js = open(_os.path.join(base, 'static', 'js', 'home.js'), encoding='utf-8').read()
+    motion = js.split('// 4. 動態互動', 1)[1]
+    assert "if (!reduceMotion) {\n    document.documentElement.classList.add('motion-ok');" in motion
+    assert "(hover: hover) and (pointer: fine)" in motion
+    assert 'if (reduceMotion || from === to)' in js
+
+
+
+def test_home_has_no_repeated_status_sentence_or_docs_link():
+    """首頁不重複敘述：狀態數字正常顯示時隱藏說明句（只在讀取中、失敗或離線時出現）；
+    「看全部指令」只保留首屏按鈕一處。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    html = app.test_client().get('/').data.decode('utf-8')
+    assert html.count('href="/docs">看全部指令</a>') == 1
+    assert 'class="home-secondary" href="/docs"' in html
+    js = open(_os.path.join(base, 'static', 'js', 'home.js'), encoding='utf-8').read()
+    assert '正在服務' not in js
+    assert "setSentence(stats.connected ? '' : '機器人目前離線，連線恢復後這裡會自動更新。');" in js
+    assert 'sentenceEl.hidden = !text;' in js
+
+
+def test_all_pages_share_night_design_language():
+    """首頁以外的頁面（個人主頁除外）都套用與首頁相同的夜空設計語言：
+    body 加上 site-night、載入粉圓字體，並在各頁專屬樣式之後載入 night.css 以覆寫舊的玻璃擬態。"""
+    import re
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    tdir = _os.path.join(base, 'templates')
+    for name in ('docs', 'terms', 'privacy', 'commit', 'panel', 'support', 'login_error', 'profile_404', 'profile_prompt'):
+        html = open(_os.path.join(tdir, f'{name}.html'), encoding='utf-8').read()
+        assert re.search(r'<body class="site-night[" ]', html), name
+        assert 'family=Huninn' in html, name
+        sheets = re.findall(r"filename='css/([a-z.-]+\.css)'", html)
+        assert sheets[-1] == 'night.css', (name, sheets)
+    profile = open(_os.path.join(tdir, 'profile.html'), encoding='utf-8').read()
+    assert 'night.css' not in profile and 'site-night' not in profile
+
+    css = open(_os.path.join(base, 'static', 'css', 'night.css'), encoding='utf-8').read()
+    assert '.site-night .glass-ambient-backdrop {\n  display: none;' in css
+    assert '--night: #0e1320;' in css and '--night-amber: #f2a516;' in css
+    home = open(_os.path.join(base, 'static', 'css', 'home.css'), encoding='utf-8').read()
+    for token in ('#0e1320', '#151b2b', '#252e42', '#f2a516', '#8db4ff'):
+        assert token in home and token in css, token
+    # 夜空頁面的專屬樣式不再殘留舊的天藍色主色
+    for sheet in ('panel', 'index', 'docs', 'commit'):
+        text = open(_os.path.join(base, 'static', 'css', f'{sheet}.css'), encoding='utf-8').read().lower()
+        assert '#38bdf8' not in text and 'rgba(56, 189, 248' not in text, sheet
+
+
+def test_every_page_shares_topbar_width_and_footer():
+    """全站頂部導覽列與頁尾同寬（1040px）並左右切齊；頁尾只有 _site_footer.html 一份，
+    每頁都在 </body> 前引入，舊的置中頁尾與首頁專屬頁尾不再存在。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    tdir = _os.path.join(base, 'templates')
+    footer = open(_os.path.join(tdir, '_site_footer.html'), encoding='utf-8').read()
+    assert 'class="site-footer"' in footer and '© 2026 炙彗JI器人' in footer and 'nyanko.host' in footer
+    pages = ['index', 'docs', 'terms', 'privacy', 'commit', 'panel', 'support', 'login_error',
+             'profile', 'profile_404', 'profile_prompt']
+    for name in pages:
+        html = open(_os.path.join(tdir, f'{name}.html'), encoding='utf-8').read()
+        assert html.count("{% include '_site_footer.html' %}") == 1, name
+        tail = html.split("{% include '_site_footer.html' %}", 1)[1]
+        assert tail.strip().startswith('</body>'), name
+        for old in ('class="footer"', 'footer-line', 'home-footer', 'profile-footer'):
+            assert old not in html, (name, old)
+    common = open(_os.path.join(base, 'static', 'css', 'common.css'), encoding='utf-8').read()
+    topbar = common.split('.site-topbar {', 1)[1].split('}', 1)[0]
+    site_footer = common.split('.site-footer {', 1)[1].split('}', 1)[0]
+    assert 'max-width: 1040px;' in topbar and 'max-width: 1040px;' in site_footer
+    assert 'body:has(> .site-footer)' in common and 'margin: auto auto 0;' in site_footer
+    for page in app.test_client().get('/').data.decode('utf-8'), app.test_client().get('/docs').data.decode('utf-8'):
+        assert page.count('id="site-footer"') == 1
+
+
+
+def test_home_status_numbers_count_up_only_after_first_scroll_into_view():
+    """狀態區的數字（伺服器、成員、延遲、正常運行率與量條）等狀態區第一次捲進畫面才開始滾動；
+    偏好減少動態效果或不支援 IntersectionObserver 時直接顯示；「1 小時 16 分」這類文字不換行。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    js = open(_os.path.join(base, 'static', 'js', 'home.js'), encoding='utf-8').read()
+    assert "let statusSeen = reduceMotion || !statusSection || !('IntersectionObserver' in window);" in js
+    assert 'statusObserver.disconnect();' in js and 'pendingCounts.forEach((run) => run());' in js
+    count_to = js.split('function countTo(el, target) {', 1)[1].split('\n  }\n', 1)[0]
+    assert 'whenStatusSeen(el,' in count_to
+    set_uptime = js.split('function setUptime(key, raw) {', 1)[1].split('\n  }\n', 1)[0]
+    # 量條寬度跟著百分比逐格長滿（同一段動畫），不靠 CSS 過渡
+    assert 'whenStatusSeen(valueEl,' in set_uptime and "barEl.style.width = `${v}%`;" in set_uptime.split('whenStatusSeen', 1)[1]
+    assert 'if (onFrame) onFrame(value);' in js
+    css = open(_os.path.join(base, 'static', 'css', 'home.css'), encoding='utf-8').read()
+    assert 'transition' not in css.split('.uptime-bar-fill {', 1)[1].split('}', 1)[0]
+    # 「查看監控紀錄」在手機上不可在字中間斷行
+    assert 'white-space: nowrap;' in css.split('.home-note .home-link {', 1)[1].split('}', 1)[0]
+    assert 'white-space: nowrap;' in css.split('.live-num.is-text {', 1)[1].split('}', 1)[0]
