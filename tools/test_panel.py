@@ -4363,3 +4363,37 @@ def test_static_gzip_cache_covers_large_bundles_and_uptime_lock_released():
         ws._fetch_uptime_data_uncached = original_fetch
         ws._uptime_cache.clear()
         ws._uptime_cache.update(original_data)
+
+
+def test_bot_live_profile_fetch_failure_cooldown_skips_repeat_stall():
+    import types
+    import cogs.panel_bp as pbp
+    calls = {'n': 0}
+
+    def fake_run(coro, timeout=15):
+        calls['n'] += 1
+        coro.close()
+        raise TimeoutError('slow discord')
+
+    fake_bot = types.SimpleNamespace(
+        user=types.SimpleNamespace(id=42),
+        fetch_user=lambda *_: None,
+        loop=types.SimpleNamespace(is_running=lambda: True),
+        http=None,
+    )
+    original_run = pbp.run_coroutine_threadsafe
+    pbp.run_coroutine_threadsafe = fake_run
+    pbp._invalidate_bot_profile_cache()
+    try:
+        with app.app_context():
+            app.config['BOT'] = fake_bot
+            assert pbp._fetch_bot_live_profile_assets('1', None) == ({}, {})
+            assert pbp._fetch_bot_live_profile_assets('1', None) == ({}, {})
+            assert calls['n'] == 1, '冷卻期間不應再次同步等待 Discord REST'
+            pbp._invalidate_bot_profile_cache('1')
+            pbp._fetch_bot_live_profile_assets('1', None)
+            assert calls['n'] == 2, '儲存後清除快取應立即重新查詢'
+    finally:
+        pbp.run_coroutine_threadsafe = original_run
+        pbp._invalidate_bot_profile_cache()
+        app.config.pop('BOT', None)

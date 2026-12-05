@@ -1721,6 +1721,12 @@ _bot_global_profile_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _bot_guild_member_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _BOT_GLOBAL_CACHE_TTL = 60.0
 _BOT_GUILD_CACHE_TTL = 30.0
+# 即時檔案查詢失敗（逾時或 REST 錯誤）後的冷卻秒數：冷卻期間直接使用既有資料，
+# 避免 Discord 異常時每次開啟面板都同步卡住最長逾時秒數
+_BOT_LIVE_FETCH_FAIL_COOLDOWN = 20.0
+_BOT_LIVE_FETCH_TIMEOUT = 5.0
+_bot_live_fetch_fail_until: dict[str, float] = {}
+_bot_live_fetch_inflight: set[str] = set()
 
 
 def _invalidate_bot_profile_cache(guild_id: Optional[str] = None) -> None:
@@ -1728,10 +1734,13 @@ def _invalidate_bot_profile_cache(guild_id: Optional[str] = None) -> None:
     if guild_id is None:
         _bot_global_profile_cache.clear()
         _bot_guild_member_cache.clear()
+        _bot_live_fetch_fail_until.clear()
         return
     suffix = f':{guild_id}'
     for key in [k for k in _bot_guild_member_cache if k == str(guild_id) or k.endswith(suffix)]:
         _bot_guild_member_cache.pop(key, None)
+    for key in [k for k in _bot_live_fetch_fail_until if k == str(guild_id) or k.endswith(suffix)]:
+        _bot_live_fetch_fail_until.pop(key, None)
 
 
 def _normalize_style_dict(styles: Any) -> Optional[dict[str, Any]]:
@@ -1964,9 +1973,15 @@ def _fetch_bot_live_profile_assets(guild_id: str, guild_obj: Optional[discord.Gu
 
     cached_global = _bot_global_profile_cache.get(uid_key)
     global_data = cached_global[1] if (cached_global and (now - cached_global[0]) < _BOT_GLOBAL_CACHE_TTL) else None
+    stale_global = cached_global[1] if cached_global else None
 
     cached_member = _bot_guild_member_cache.get(member_key)
     member_data = cached_member[1] if (cached_member and (now - cached_member[0]) < _BOT_GUILD_CACHE_TTL) else None
+    stale_member = cached_member[1] if cached_member else None
+
+    # 近期查詢失敗或已有背景刷新進行中：直接回傳既有（可能過期）資料，不再同步等待
+    if now < _bot_live_fetch_fail_until.get(member_key, 0.0) or member_key in _bot_live_fetch_inflight:
+        return (global_data or stale_global or {}), (member_data or stale_member or {})
 
     need_global = global_data is None and callable(getattr(bot, 'fetch_user', None))
     http_obj = getattr(bot, 'http', None)
@@ -2039,18 +2054,46 @@ def _fetch_bot_live_profile_assets(guild_id: str, guild_obj: Optional[discord.Gu
 
             return g_res, m_res
 
+        def _store_results(fetched_g, fetched_m) -> None:
+            stamp = time.monotonic()
+            if fetched_g is not None:
+                _bot_global_profile_cache[uid_key] = (stamp, fetched_g)
+            if fetched_m is not None:
+                _bot_guild_member_cache[member_key] = (stamp, fetched_m)
+            if (need_global and fetched_g is None) or (need_member and fetched_m is None):
+                _bot_live_fetch_fail_until[member_key] = stamp + _BOT_LIVE_FETCH_FAIL_COOLDOWN
+            else:
+                _bot_live_fetch_fail_until.pop(member_key, None)
+
+        has_stale = (not need_global or stale_global is not None) and (not need_member or stale_member is not None)
+        if has_stale:
+            # Stale-While-Revalidate：已有過期快取時立即回傳，於 Bot 事件迴圈背景刷新
+            _bot_live_fetch_inflight.add(member_key)
+
+            def _on_done(fut) -> None:
+                _bot_live_fetch_inflight.discard(member_key)
+                try:
+                    _store_results(*fut.result())
+                except Exception:
+                    _bot_live_fetch_fail_until[member_key] = time.monotonic() + _BOT_LIVE_FETCH_FAIL_COOLDOWN
+
+            try:
+                asyncio.run_coroutine_threadsafe(_fetch_live_assets(), loop_obj).add_done_callback(_on_done)
+            except Exception:
+                _bot_live_fetch_inflight.discard(member_key)
+            return (global_data or stale_global or {}), (member_data or stale_member or {})
+
         try:
-            fetched_g, fetched_m = run_coroutine_threadsafe(_fetch_live_assets(), timeout=8)
+            fetched_g, fetched_m = run_coroutine_threadsafe(_fetch_live_assets(), timeout=_BOT_LIVE_FETCH_TIMEOUT)
+            _store_results(fetched_g, fetched_m)
             if fetched_g is not None:
                 global_data = fetched_g
-                _bot_global_profile_cache[uid_key] = (now, fetched_g)
             if fetched_m is not None:
                 member_data = fetched_m
-                _bot_guild_member_cache[member_key] = (now, fetched_m)
         except Exception:
-            pass
+            _bot_live_fetch_fail_until[member_key] = time.monotonic() + _BOT_LIVE_FETCH_FAIL_COOLDOWN
 
-    return (global_data or {}), (member_data or {})
+    return (global_data or stale_global or {}), (member_data or stale_member or {})
 
 
 def _serialize_bot_profile(
