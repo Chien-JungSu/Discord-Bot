@@ -5261,7 +5261,8 @@
 
   // ---------- 輔助工具函式 ----------
   function escapeHtml(str) {
-    if (!str) return '';
+    // 僅 null／undefined 視為空字串，數字 0 等假值仍須正常顯示
+    if (str === null || str === undefined) return '';
     return String(str)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
