@@ -100,6 +100,98 @@
     backdrop.addEventListener('touchmove', blockBackdropScroll, { passive: false });
   });
 
+  // ---------- 彈出視窗無障礙：開啟時移入焦點、Tab 焦點鎖定、關閉後還原焦點 ----------
+  // 以 MutationObserver 監看各 .modal-backdrop 的 display 變化，統一處理所有彈窗，
+  // 各彈窗原有的開關函式不需逐一修改；若開啟函式已自行聚焦，則不覆寫其焦點。
+  const MODAL_FOCUSABLE_SELECTOR = [
+    'a[href]',
+    'button:not([disabled])',
+    'input:not([disabled]):not([type="hidden"])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(', ');
+  const allModalBackdrops = Array.from(document.querySelectorAll('.modal-backdrop') || []);
+  const modalOpeners = new WeakMap();
+  const canObserveDom = typeof MutationObserver === 'function';
+
+  function isModalVisible(el) {
+    return !!el && el.style.display === 'flex';
+  }
+
+  function getModalFocusable(modal) {
+    return Array.from(modal.querySelectorAll(MODAL_FOCUSABLE_SELECTOR) || []).filter(
+      (el) => typeof el.getClientRects !== 'function' || el.getClientRects().length > 0
+    );
+  }
+
+  function getTopOpenModal() {
+    const opened = allModalBackdrops.filter(isModalVisible);
+    return opened.length ? opened[opened.length - 1] : null;
+  }
+
+  function focusModalInitial(modal) {
+    const items = getModalFocusable(modal);
+    // 優先聚焦第一個非「×」關閉按鈕的元素，讓使用者直接開始填寫或選擇
+    const target = items.find((el) => !el.classList.contains('btn-close-modal')) || items[0];
+    if (target) target.focus();
+  }
+
+  const modalA11yObserver = canObserveDom ? new MutationObserver((records) => {
+    records.forEach(({ target }) => {
+      const opened = isModalVisible(target);
+      if (opened && !target.dataset.a11yOpen) {
+        target.dataset.a11yOpen = '1';
+        const active = document.activeElement;
+        if (active && active !== document.body && !target.contains(active)) {
+          modalOpeners.set(target, active);
+        }
+        const schedule = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+        schedule(() => {
+          if (!isModalVisible(target) || target.contains(document.activeElement)) return;
+          focusModalInitial(target);
+        });
+      } else if (!opened && target.dataset.a11yOpen) {
+        delete target.dataset.a11yOpen;
+        const opener = modalOpeners.get(target);
+        modalOpeners.delete(target);
+        const active = document.activeElement;
+        const focusLost = !active || active === document.body || target.contains(active);
+        if (opener && opener.isConnected && focusLost && typeof opener.focus === 'function') {
+          opener.focus();
+        }
+      }
+    });
+  }) : null;
+  if (modalA11yObserver) {
+    allModalBackdrops.forEach((el) => {
+      modalA11yObserver.observe(el, { attributes: true, attributeFilter: ['style'] });
+    });
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const modal = getTopOpenModal();
+    if (!modal) return;
+    const items = getModalFocusable(modal);
+    if (items.length === 0) {
+      e.preventDefault();
+      return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (!modal.contains(document.activeElement)) {
+      e.preventDefault();
+      first.focus();
+    } else if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
+
   // ---------- 清除設定確認 Modal (Confirm Modal) ----------
   let currentConfirmCallback = null;
 
@@ -6027,6 +6119,11 @@
   const btnModalBlockClose = document.getElementById('modal-block-user-close');
   const btnModalBlockCancel = document.getElementById('modal-block-user-cancel');
   if (btnModalBlockClose) btnModalBlockClose.addEventListener('click', closeBlockUserConfirmModal);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isModalVisible(modalBlockConfirm)) {
+      closeBlockUserConfirmModal();
+    }
+  });
   if (btnModalBlockCancel) btnModalBlockCancel.addEventListener('click', closeBlockUserConfirmModal);
   if (modalBlockConfirm) {
     modalBlockConfirm.addEventListener('click', (e) => {

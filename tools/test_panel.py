@@ -4243,3 +4243,25 @@ def test_web_server_loads_dotenv_before_reading_secret_key():
     secret_pos = src.find("_configured_secret = ")
     assert 0 <= load_pos < secret_pos
     assert 'except UnicodeEncodeError' in src
+
+
+def test_panel_modals_have_dialog_semantics_and_focus_management():
+    import re
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    html = open(_os.path.join(base, 'templates', 'panel.html'), encoding='utf-8').read()
+    js = open(_os.path.join(base, 'static', 'js', 'panel.js'), encoding='utf-8').read()
+    backdrops = re.findall(r'<div id="([^"]+)" class="modal-backdrop"[^>]*>', html)
+    assert len(backdrops) >= 6, backdrops
+    for m in re.finditer(r'<div id="([^"]+)" class="modal-backdrop"([^>]*)>', html):
+        attrs = m.group(2)
+        assert re.search(r'role="(alert)?dialog"', attrs), m.group(1)
+        assert 'aria-modal="true"' in attrs, m.group(1)
+        label = re.search(r'aria-labelledby="([^"]+)"', attrs)
+        assert label and f'id="{label.group(1)}"' in html, m.group(1)
+    for m in re.finditer(r'<button[^>]*class="btn-close-modal"[^>]*>', html):
+        assert 'aria-label="關閉"' in m.group(0), m.group(0)
+    # 焦點移入、Tab 鎖定、關閉後還原焦點，且於無 MutationObserver 的環境下不拋錯
+    assert 'modalOpeners.set(target, active)' in js
+    assert "if (e.key !== 'Tab') return;" in js
+    assert "typeof MutationObserver === 'function'" in js
+    assert "e.key === 'Escape' && isModalVisible(modalBlockConfirm)" in js

@@ -1878,11 +1878,11 @@
 
     {% if guilds %}
     <!-- 自動回覆規則 新增/編輯 Modal 彈出視窗 -->
-    <div id="modal-auto-reply" class="modal-backdrop" style="display: none;" aria-hidden="true">
+    <div id="modal-auto-reply" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="modal-auto-reply-title" aria-hidden="true">
       <div class="modal-card">
         <div class="modal-header">
           <h3 id="modal-auto-reply-title">新增自動回覆規則</h3>
-          <button id="modal-auto-reply-close" class="btn-close-modal" type="button">&times;</button>
+          <button id="modal-auto-reply-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
         </div>
         <form id="form-modal-auto-reply" class="modal-body">
           <input type="hidden" id="modal-rule-id" value="" />
@@ -1993,11 +1993,11 @@
     </div>
 
     <!-- 新增成員警告 Modal 彈出視窗 -->
-    <div id="modal-manage-warn" class="modal-backdrop" style="display: none;" aria-hidden="true">
+    <div id="modal-manage-warn" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="modal-manage-warn-title" aria-hidden="true">
       <div class="modal-card">
         <div class="modal-header">
-          <h3>⚠️ 新增成員警告</h3>
-          <button id="modal-manage-warn-close" class="btn-close-modal" type="button">&times;</button>
+          <h3 id="modal-manage-warn-title">⚠️ 新增成員警告</h3>
+          <button id="modal-manage-warn-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
         </div>
         <form id="form-modal-manage-warn" class="modal-body" autocomplete="off">
           <div class="form-group">
@@ -2033,11 +2033,11 @@
     {% endif %}
 
     <!-- 清除設定確認 Modal 彈出視窗 -->
-    <div id="modal-confirm-clear" class="modal-backdrop" style="display: none;" aria-hidden="true">
+    <div id="modal-confirm-clear" class="modal-backdrop" style="display: none;" role="alertdialog" aria-modal="true" aria-labelledby="modal-confirm-title" aria-describedby="modal-confirm-message" aria-hidden="true">
       <div class="modal-card modal-confirm-card">
         <div class="modal-header">
           <h3 id="modal-confirm-title">⚠️ 確認清除設定</h3>
-          <button id="modal-confirm-close" class="btn-close-modal" type="button">&times;</button>
+          <button id="modal-confirm-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
         </div>
         <div class="modal-body">
           <p id="modal-confirm-message" class="confirm-message">
@@ -2097,10 +2097,10 @@
     </div>
 
     <!-- 封鎖使用者自訂確認 Modal 彈出視窗 -->
-    <div id="modal-block-user-confirm" class="modal-backdrop" style="display: none;" aria-hidden="true">
+    <div id="modal-block-user-confirm" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="modal-block-user-title" aria-hidden="true">
       <div class="modal-card modal-confirm-card" style="max-width: 480px; width: 92%;">
         <div class="modal-header">
-          <h3>⛔ 確認封鎖使用者</h3>
+          <h3 id="modal-block-user-title">⛔ 確認封鎖使用者</h3>
           <button id="modal-block-user-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
         </div>
         <form id="form-modal-block-user" class="modal-body" autocomplete="off">
