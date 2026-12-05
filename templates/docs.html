@@ -131,7 +131,7 @@
         <ul>
           <li><strong>/music_join</strong>：加入你所在的語音頻道。</li>
           <li><strong>/music_leave</strong>：離開語音頻道並清空佇列。</li>
-          <li><strong>/music_play</strong> <em>[query:&lt;關鍵字或網址&gt;] [playlist:&lt;歌單或6碼分享碼&gt;] [shuffle:&lt;True/False&gt;]</em>：播放歌曲或歌單，播放中則排入佇列。支援 YouTube／SoundCloud 與 YouTube 播放清單網址（<code>/playlist?list=</code>、<code>watch?v=...&amp;list=</code>、<code>youtu.be</code>，自動剔除已刪除／私人／直播串流影片，具備 yt-dlp 平坦解析備援）。<em>shuffle</em> 僅在開啟當下將整份歌單（含第一首）隨機排列，之後新增的歌曲排在佇列尾端。</li>
+          <li><strong>/music_play</strong> <em>[query:&lt;關鍵字或網址&gt;] [playlist:&lt;歌單或6碼分享碼&gt;] [shuffle:&lt;True/False&gt;]</em>：播放歌曲或歌單（個人歌單、官方歌單、伺服器公開歌單或 6 碼分享碼；官方歌單由 Bot 擁有者建立，所有使用者皆可播放，選單中排在個人歌單之後），播放中則排入佇列。支援 YouTube／SoundCloud 與 YouTube 播放清單網址（<code>/playlist?list=</code>、<code>watch?v=...&amp;list=</code>、<code>youtu.be</code>，自動剔除已刪除／私人／直播串流影片，具備 yt-dlp 平坦解析備援）。<em>shuffle</em> 僅在開啟當下將整份歌單（含第一首）隨機排列，之後新增的歌曲排在佇列尾端。</li>
           <li><strong>/music_play_next</strong> <em>query:&lt;關鍵字或網址&gt;</em>：插播到佇列最前面。</li>
           <li><strong>/music_queue</strong>：顯示播放中與接下來最多 10 首。</li>
           <li><strong>/music_queue_clear</strong>：清空佇列，不影響播放中的歌曲。</li>
