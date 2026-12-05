@@ -7,9 +7,13 @@
   <title>炙彗JI器人 - 控制面板授權提示</title>
   <link rel="icon" type="image/png"
     href="{{ url_for('static', filename='logo.png') }}" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Huninn&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.output.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/common.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/index.css') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/night.css') }}" />
   <style>
     .error-container {
       max-width: 720px;
@@ -83,7 +87,7 @@
   </style>
 </head>
 
-<body>
+<body class="site-night">
   {% include '_site_shell.html' %}
 
   <main>
@@ -139,6 +143,7 @@
     </div>
   </main>
   <script src="{{ url_for('static', filename='js/site-nav.js') }}"></script>
+  {% include '_site_footer.html' %}
 </body>
 
 </html>

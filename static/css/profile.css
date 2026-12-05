@@ -288,10 +288,6 @@ body:has(#mode-toggle) .profile-container {
   line-height: 1;
 }
 
-#profile-footer {
-  margin-top: 8px;
-}
-
 /* 液態玻璃連續分區背板層 (與網格畫布寬度精確對齊) */
 .grid-glass-backdrops {
   position: absolute;

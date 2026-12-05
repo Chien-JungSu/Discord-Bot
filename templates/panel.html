@@ -12,12 +12,16 @@
   <!-- 機器人名稱字體僅供「機器人檔案設定」的字體挑選與預覽使用，以非阻塞方式載入，不延遲首次繪製 -->
   <link href="https://fonts.googleapis.com/css2?family=Bangers&family=BioRhyme:wght@700&family=Cherry+Bomb+One&family=Chicle&family=Courier+Prime:wght@700&family=Grenze+Gotisch:wght@700&family=Modak&family=MuseoModerno:wght@700&family=Pirata+One&family=Pixelify+Sans:wght@700&family=Zilla+Slab:wght@700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <noscript><link href="https://fonts.googleapis.com/css2?family=Bangers&family=BioRhyme:wght@700&family=Cherry+Bomb+One&family=Chicle&family=Courier+Prime:wght@700&family=Grenze+Gotisch:wght@700&family=Modak&family=MuseoModerno:wght@700&family=Pirata+One&family=Pixelify+Sans:wght@700&family=Zilla+Slab:wght@700&display=swap" rel="stylesheet"></noscript>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Huninn&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/common.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/index.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/panel.css') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/night.css') }}" />
 </head>
 
-<body>
+<body class="site-night">
   {% set shell_is_bot_owner = is_owner %}
   {% set shell_logout_divider = true %}
   {% include '_site_shell.html' %}
@@ -2246,6 +2250,7 @@
 
   <script src="{{ url_for('static', filename='js/panel.js') }}" defer></script>
   <script src="{{ url_for('static', filename='js/site-nav.js') }}" defer></script>
+  {% include '_site_footer.html' %}
 </body>
 
 </html>

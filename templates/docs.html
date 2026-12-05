@@ -10,12 +10,16 @@
   <link rel="shortcut icon"
     href="{{ url_for('static', filename='logo.png') }}" />
 
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Huninn&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.output.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/common.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/docs.css') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/night.css') }}" />
 </head>
 
-<body data-specular=".docs-stack > .card">
+<body class="site-night" data-specular=".docs-stack > .card">
   {% include '_site_shell.html' %}
 
   <!-- 螢幕最左邊滑鼠感應熱區 (Edge Hotspot)：抵達螢幕最左側邊緣自動展開側邊欄 -->
@@ -262,10 +266,6 @@
       </article>
     </div>
 
-    <!-- 底部置中放置文字「© 2026 炙彗JI器人」（16sp） -->
-    <footer class="footer" id="home-footer">
-      <span class="footer-line">© 2026 炙彗JI器人</span>
-    </footer>
   </main>
 
   <!-- 底部靠右放置 arrow_upward 液態玻璃圖示按鈕（回到最頂端，56dp） -->
@@ -277,6 +277,7 @@
   </button>
 
   <script src="{{ url_for('static', filename='js/site-nav.js') }}"></script>
+  {% include '_site_footer.html' %}
 </body>
 
 </html>

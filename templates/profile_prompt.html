@@ -6,13 +6,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{{ title }} - 炙彗JI器人</title>
   <link rel="icon" type="image/png" href="{{ url_for('static', filename='logo.png') }}" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Huninn&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.output.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/common.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/index.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/state-card.css') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/night.css') }}" />
 </head>
 
-<body>
+<body class="site-night">
   {% include '_site_shell.html' %}
 
   <main>
@@ -51,6 +55,7 @@
     </section>
   </main>
   <script src="{{ url_for('static', filename='js/site-nav.js') }}"></script>
+  {% include '_site_footer.html' %}
 </body>
 
 </html>

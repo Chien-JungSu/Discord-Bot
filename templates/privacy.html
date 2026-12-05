@@ -10,12 +10,16 @@
   <link rel="shortcut icon"
     href="{{ url_for('static', filename='logo.png') }}" />
 
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Huninn&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.output.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/common.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/docs.css') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/night.css') }}" />
 </head>
 
-<body data-specular=".docs-stack > .card">
+<body class="site-night" data-specular=".docs-stack > .card">
   {% include '_site_shell.html' %}
 
   <main>
@@ -71,9 +75,6 @@
       </article>
     </div>
 
-    <footer class="footer" id="home-footer">
-      <span class="footer-line">© 2026 炙彗JI器人</span>
-    </footer>
   </main>
 
   <button class="fab-back-to-top" id="back-to-top" type="button" aria-label="回到最頂端" title="回到最頂端">
@@ -83,6 +84,7 @@
   </button>
 
   <script src="{{ url_for('static', filename='js/site-nav.js') }}"></script>
+  {% include '_site_footer.html' %}
 </body>
 
 </html>

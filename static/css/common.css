@@ -391,17 +391,54 @@ code:hover {
 }
 
 /* ---------- 頁尾 ---------- */
-.footer {
-  margin-top: 40px;
-  padding-bottom: 24px;
-  text-align: center;
-  color: var(--muted);
-  font-size: 16px;
-  line-height: 1.5;
+/* ---------- 全站共用頁尾（templates/_site_footer.html） ----------
+   body 改為直向 flex：內容較短的頁面（控制面板首頁、錯誤頁）頁尾也會貼在畫面最底端；
+   頁尾寬度與頂部導覽列相同（最寬 1040px），左右切齊 */
+body:has(> .site-footer) {
+  display: flex;
+  flex-direction: column;
 }
 
-.footer-line {
-  display: block;
+.site-footer {
+  width: 100%;
+  max-width: 1040px;
+  margin: auto auto 0;
+  padding-top: 48px;
+}
+
+.site-footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 24px;
+  /* 底部多留空間：捲到最底時，固定在右下角的「回到最頂端」按鈕不會蓋住頁尾文字 */
+  padding: 24px 0 64px;
+  border-top: 1px solid #252e42;
+  font-size: 0.88rem;
+  line-height: 1.6;
+  color: #939db1;
+}
+
+.site-footer a,
+.site-footer a:visited {
+  color: #8db4ff;
+  text-decoration: underline;
+  text-decoration-color: rgba(141, 180, 255, 0.4);
+  text-underline-offset: 0.22em;
+}
+
+.site-footer a:hover {
+  color: #b8cfff;
+  text-decoration-color: currentColor;
+}
+
+/* 手機版「回到最頂端」按鈕固定在右下角，頁尾改為置中直排，避免文字被按鈕蓋住 */
+@media (max-width: 640px) {
+  .site-footer-inner {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
 }
 
 /* ---------- 頂部純文字導覽連結 (取代厚重膠囊按鈕，避免手機端擠壓折行) ---------- */
@@ -544,6 +581,9 @@ code:hover {
   display: flex;
   align-items: center;
   gap: 12px;
+  /* 左側可收縮：空間不足時讓機器人名稱縮短，而不是把右側圖示與頭像擠出頂部列 */
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* 漢堡按鈕與 ☰ -> ✕ 動畫過渡 */
@@ -623,6 +663,7 @@ code:hover {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
   text-decoration: none;
   color: var(--text);
   white-space: nowrap;
@@ -647,13 +688,81 @@ code:hover {
   background-clip: text;
   -webkit-text-fill-color: transparent;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* 最右邊：登入連結或使用者狀態 */
+/* 最右邊：登入連結或使用者狀態（固定不收縮） */
 .topbar-right {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex: none;
+  margin-left: 8px;
+}
+
+/* 頂部列外部連結（官方支援群、GitHub）：圖示＋短字，窄螢幕只留圖示 */
+.topbar-ext-links {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.topbar-ext-link,
+.topbar-ext-link:visited {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: #cbd5e1;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.topbar-ext-link:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.topbar-ext-link svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+@media (max-width: 640px) {
+  .topbar-ext-text {
+    display: none;
+  }
+
+  .topbar-ext-link {
+    padding: 0 7px;
+  }
+
+  .topbar-left {
+    gap: 8px;
+  }
+
+  .topbar-brand {
+    gap: 8px;
+  }
+
+  .topbar-right {
+    gap: 6px;
+  }
+}
+
+/* 極窄螢幕：只留 Logo，名稱讓位給右側按鈕 */
+@media (max-width: 360px) {
+  .topbar-name {
+    display: none;
+  }
 }
 
 .topbar-login-btn,

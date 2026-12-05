@@ -1,0 +1,258 @@
+/* ==========================================================================
+   全站「夜空」設計語言（首頁以外的頁面）
+   與首頁 home.css 同一套視覺：深藍實色夜空底、頂部點陣、粉圓標題字、
+   實色卡片＋細邊框、游標聚光（藍紫光暈＋淡藍邊框）、琥珀色只給主要行動按鈕。
+   - 於各頁 <body class="site-night"> 啟用，並在各頁專屬樣式之後載入，以覆寫舊的玻璃擬態
+   - 個人主頁（profile.html）由使用者自訂主題，不套用本檔
+   ========================================================================== */
+
+.site-night {
+  --night: #0e1320;
+  --night-raised: #151b2b;
+  --night-overlay: #1b2236;
+  --night-line: #252e42;
+  --night-line-strong: #36415c;
+  --night-ink: #e8ecf4;
+  --night-body: #c3cad8;
+  --night-muted: #939db1;
+  --night-amber: #f2a516;
+  --night-amber-hover: #ffb92e;
+  --night-route: #8db4ff;
+  --night-route-hover: #b8cfff;
+  --night-blurple: #5865f2;
+  --night-display: "Huninn", "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif;
+  --night-text: "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", -apple-system, "Segoe UI", sans-serif;
+
+  /* 沿用既有變數名稱：各頁引用這些變數的樣式會自動換成夜空配色 */
+  --bg: var(--night);
+  --bg2: var(--night-raised);
+  --panel: var(--night-raised);
+  --panel-border: var(--night-line);
+  --primary: var(--night-route);
+  --text: var(--night-ink);
+  --muted: var(--night-muted);
+  --surface-canvas: var(--night);
+  --surface-raised: var(--night-raised);
+  --surface-overlay: var(--night-overlay);
+  --text-primary: var(--night-ink);
+  --text-secondary: var(--night-body);
+  --text-tertiary: var(--night-muted);
+  --border-subtle: #1e2638;
+  --border-default: var(--night-line);
+  --border-strong: var(--night-line-strong);
+  --border-focus: var(--night-route);
+
+  background: var(--night);
+  color: var(--night-ink);
+  font-family: var(--night-text);
+}
+
+/* 夜空底不需要流動光暈 */
+.site-night .glass-ambient-backdrop {
+  display: none;
+}
+
+/* 頂部點陣：與首頁首屏相同的點陣與藍紫光暈，往下漸隱 */
+.site-night::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 560px;
+  pointer-events: none;
+  background:
+    radial-gradient(640px 360px at 50% 0%, rgba(88, 101, 242, 0.16), transparent 70%),
+    radial-gradient(rgba(184, 207, 255, 0.13) 1px, transparent 1.6px) 0 0 / 26px 26px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 30%, transparent);
+  mask-image: linear-gradient(to bottom, #000 30%, transparent);
+}
+
+/* ---------- 文字 ---------- */
+.site-night a,
+.site-night a:visited {
+  color: var(--night-route);
+}
+
+.site-night a:hover {
+  color: var(--night-route-hover);
+}
+
+/* 頁面與區塊標題一律用粉圓，字重交給字體本身 */
+.site-night h1,
+.site-night h2,
+.site-night h3,
+.site-night .page-title,
+.site-night .docs-title {
+  font-family: var(--night-display);
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  color: var(--night-ink);
+  background: none;
+  -webkit-text-fill-color: currentColor;
+  text-shadow: none;
+}
+
+.site-night code {
+  background: rgba(88, 101, 242, 0.16);
+  border-color: transparent;
+  color: #c9cdfb;
+}
+
+/* ---------- 卡片與面板：實色底＋細邊框，不再模糊背景 ---------- */
+.site-night .card,
+.site-night .hero,
+.site-night .metric-box,
+.site-night .monitor-card,
+.site-night .stat-card,
+.site-night .unauth-card,
+.site-night .commit-card,
+.site-night .docs-sidebar,
+.site-night .panel-hub-card,
+.site-night .panel-sidebar,
+.site-night .panel-main,
+.site-night .server-select-card,
+.site-night .no-guilds-card,
+.site-night .owner-ai-guild-card,
+.site-night .ai-unauth-card {
+  background: var(--night-raised);
+  border: 1px solid var(--night-line);
+  box-shadow: 0 28px 56px -36px rgba(0, 0, 0, 0.9);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.site-night .panel-main::before {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* 浮在畫面上的層（下拉選單、提示、彈框、未儲存提示列）用再亮一階的底色 */
+.site-night .searchable-select-menu,
+.site-night .toast,
+.site-night .unsaved-changes-bar,
+.site-night .topbar-user-dropdown,
+.site-night .site-nav-drawer {
+  background: var(--night-overlay);
+  border-color: var(--night-line-strong);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.site-night .card:hover,
+.site-night .commit-card:hover,
+.site-night .monitor-card:hover,
+.site-night .panel-hub-card:hover,
+.site-night .server-select-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--night-line-strong);
+  box-shadow: 0 32px 60px -34px rgba(0, 0, 0, 0.95);
+}
+
+/* 游標聚光：與首頁功能卡片相同——內部藍紫光暈、邊框淡藍亮邊 */
+.site-night .card::before,
+.site-night .hero::before,
+.site-night .monitor-card::before,
+.site-night .commit-card::before {
+  background: radial-gradient(380px circle at var(--mouse-x, 50%) var(--mouse-y, 50%), rgba(88, 101, 242, 0.14), transparent 60%);
+}
+
+.site-night .card::after,
+.site-night .hero::after,
+.site-night .monitor-card::after,
+.site-night .commit-card::after {
+  background: radial-gradient(260px circle at var(--mouse-x, 50%) var(--mouse-y, 50%), rgba(184, 207, 255, 0.75), transparent 60%);
+}
+
+/* ---------- 按鈕：主要行動用琥珀色實心，次要用細邊框 ---------- */
+.site-night .btn {
+  border-radius: 14px;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  text-shadow: none;
+}
+
+.site-night .btn::after {
+  display: none;
+}
+
+.site-night .btn.primary,
+.site-night .btn.primary:visited {
+  background: var(--night-amber);
+  border: 1px solid transparent;
+  color: #1a1405;
+  box-shadow: 0 14px 32px -16px rgba(242, 165, 22, 0.8);
+}
+
+.site-night .btn.primary:hover {
+  background: var(--night-amber-hover);
+  border-color: transparent;
+  color: #1a1405;
+  box-shadow: 0 18px 36px -16px rgba(242, 165, 22, 0.9);
+  transform: translateY(-2px);
+}
+
+.site-night .btn.secondary,
+.site-night .btn.secondary:visited {
+  background: rgba(21, 27, 43, 0.8);
+  border: 1px solid var(--night-line);
+  color: var(--night-ink);
+  box-shadow: none;
+}
+
+.site-night .btn.secondary:hover {
+  background: var(--night-overlay);
+  border-color: rgba(141, 180, 255, 0.5);
+  color: var(--night-ink);
+  box-shadow: none;
+  transform: translateY(-2px);
+}
+
+.site-night .btn:active {
+  transform: translateY(0);
+  box-shadow: none;
+}
+
+/* 標籤膠囊：改成首頁指令標籤的藍紫色塊 */
+.site-night .tag {
+  background: rgba(88, 101, 242, 0.18);
+  border-color: transparent;
+  color: #c9cdfb;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* ---------- 表單：:where() 讓這裡只當預設值，各頁更具體的欄位樣式仍優先 ---------- */
+.site-night :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), select, textarea) {
+  background-color: var(--night);
+  border-color: var(--night-line);
+  color: var(--night-ink);
+}
+
+.site-night input:focus-visible,
+.site-night select:focus-visible,
+.site-night textarea:focus-visible {
+  border-color: var(--night-route);
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(141, 180, 255, 0.2);
+}
+
+.site-night a:focus-visible,
+.site-night button:focus-visible {
+  outline: 2px solid var(--night-route);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .site-night .card:hover,
+  .site-night .commit-card:hover,
+  .site-night .monitor-card:hover,
+  .site-night .panel-hub-card:hover,
+  .site-night .server-select-card:hover,
+  .site-night .btn.primary:hover,
+  .site-night .btn.secondary:hover {
+    transform: none;
+  }
+}

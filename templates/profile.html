@@ -90,11 +90,6 @@
     <span class="views-count-num">{{ "{:,}".format(view_stats.total_views | default(1)) }}</span>
   </div>
 
-  <!-- 著作權 footer (與首頁一致) -->
-  <div class="footer" id="profile-footer">
-      <span class="footer-line">© 2026 炙彗JI器人</span>
-  </div>
-
   <!-- 4. 底部懸浮純文字編輯工具欄 (僅當 is_owner == True 時輸出) -->
   {% if is_owner %}
   <nav class="editor-floating-bar" id="editor-bar">
@@ -511,6 +506,7 @@
 
   <!-- 核心 Profile 邏輯 -->
   <script src="{{ url_for('static', filename='js/profile.js') }}" defer></script>
+  {% include '_site_footer.html' %}
 </body>
 
 </html>
