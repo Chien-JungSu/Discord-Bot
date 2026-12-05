@@ -902,8 +902,7 @@ body:has(#mode-toggle) .profile-container {
 }
 
 .stat-val.val-streak,
-.stat-val.val-earn,
-.stat-val.val-ai {
+.stat-val.val-earn {
   color: var(--text-primary, #f8fafc);
 }
 
@@ -912,14 +911,6 @@ body:has(#mode-toggle) .profile-container {
   font-weight: 500;
   color: var(--text-tertiary, #b9c6db);
   margin-left: 3px;
-}
-
-.economy-footer-note {
-  font-size: 11.5px;
-  color: var(--muted, #b9c6db);
-  opacity: 0.6;
-  margin-top: 10px;
-  text-align: right;
 }
 
 /* --- 4.3 HackMD Markdown 自訂文字卡片 (text_card) --- */
@@ -960,23 +951,6 @@ body:has(#mode-toggle) .profile-container {
   border: 1px solid rgba(125, 211, 252, 0.25);
   padding: 2px 7px;
   border-radius: 4px;
-}
-
-.markdown-top-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.markdown-mode-badges {
-  display: inline-flex;
-  align-items: center;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
-  padding: 2px;
-  gap: 2px;
 }
 
 .md-view-btn {
@@ -1312,19 +1286,6 @@ body:has(#mode-toggle) .profile-container {
   overflow: visible !important;
 }
 
-.grid-stack:not(.is-editing) .social-embedded-markdown,
-.social-markdown-wrapper .social-embedded-markdown {
-  overflow-y: visible !important;
-  max-height: none !important;
-  height: auto !important;
-}
-
-.markdown-pane-container .markdown-live-preview {
-  overflow-y: visible !important;
-  max-height: none !important;
-  height: auto !important;
-}
-
 .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 {
   color: #ffffff;
   font-weight: 700;
@@ -1545,10 +1506,6 @@ body:has(#mode-toggle) .profile-container {
   padding-right: 140px;
 }
 
-.social-block-tag {
-  display: none !important;
-}
-
 /* 社群按鈕在區域內自由拖動樣式 */
 .is-editing .social-btn-wrap {
   cursor: grab;
@@ -1571,33 +1528,11 @@ body:has(#mode-toggle) .profile-container {
   box-shadow: 0 0 16px var(--theme-glow, rgba(125, 211, 252, 0.6));
 }
 
-.social-block-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .social-block-title {
   font-size: 1.05rem;
   font-weight: 700;
   color: #ffffff;
   margin: 0;
-}
-
-.social-block-tag {
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--theme-glow, #7dd3fc);
-  background: rgba(125, 211, 252, 0.1);
-  border: 1px solid rgba(125, 211, 252, 0.25);
-  padding: 1px 6px;
-  border-radius: 4px;
-}
-
-.social-block-quick-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .btn-sub-action {
@@ -1625,33 +1560,6 @@ body:has(#mode-toggle) .profile-container {
   flex-direction: column;
   gap: 6px;
   flex-shrink: 0;
-}
-
-.social-md-topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.social-md-badge {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  color: var(--theme-glow, #7dd3fc);
-  background: rgba(125, 211, 252, 0.12);
-  padding: 2px 6px;
-  border-radius: 4px;
-  border: 1px solid rgba(125, 211, 252, 0.25);
-}
-
-.social-md-view-switch {
-  display: inline-flex;
-  gap: 2px;
-  background: rgba(15, 23, 42, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 6px;
-  padding: 2px;
 }
 
 .social-md-mode-btn {
@@ -1696,31 +1604,6 @@ body:has(#mode-toggle) .profile-container {
   outline: none;
   border-color: var(--theme-glow, #7dd3fc);
   box-shadow: 0 0 10px rgba(125, 211, 252, 0.25);
-}
-
-.social-embedded-markdown {
-  font-size: 12px;
-  color: var(--muted, #cbd5e1);
-  line-height: 1.5;
-  padding: 6px 10px;
-  background: rgba(11, 16, 32, 0.45);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 8px;
-  flex-shrink: 0;
-  transition: background 0.2s ease, border-color 0.2s ease;
-}
-
-.social-embedded-markdown.social-md-preview-pane {
-  cursor: pointer;
-}
-
-.social-embedded-markdown.social-md-preview-pane:hover {
-  border-color: rgba(125, 211, 252, 0.45);
-  background: rgba(11, 16, 32, 0.65);
-}
-
-.social-embedded-markdown p {
-  margin: 0;
 }
 
 /* 社群按鈕容器 (支援按鈕自由拖曳擺放且嚴格防裁切，縮小留白緊密貼合) */
@@ -2762,91 +2645,10 @@ body.is-editing #action-btn-tour,
   filter: brightness(1.1);
 }
 
-.modal-btn-secondary {
-  background: rgba(125, 211, 252, 0.12);
-  color: var(--theme-glow, #7dd3fc);
-  border: 1px solid rgba(125, 211, 252, 0.35);
-}
-
-.modal-btn-secondary:hover {
-  background: rgba(125, 211, 252, 0.22);
-  border-color: var(--theme-glow, #7dd3fc);
-  color: #ffffff;
-}
-
-.edit-social-links-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 220px;
-  overflow-y: auto;
-  margin-top: 8px;
-  padding-right: 4px;
-}
-
-.edit-social-link-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 10px;
-  transition: all 0.15s ease;
-}
-
-.edit-social-link-item:hover {
-  background: rgba(255, 255, 255, 0.07);
-  border-color: rgba(255, 255, 255, 0.15);
-}
-
-.edit-link-icon {
-  width: 28px;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--theme-glow, #7dd3fc);
-  flex-shrink: 0;
-}
-
-.edit-link-meta {
-  flex: 1;
-  min-width: 0;
-}
-
-.edit-link-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 2px;
-}
-
 .edit-link-platform {
   font-size: 11px;
   font-weight: 700;
   color: #ffffff;
-}
-
-.edit-link-badge {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-weight: 600;
-}
-
-.edit-link-badge.badge-inline {
-  background: rgba(56, 189, 248, 0.18);
-  color: #7dd3fc;
-  border: 1px solid rgba(56, 189, 248, 0.3);
-}
-
-.edit-link-badge.badge-avatar {
-  background: rgba(168, 85, 247, 0.18);
-  color: #c084fc;
-  border: 1px solid rgba(168, 85, 247, 0.3);
 }
 
 .edit-link-username {
@@ -2890,13 +2692,6 @@ body.is-editing #action-btn-tour,
 .modal-palette-dialog {
   max-width: 860px;
   width: 95%;
-}
-
-.palette-modal-title-group .modal-subtitle {
-  font-size: 13px;
-  color: var(--muted, #b9c6db);
-  margin: 4px 0 0;
-  font-weight: 500;
 }
 
 .palette-modal-body {
@@ -3014,45 +2809,6 @@ body.is-editing #action-btn-tour,
   overflow: hidden;
 }
 
-.mini-social-wrap {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 100%;
-}
-
-.mini-social-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.mini-social-pill {
-  font-size: 8.5px;
-  color: var(--theme-glow, #7dd3fc);
-  font-weight: 700;
-}
-
-.mini-social-name {
-  font-size: 11px;
-  font-weight: 700;
-  color: #ffffff;
-}
-
-.mini-social-desc {
-  font-size: 9px;
-  color: var(--muted, #b9c6db);
-}
-
-.mini-social-btn {
-  font-size: 9px;
-  padding: 3px 8px;
-  background: rgba(255, 255, 255, 0.1);
-  border-radius: 5px;
-  color: #ffffff;
-  font-weight: 600;
-}
-
 .preview-media-card {
   background: linear-gradient(135deg, rgba(30, 41, 59, 0.9), rgba(15, 23, 42, 0.95));
   display: flex;
@@ -3072,34 +2828,6 @@ body.is-editing #action-btn-tour,
   font-size: 10.5px;
   font-weight: 700;
   color: #ffffff;
-}
-
-.mini-media-desc {
-  font-size: 8.5px;
-  color: var(--muted, #b9c6db);
-}
-
-.preview-divider-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-
-.mini-divider-line {
-  width: 85%;
-  height: 2px;
-  background: var(--theme-glow, #7dd3fc);
-  box-shadow: 0 0 10px var(--theme-glow, #7dd3fc);
-}
-
-.mini-divider-rotate-badge {
-  font-size: 9.5px;
-  color: var(--muted, #b9c6db);
-  background: rgba(255, 255, 255, 0.08);
-  padding: 2px 6px;
-  border-radius: 4px;
 }
 
 .mini-stats-grid {
@@ -3427,7 +3155,6 @@ body.profile-font-851 .profile-container .social-block-title,
 body.profile-font-851 .profile-container .social-btn-username,
 body.profile-font-851 .profile-container .social-avatar-name,
 body.profile-font-851 .profile-container .social-md-textarea,
-body.profile-font-851 .profile-container .social-embedded-markdown,
 body.profile-font-851 .profile-container .media-title,
 body.profile-font-851 .profile-container .media-caption,
 body.profile-font-851 .profile-container .economy-title,
@@ -3462,8 +3189,7 @@ body.profile-font-851 .profile-container .markdown-body pre code {
 body.profile-font-851 .profile-container .header-bio,
 body.profile-font-851 .profile-container .markdown-body,
 body.profile-font-851 .profile-container .markdown-textarea-input,
-body.profile-font-851 .profile-container .markdown-wysiwyg-editor,
-body.profile-font-851 .profile-container .social-embedded-markdown {
+body.profile-font-851 .profile-container .markdown-wysiwyg-editor {
   line-height: 1.7;
 }
 
@@ -4292,7 +4018,6 @@ body.is-md-editing-mobile #editor-bar {
   }
 }
 
-
 /* ==================== 統一卡片拖曳握把 (Drag Handle) ==================== */
 .card-drag-handle {
   position: absolute;
@@ -4341,17 +4066,12 @@ body.is-md-editing-mobile #editor-bar {
   opacity: 0.85;
 }
 
-.drag-handle-text {
-  letter-spacing: 0.5px;
-}
-
 /* 電腦版隱藏手機專用上下移動按鈕 */
 @media (min-width: 641px) {
   .btn-move-card {
     display: none !important;
   }
 }
-
 
 /* 統一拖曳握把：僅顯示精美圖示，杜絕文字重疊，強化高對比毛玻璃 */
 .card-drag-handle {
@@ -4406,7 +4126,6 @@ body.is-md-editing-mobile #editor-bar {
 .is-editing .economy-header {
   padding-left: 36px;
 }
-
 
 @media (max-width: 768px) {
   /* 手機版編輯與瀏覽時確保自適應展開，徹底杜絕文字或內容被裁切 */

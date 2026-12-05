@@ -4459,3 +4459,16 @@ def test_fonts_sri_shared_fab_and_commit_link():
     res = app.test_client().get('/commits')
     assert res.status_code == 200
     assert 'https://github.com/Chien-JungSu/Discord-Bot/commits/main' in res.data.decode('utf-8')
+
+
+def test_unused_css_rules_removed_but_library_classes_kept():
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    panel_css = open(_os.path.join(base, 'static', 'css', 'panel.css'), encoding='utf-8').read()
+    profile_css = open(_os.path.join(base, 'static', 'css', 'profile.css'), encoding='utf-8').read()
+    for sel in ('.panel-navbar', '.ai-pipeline-card', '.pipeline-step', '.auth-btn-visit'):
+        assert sel not in panel_css, sel
+    for sel in ('.mini-social-wrap', '.edit-social-link-item'):
+        assert sel not in profile_css, sel
+    # gridstack 於執行期才加上的類別不可誤刪
+    assert '.ui-resizable-handle' in profile_css and 'ui-draggable-dragging' in profile_css
+    assert panel_css.count('{') == panel_css.count('}')
