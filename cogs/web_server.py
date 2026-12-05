@@ -101,7 +101,7 @@ _STATIC_MTIME_TTL = 5.0
 # 靜態資源 Gzip 壓縮快取：{(path, mtime_v): compressed_bytes}
 # 限制最大筆數與單檔大小上限，滿時淘汰最舊項目，避免長期運行無限成長
 _STATIC_GZIP_CACHE_MAX_ENTRIES = 32
-_STATIC_GZIP_CACHE_MAX_FILE_BYTES = 256 * 1024  # 256 KiB：超過此大小略過常駐快取
+_STATIC_GZIP_CACHE_MAX_FILE_BYTES = 1024 * 1024  # 1 MiB：涵蓋 panel.js／profile.js（約 300 KB），避免每次請求重新壓縮
 _static_gzip_cache_lock = threading.Lock()
 _static_gzip_cache: OrderedDict[tuple[str, str], bytes] = OrderedDict()
 _COMPRESSIBLE_MIMETYPES = frozenset({
@@ -256,6 +256,7 @@ def _format_uptime_seconds(total_seconds: float) -> str:
 
 # ---------- UptimeRobot 監控資料快取（避免每次造訪首頁都同步阻塞與觸發速率限制） ----------
 _uptime_cache_lock = threading.Lock()
+_uptime_first_fetch_lock = threading.Lock()
 _uptime_cache: dict[str, Any] = {
     'timestamp': 0.0,
     'data': None,
@@ -385,14 +386,27 @@ def _fetch_uptime_data() -> dict[str, Any]:
                 threading.Thread(target=_refresh_uptime_cache_bg, daemon=True).start()
         return cached_data
 
-    # 首次請求（尚無快取）時同步查詢一次並寫入快取
-    with _uptime_cache_lock:
-        if _uptime_cache['data'] is not None:
-            return _uptime_cache['data']
+    # 首次請求（尚無快取）時同步查詢一次並寫入快取。
+    # 以獨立的首次查詢鎖讓同時湧入的請求只打一次外部 API；網路呼叫期間不持有快取鎖，
+    # 背景刷新與其他讀取快取的程式不會被最長 10 秒的逾時卡住。
+    with _uptime_first_fetch_lock:
+        cached_data = _uptime_cache['data']
+        if cached_data is not None:
+            return cached_data
         fresh = _fetch_uptime_data_uncached()
-        _uptime_cache['data'] = fresh
-        _uptime_cache['timestamp'] = time.monotonic()
-        return fresh
+        with _uptime_cache_lock:
+            if _uptime_cache['data'] is None:
+                _uptime_cache['data'] = fresh
+                _uptime_cache['timestamp'] = time.monotonic()
+            return _uptime_cache['data']
+
+
+def _warm_uptime_cache() -> None:
+    """伺服器啟動時於背景預先取得監控資料，讓第一位訪客不必等待外部 API。"""
+    try:
+        _fetch_uptime_data()
+    except Exception:
+        pass
 
 
 @app.route('/')
@@ -1153,6 +1167,7 @@ def run():
     綁定 0.0.0.0:20198 的部署方式不受影響）。
     """
     start_commits_sync_thread()
+    threading.Thread(target=_warm_uptime_cache, daemon=True).start()
     port = int(os.environ.get('PORT', 20198))
     try:
         web_threads = max(2, int(os.environ.get('WEB_THREADS', '4')))

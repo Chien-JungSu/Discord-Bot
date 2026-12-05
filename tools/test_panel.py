@@ -4337,3 +4337,29 @@ def test_escape_html_keeps_zero_and_owner_profile_ids_centralized():
             _os.environ.pop('PROFILE_OWNER_IDS', None)
         else:
             _os.environ['PROFILE_OWNER_IDS'] = old
+
+
+def test_static_gzip_cache_covers_large_bundles_and_uptime_lock_released():
+    import cogs.web_server as ws
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    for name in ('panel.js', 'profile.js'):
+        size = _os.path.getsize(_os.path.join(base, 'static', 'js', name))
+        assert size <= ws._STATIC_GZIP_CACHE_MAX_FILE_BYTES, name
+
+    seen = {}
+    original_fetch = ws._fetch_uptime_data_uncached
+    original_data = dict(ws._uptime_cache)
+
+    def fake_fetch():
+        seen['cache_lock_held'] = ws._uptime_cache_lock.locked()
+        return {'status': 'unconfigured', 'message': 'x'}
+
+    ws._fetch_uptime_data_uncached = fake_fetch
+    ws._uptime_cache.update({'data': None, 'timestamp': 0.0, 'refreshing': False})
+    try:
+        assert ws._fetch_uptime_data()['status'] == 'unconfigured'
+        assert seen['cache_lock_held'] is False
+    finally:
+        ws._fetch_uptime_data_uncached = original_fetch
+        ws._uptime_cache.clear()
+        ws._uptime_cache.update(original_data)
