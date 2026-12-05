@@ -22,6 +22,7 @@ from discord.ext import commands, tasks
 
 import cogs.database as _db_mod
 from cogs.sanitize import redact_secrets
+from utils.music_emojis import button_emoji, sync_music_emojis
 from utils.nodes import (
     LavalinkNodeConfig,
     compute_reconnect_backoff,
@@ -1292,7 +1293,7 @@ class MusicControlView(ui.LayoutView):
        - 操作者必須與 Bot 處於同一個語音頻道，否則以 ephemeral 訊息提示並拒絕。
        - 快進與倒退按鈕繼承點歌者專屬保護邏輯（_check_requester_control），並於直播時自動 disable。
     5. 統一更新邏輯（refresh_buttons）：
-       - 統一依 player 狀態設定每顆按鈕的 label / emoji / disabled，避免狀態邏輯散落各處。
+       - 統一依 player 狀態設定每顆按鈕的 emoji / style / disabled，避免狀態邏輯散落各處。
     """
 
     CUSTOM_ID_TOGGLE_PAUSE = "music:toggle_pause"
@@ -1315,82 +1316,72 @@ class MusicControlView(ui.LayoutView):
         super().__init__(timeout=None)
         self.cog = cog
 
-        # 按鈕實例建立
+        # 按鈕實例建立：只顯示專屬表情符號（music_btn_*），不放文字標籤
         self.btn_toggle = ui.Button(
-            label="暫停",
-            emoji="⏸️",
+            emoji=button_emoji("pause"),
             style=discord.ButtonStyle.primary,
             custom_id=self.CUSTOM_ID_TOGGLE_PAUSE,
         )
         self.btn_toggle.callback = self.toggle_pause
 
         self.btn_rewind = ui.Button(
-            label="-10s",
-            emoji="⏪",
+            emoji=button_emoji("rewind"),
             style=discord.ButtonStyle.secondary,
             custom_id=self.CUSTOM_ID_REWIND_10,
         )
         self.btn_rewind.callback = self.rewind_10
 
         self.btn_forward = ui.Button(
-            label="+10s",
-            emoji="⏩",
+            emoji=button_emoji("forward"),
             style=discord.ButtonStyle.secondary,
             custom_id=self.CUSTOM_ID_FORWARD_10,
         )
         self.btn_forward.callback = self.forward_10
 
         self.btn_skip = ui.Button(
-            label="切歌",
-            emoji="⏭️",
+            emoji=button_emoji("skip"),
             style=discord.ButtonStyle.secondary,
             custom_id=self.CUSTOM_ID_SKIP,
         )
         self.btn_skip.callback = self.skip
 
         self.btn_stop = ui.Button(
-            label="停止",
-            emoji="⏹️",
+            emoji=button_emoji("stop"),
             style=discord.ButtonStyle.danger,
             custom_id=self.CUSTOM_ID_STOP,
         )
         self.btn_stop.callback = self.stop
 
         self.btn_vol_down = ui.Button(
-            label="音量 −",
-            emoji="🔉",
+            emoji=button_emoji("vol_down"),
             style=discord.ButtonStyle.secondary,
             custom_id=self.CUSTOM_ID_VOL_DOWN,
         )
         self.btn_vol_down.callback = self.volume_down
 
         self.btn_vol_up = ui.Button(
-            label="音量 +",
-            emoji="🔊",
+            emoji=button_emoji("vol_up"),
             style=discord.ButtonStyle.secondary,
             custom_id=self.CUSTOM_ID_VOL_UP,
         )
         self.btn_vol_up.callback = self.volume_up
 
         self.btn_loop = ui.Button(
-            label="循環：關閉",
-            emoji="🔁",
+            emoji=button_emoji("loop"),
             style=discord.ButtonStyle.secondary,
             custom_id=self.CUSTOM_ID_LOOP,
         )
         self.btn_loop.callback = self.toggle_loop
 
         self.btn_shuffle = ui.Button(
-            label="隨機：關閉",
-            emoji="🔀",
+            emoji=button_emoji("shuffle"),
             style=discord.ButtonStyle.secondary,
             custom_id=self.CUSTOM_ID_SHUFFLE,
         )
         self.btn_shuffle.callback = self.toggle_shuffle
 
         self.btn_switch_node = ui.Button(
-            label="切換節點",
-            emoji="🔄",
+            emoji=button_emoji("switch_node"),
             style=discord.ButtonStyle.secondary,
             custom_id=self.CUSTOM_ID_SWITCH_NODE,
         )
@@ -1398,8 +1389,8 @@ class MusicControlView(ui.LayoutView):
 
         # 組裝成兩列 ActionRow：Row 1 (5 顆)，Row 2 (5 顆：音量 - / 音量 + / 循環 / 隨機 / 切換節點)
         self.row1 = ui.ActionRow(
-            self.btn_toggle,
             self.btn_rewind,
+            self.btn_toggle,
             self.btn_forward,
             self.btn_skip,
             self.btn_stop,
@@ -1422,35 +1413,39 @@ class MusicControlView(ui.LayoutView):
         self.refresh_buttons(player)
 
     def refresh_buttons(self, player: "wavelink_module.Player | None" = None):
-        """統一依據 player 播放狀態設定每顆按鈕的 label / emoji / disabled 狀態。
+        """統一依據 player 播放狀態設定每顆按鈕的 emoji / style / disabled 狀態（按鈕不含文字標籤）。
 
         - 沒有正在播放的曲目（或 player 為 None）：全部按鈕 disabled。
-        - 暫停中：切換按鈕顯示「繼續」、綠色；播放中：顯示「暫停」、藍色。
+        - 暫停中：切換按鈕顯示播放圖示、綠色；播放中：顯示暫停圖示、藍色。
         - 直播中或無法 Seek：快進／倒退按鈕 disabled。
         - 佇列沒有下一首：切歌按鈕 disabled。
         - 音量到 0% 時，「−」disabled；音量到 100% 時，「+」disabled。
-        - 循環按鈕：依 loop_mode（off / single / all）切換文字、圖示與按鈕顏色。
-        - 隨機按鈕：依 shuffle（開啟 / 關閉）切換文字、顏色。
+        - 循環按鈕：依 loop_mode（off / single / all）切換圖示與按鈕顏色。
+        - 隨機按鈕：依 shuffle（開啟 / 關閉）切換按鈕顏色。
         """
         has_current = player is not None and getattr(player, "current", None) is not None
         is_paused = bool(getattr(player, "paused", False)) if player else False
+
+        # 固定圖示按鈕：每次重繪都重新取用，專屬表情符號同步完成後舊面板也會換上
+        self.btn_rewind.emoji = button_emoji("rewind")
+        self.btn_forward.emoji = button_emoji("forward")
+        self.btn_skip.emoji = button_emoji("skip")
+        self.btn_stop.emoji = button_emoji("stop")
+        self.btn_vol_down.emoji = button_emoji("vol_down")
+        self.btn_vol_up.emoji = button_emoji("vol_up")
 
         # 狀態 1：沒有播放中的曲目或 player 不存在 -> 全部 disabled
         if not has_current:
             for item in self.walk_children():
                 if isinstance(item, ui.Button):
                     item.disabled = True
-            self.btn_toggle.label = "暫停"
-            self.btn_toggle.emoji = "⏸️"
+            self.btn_toggle.emoji = button_emoji("pause")
             self.btn_toggle.style = discord.ButtonStyle.secondary
-            self.btn_loop.label = "循環：關閉"
-            self.btn_loop.emoji = "🔁"
+            self.btn_loop.emoji = button_emoji("loop")
             self.btn_loop.style = discord.ButtonStyle.secondary
-            self.btn_shuffle.label = "隨機：關閉"
-            self.btn_shuffle.emoji = "🔀"
+            self.btn_shuffle.emoji = button_emoji("shuffle")
             self.btn_shuffle.style = discord.ButtonStyle.secondary
-            self.btn_switch_node.label = "切換節點"
-            self.btn_switch_node.emoji = "🔄"
+            self.btn_switch_node.emoji = button_emoji("switch_node")
             self.btn_switch_node.style = discord.ButtonStyle.secondary
             return
 
@@ -1467,12 +1462,10 @@ class MusicControlView(ui.LayoutView):
         # 暫停 / 繼續切換按鈕
         self.btn_toggle.disabled = False
         if is_paused:
-            self.btn_toggle.label = "繼續"
-            self.btn_toggle.emoji = "▶️"
+            self.btn_toggle.emoji = button_emoji("play")
             self.btn_toggle.style = discord.ButtonStyle.success
         else:
-            self.btn_toggle.label = "暫停"
-            self.btn_toggle.emoji = "⏸️"
+            self.btn_toggle.emoji = button_emoji("pause")
             self.btn_toggle.style = discord.ButtonStyle.primary
 
         # 倒退 / 快進按鈕：直播或不支援 Seek 則 disabled
@@ -1493,34 +1486,28 @@ class MusicControlView(ui.LayoutView):
         loop_mode = getattr(player, "loop_mode", "off")
         self.btn_loop.disabled = False
         if loop_mode == "single":
-            self.btn_loop.label = "循環：單曲"
-            self.btn_loop.emoji = "🔂"
+            self.btn_loop.emoji = button_emoji("loop_one")
             self.btn_loop.style = discord.ButtonStyle.primary
         elif loop_mode == "all":
-            self.btn_loop.label = "循環：佇列"
-            self.btn_loop.emoji = "🔁"
+            self.btn_loop.emoji = button_emoji("loop")
             self.btn_loop.style = discord.ButtonStyle.primary
         else:
-            self.btn_loop.label = "循環：關閉"
-            self.btn_loop.emoji = "🔁"
+            self.btn_loop.emoji = button_emoji("loop")
             self.btn_loop.style = discord.ButtonStyle.secondary
 
         # 隨機播放按鈕：依 shuffle（開啟 / 關閉）切換狀態
         is_shuffle = bool(getattr(player, "shuffle", False))
         self.btn_shuffle.disabled = False
         if is_shuffle:
-            self.btn_shuffle.label = "隨機：開啟"
-            self.btn_shuffle.emoji = "🔀"
+            self.btn_shuffle.emoji = button_emoji("shuffle")
             self.btn_shuffle.style = discord.ButtonStyle.primary
         else:
-            self.btn_shuffle.label = "隨機：關閉"
-            self.btn_shuffle.emoji = "🔀"
+            self.btn_shuffle.emoji = button_emoji("shuffle")
             self.btn_shuffle.style = discord.ButtonStyle.secondary
 
         # 切換節點按鈕：播放期間維持啟用，讓成員可即時切換備援節點
         self.btn_switch_node.disabled = False
-        self.btn_switch_node.label = "切換節點"
-        self.btn_switch_node.emoji = "🔄"
+        self.btn_switch_node.emoji = button_emoji("switch_node")
         self.btn_switch_node.style = discord.ButtonStyle.secondary
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -2750,6 +2737,8 @@ class Music(commands.Cog):
         # 第 6 週新增：啟動進度條定時更新背景迴圈
         if not self.progress_update_loop.is_running():
             self.progress_update_loop.start()
+        # 背景同步控制面板按鈕專屬表情符號（music_btn_*），失敗時按鈕自動退回 Unicode 圖示
+        asyncio.create_task(self._sync_button_emojis())
         if wavelink is None:
             print("⚠️ 尚未安裝 wavelink，Music Cog 的 /join /leave /play 將無法運作。"
                   "請先執行 pip install wavelink 並設定 Lavalink 節點。")
@@ -2769,6 +2758,15 @@ class Music(commands.Cog):
         asyncio.create_task(self._connect_all_nodes(configs))
         node_desc = ", ".join(f"{c.identifier} ({c.uri})" for c in configs)
         print(f"⏳ 已在背景開始連線 Lavalink 節點：{node_desc}（不會阻擋機器人其他功能啟動）")
+
+    async def _sync_button_emojis(self) -> None:
+        """上傳缺少的控制面板按鈕圖示為應用程式表情符號；只影響圖示顯示，不影響播放功能。"""
+        try:
+            await self.bot.wait_until_ready()
+            count = await sync_music_emojis(self.bot)
+            print(f"✅ 音樂控制面板專屬表情符號已就緒：{count} 個")
+        except Exception as e:
+            print(f"⚠️ 音樂控制面板表情符號同步失敗，改用 Unicode 圖示：{redact_secrets(str(e))}")
 
     async def _connect_all_nodes(self, configs: list[LavalinkNodeConfig] | None = None) -> None:
         """啟動時並發連線所有已設定的 Lavalink 節點；單一節點失敗不影響其他節點與 Bot 啟動。"""

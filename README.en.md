@@ -83,7 +83,8 @@ The five commands `/music_pause`, `/music_resume`, `/music_skip`, `/music_stop`,
 When a track begins playing (`on_wavelink_track_start`), the bot automatically sends an interactive multi-button control panel to the music text channel:
 
 - **6 Interactive Control Buttons**:
-  - `⏯ Pause/Resume`: A single toggle button displaying blue "Pause" during playback and green "Resume" when paused.
+  - Buttons show custom icons only, no text: on startup the bot uploads the icons in `static/emojis/music/` as application emojis named `music_btn_<action>` (e.g. `music_btn_pause`, `music_btn_loop_one`). Existing emojis with the same name are reused, and buttons fall back to Unicode emojis if the upload fails. Regenerate the icons with `python tools/gen_music_button_icons.py`.
+  - `⏯ Pause/Resume`: A single toggle button showing a blue pause icon during playback and a green play icon when paused.
   - `⏭ Skip`: Skip the current track to play the next one; automatically `disabled` when the queue is empty.
   - `⏹ Stop`: Stop playback and clear the queue (initiates a group vote).
   - `🔉 Volume −`: Decrease player volume by 10%; automatically `disabled` at 0%.
