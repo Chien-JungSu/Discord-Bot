@@ -16,7 +16,7 @@
 - **音訊與音樂串流**：`wavelink` 3.x + **Lavalink v4** 節點。
 - **Web 伺服器與 API**：`Flask` + `Jinja2` 模板引擎，以獨立背景執行緒（`threading.Thread`）運作，支援平台存活檢查（Health Check）。
 - **資料持久層**：`SQLite`（單一資料庫 `bot_database.db`），強制啟用 **WAL 模式（Write-Ahead Logging）**、`NORMAL` 同步與外鍵限制，並使用全域重入鎖（`threading.RLock`）保證執行緒安全。
-- **前端架構**：原生 JavaScript（Vanilla JS）+ CSS3 客製化深色玻璃擬態（Glassmorphism）設計系統。
+- **前端架構**：原生 JavaScript（Vanilla JS）+ CSS3 客製化「夜空」設計系統（深藍實色底、粉圓標題字、實色卡片與游標聚光）。
 - **外部分析與網路請求**：`aiohttp`、`requests`、Spotify Web API、交通部 TDX 公車 API、中央氣象署 CWA API、OpenRouter AI API、Google TTS (gTTS)。
 
 ---
@@ -75,12 +75,13 @@
 ├── utils/                      # 無狀態共用演算法與設定解析工具
 │   ├── bot_profile.py          # 伺服器機器人檔案設定：名稱字體、色彩轉換、圖片驗證與防 SSRF 下載
 │   ├── memory.py               # 執行期記憶體調優：低門檻 GC 與 malloc_trim 堆積歸還
+│   ├── music_emojis.py         # 音樂控制面板按鈕專屬表情符號（music_btn_*）：啟動同步上傳與 Unicode 備援
 │   └── nodes.py                # 雙 Lavalink 節點環境變數載入、pick_best_node() 與指數退避計算
 │
 ├── data/                       # 執行期資料（如個人主頁瀏覽紀錄 profile_views.csv）
 │
 ├── templates/                  # Flask Jinja2 前端網頁模板
-│   ├── index.html              # 官方首頁儀表板
+│   ├── index.html              # 官方首頁（獨立深色視覺 + 斜線指令實際操作示範）
 │   ├── panel.html              # 伺服器控制面板與個人設定專區
 │   ├── profile.html            # 個人公開主頁與個人資料編輯
 │   ├── profile_404.html        # 個人主頁不存在提示頁
@@ -91,18 +92,23 @@
 │   ├── login_error.html        # OAuth2 登入錯誤頁面
 │   ├── terms.html              # 服務條款
 │   ├── privacy.html            # 隱私權政策
-│   └── _site_shell.html        # 共用頂部導航與抽屜選單框架
+│   ├── _site_shell.html        # 共用頂部導航與抽屜選單框架
+│   └── _site_footer.html       # 共用頁尾（著作權與託管資訊，各頁於 </body> 前引入）
 │
 ├── static/                     # 前端靜態資源
 │   ├── css/
-│   │   ├── common.css          # 全站基礎樣式、Glassmorphism 變數、按鈕、下拉選單
+│   │   ├── common.css          # 全站基礎樣式、共用變數、頂部導覽列、下拉選單
+│   │   ├── night.css           # 全站夜空設計語言（首頁以外各頁最後載入，覆寫舊的玻璃擬態）
 │   │   ├── panel.css           # 控制面板專屬樣式（包含個人歌單編輯器）
 │   │   ├── profile.css         # 個人主頁專屬樣式
+│   │   ├── home.css            # 首頁專屬樣式（夜空設計語言的原型，見原則四）
 │   │   ├── index.css / docs.css / commit.css / state-card.css  # 各頁面專屬樣式
 │   │   ├── tailwind-input.css  # Tailwind 原始輸入檔
 │   │   └── tailwind.output.css # Tailwind 建置產物（勿手動修改，請執行 npm run build:css）
+│   ├── emojis/music/           # 音樂控制面板按鈕圖示 music_btn_<動作>.png（由 tools/gen_music_button_icons.py 產生）
 │   ├── fonts/                  # LaTeX 渲染與卡片用字型（STIX2、Unifont、文泉驛微米黑等）
 │   └── js/
+│       ├── home.js             # 首頁機器人狀態與斜線指令實際操作示範
 │       ├── panel.js            # 控制面板前端互動邏輯（AJAX、拖曳排序、彈框）
 │       ├── profile.js          # 個人主頁前端互動邏輯
 │       └── site-nav.js         # 全站導航與抽屜選單互動
@@ -114,6 +120,7 @@
     ├── test_music_search.py    # 音樂搜尋演算法（YouTube 優先 + Fallback）測試
     ├── test_music_lavalink.py  # Lavalink 連線診斷與自動重連測試
     ├── test_dual_nodes.py      # 雙 Lavalink 節點容錯、最佳節點選擇與故障轉移測試
+    ├── gen_music_button_icons.py # 產生音樂控制面板按鈕圖示 PNG（Pillow 繪製）
     ├── test_voice_reconnect_fix.py # 語音加入即退出（ChannelTimeoutException）修復驗證
     ├── test_ai_tools.py        # AI 工具呼叫、多輪 Function Calling 與權限防護測試
     ├── test_ai_latex_and_models.py # AI 模型拆分與 LaTeX 自動格式化測試
@@ -245,9 +252,17 @@
 3. **無損平滑遷移**：修改資料表時，必須確保舊版資料庫檔案能直接相容啟動（使用 `CREATE TABLE IF NOT EXISTS`、`PRAGMA table_info` 檢查欄位並動態 `ALTER TABLE ADD COLUMN`）。
 
 ### 原則四：前端 UI 與樣式設計規範
-1. **深色玻璃擬態（Glassmorphism）一致性**：
-   - 遵循 `static/css/common.css` 中的 CSS 變數（如 `--bg-dark`, `--glass-bg`, `--primary: #38bdf8`, `--radius: 18px`）。
+1. **全站「夜空」設計語言一致性**：
+   - 全站統一採用首頁的夜空視覺：深藍實色底 `#0e1320`、卡片 `#151b2b`＋`#252e42` 細邊框（不使用背景模糊）、標題用 justfont 粉圓（Huninn）、連結 `#8db4ff`、主要行動按鈕為琥珀色 `#f2a516`、標籤為 Discord 藍紫色塊，卡片以游標聚光（藍紫光暈＋淡藍亮邊）回應滑鼠。
+   - 首頁以外的頁面一律在 `<body>` 加上 `site-night`、載入粉圓字體，並在各頁專屬樣式**之後**載入 `static/css/night.css`；新增頁面或新元件時以 `night.css` 的 `--night-*` 變數為準，不得再引入天藍色 `#38bdf8` 主色或玻璃擬態背景模糊。
+   - **個人主頁（`templates/profile.html`）例外**：版面主題由使用者自訂，不套用 `night.css`。
+   - 全站頂部導覽列、內容區與頁尾同寬（最寬 1040px）並左右切齊；頁尾一律引入 `templates/_site_footer.html`（放在 `</body>` 前，由 `common.css` 推到頁面最底端），不得在個別頁面另寫頁尾或覆寫導覽列寬度。
    - 頂部導航下拉選單中的「按鈕」與「超連結」必須擁有完全相同的內距、字體、圓角與 Hover 樣式，禁止出現預設瀏覽器邊框或灰色突兀區塊。
+   - 首頁（`templates/index.html`）樣式集中於 `static/css/home.css`，變數限定在 `body.page-home` 範圍內；首頁不載入 `index.css`、`tailwind.output.css` 與 `night.css`。調整夜空配色時，`home.css` 與 `night.css` 的對應色票必須同步修改（`tools/test_panel.py` 會比對兩者）。
+   - 首頁英雄區的斜線指令示範（`static/js/home.js`）須依各指令在 Discord 的實際操作流程演出（指令選單、選項、表單、元件與回覆格式），指令名稱、說明或選項變動時必須同步更新示範（`tools/test_panel.py` 會比對兩者）；並且必須在 `prefers-reduced-motion` 時停止播放、只在示範視窗大半（60%）位於畫面內時播放，分頁隱藏或捲離畫面時就地凍結（前奏音檔一併暫停）、回來再接著跑，且模板內保留靜態對話供未啟用 JavaScript 時顯示。
+   - 音樂示範的前奏音檔放在 `static/audio/demo-intro.mp3`（需自行準備具合法授權的片段，不可從 YouTube 等平台擷取），演示到 /music_play 時嘗試播放約 10 秒；被瀏覽器的自動播放政策擋下或找不到音檔時一律靜默略過，不另外提供聲音開關或提示。
+   - 首頁的動態互動（標題逐字進場、游標點陣光暈、示範視窗捲動攤平、指令跑馬燈、即時數字滾動、區塊進場與聚光卡片）集中在 `home.js` 第 4 節與 `home.css`；偏好減少動態效果（`prefers-reduced-motion`）時必須全部停用並維持靜態版面，游標相關效果只在有滑鼠的裝置（`hover: hover` 且 `pointer: fine`）啟用，裝飾性元素一律加上 `aria-hidden="true"`。
+   - 「官方支援群」與「GitHub」連結放在頂部列，由 `_site_shell.html` 的 `shell_topbar_links` 參數控制，目前只有首頁開啟。
 2. **輸入框防干擾**：所有新增、編輯、搜尋表單的文字輸入框，必須加入 `autocomplete="off"`，避免瀏覽器歷史紀錄下拉框遮擋操作介面。
 3. **危險操作警戒樣式**：所有具備破壞性（刪除歌單、刪除規則、清空設定）的按鈕，必須具備 `.danger` 紅色警戒樣式，且點擊時必須彈出自訂二次確認彈框（Confirm Modal），禁止未確認直接刪除。
 4. **精簡文案原則**：Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的次要標籤與說明文字，讓版面配置本身說話。）
