@@ -14,7 +14,7 @@
     if (sessionExpiredNotified || !document.getElementById('topbar-user-btn')) return;
     sessionExpiredNotified = true;
     try {
-      showToast('⚠️ 登入狀態已逾時，即將導向重新登入...', 'warning', { persistent: true });
+      showToast('登入狀態已逾時，即將導向重新登入...', 'warning', { persistent: true });
     } catch (_) { /* Toast 容器不存在時略過 */ }
     const loc = window.location || {};
     const nextTarget = encodeURIComponent(`${loc.pathname || '/panel'}${loc.search || ''}${loc.hash || ''}`);
@@ -203,7 +203,7 @@
   }
 
   function showConfirmModal({
-    title = '⚠️ 確認操作',
+    title = '確認操作',
     message = '確定要執行此操作嗎？',
     confirmText = '確認',
     cancelText = '取消',
@@ -216,7 +216,7 @@
       }
       return;
     }
-    if (modalConfirmTitle) modalConfirmTitle.textContent = title;
+    if (modalConfirmTitle) modalConfirmTitle.textContent = stripStatusEmoji(title);
     if (modalConfirmMessage) modalConfirmMessage.textContent = message;
     if (modalConfirmOk) {
       if (variant === 'primary') {
@@ -257,9 +257,21 @@
     });
   }
 
-  // 移除訊息開頭既有的狀態 emoji（✅ / ❌ / ⚠️ 等），避免與 Toast 圖示重複
+  // 移除訊息開頭的 emoji（後端訊息常以 ✅ / ❌ / ⚠️ 開頭），改由 SVG 圖示呈現狀態，避免重複
   function stripStatusEmoji(message) {
-    return String(message ?? '').replace(/^\s*(?:[✅❌✔️✖️⚠️❎☑️]|\uFE0F)+\s*/u, '');
+    return String(message ?? '').replace(/^\s*(?:\p{Extended_Pictographic}|\uFE0F|\u200D)+\s*/u, '');
+  }
+
+  // 控制面板 SVG 圖示：引用 templates/_panel_icons.html 的 <symbol id="i-名稱">，顏色跟隨文字（currentColor）
+  function uiIcon(name, extraClass = '') {
+    const cls = extraClass ? `ui-icon ${extraClass}` : 'ui-icon';
+    return `<svg class="${cls}" aria-hidden="true" focusable="false"><use href="#i-${name}"></use></svg>`;
+  }
+
+  // 以「圖示＋文字」設定元素內容（文字一律跳脫）
+  function setIconLabel(el, name, text) {
+    if (!el) return;
+    el.innerHTML = `${uiIcon(name)}<span>${escapeHtmlText(text)}</span>`;
   }
 
   // ---------- Toast 提示通知函式 ----------
@@ -280,10 +292,12 @@
       iconEl.className = 'loading-spinner loading-spinner-sm';
       iconEl.setAttribute('aria-hidden', 'true');
     } else {
-      iconEl.textContent =
-        resolvedType === 'success' ? '✅' :
-        resolvedType === 'warning' ? '⚠️' :
-        resolvedType === 'info' ? 'ℹ️' : '❌';
+      iconEl.className = 'toast-icon';
+      iconEl.innerHTML = uiIcon(
+        resolvedType === 'success' ? 'check-circle' :
+        resolvedType === 'warning' ? 'alert' :
+        resolvedType === 'info' ? 'info' : 'x-circle'
+      );
     }
 
     const msgEl = document.createElement('span');
@@ -671,7 +685,7 @@
     if (botInviteBanner) botInviteBanner.style.display = 'none';
 
     setBackButtonLabel('返回控制面板');
-    if (activeServerDisplay) activeServerDisplay.textContent = '👑 炙彗JI器人 (管理員設定)';
+    setIconLabel(activeServerDisplay, 'crown', '炙彗JI器人 (管理員設定)');
     if (activeServerIdDisplay) activeServerIdDisplay.textContent = '系統管理專區';
 
     switchTab('tab-owner', { updateUrl: false });
@@ -695,7 +709,7 @@
     if (botInviteBanner) botInviteBanner.style.display = 'none';
 
     setBackButtonLabel('返回控制面板');
-    if (activeServerDisplay) activeServerDisplay.textContent = '👤 個人設定';
+    setIconLabel(activeServerDisplay, 'user', '個人設定');
     if (activeServerIdDisplay) activeServerIdDisplay.textContent = '個人檔案與音樂歌單';
 
     personalSubtabBtns.forEach((btn) => {
@@ -1427,7 +1441,7 @@
     btnClearWelcome.addEventListener('click', () => {
       if (!currentGuildId) return;
       showConfirmModal({
-        title: '⚠️ 確認清除歡迎設定',
+        title: '確認清除歡迎設定',
         message: '確定要清除此伺服器的「歡迎訊息與身分組」設定嗎？清除後新進成員將不會收到歡迎訊息與自動身分組，此操作無法復原。',
         confirmText: '確認清除',
         cancelText: '取消',
@@ -1500,7 +1514,7 @@
     btnClearMusic.addEventListener('click', () => {
       if (!currentGuildId) return;
       showConfirmModal({
-        title: '⚠️ 確認清除音樂點歌設定',
+        title: '確認清除音樂點歌設定',
         message: '確定要解除此伺服器的「專屬點歌頻道」綁定嗎？清除後所有文字頻道皆可使用點歌指令。',
         confirmText: '確認清除',
         cancelText: '取消',
@@ -1608,7 +1622,7 @@
         return;
       }
       showConfirmModal({
-        title: '⚠️ 確認重設 AI 設定',
+        title: '確認重設 AI 設定',
         message: '確定要將此伺服器的「AI 智慧助手與人設」還原為系統預設值嗎？自訂的人設指令將會被清除。',
         confirmText: '確認重設',
         cancelText: '取消',
@@ -1653,18 +1667,18 @@
 
     const badges = [];
     if (msgCfg.enabled) {
-      badges.push('<span class="rule-status-badge active">🟢 啟用中</span>');
+      badges.push(`<span class="rule-status-badge active">${uiIcon('dot')}啟用中</span>`);
     } else {
-      badges.push('<span class="rule-status-badge paused">⏸️ 已停用</span>');
+      badges.push(`<span class="rule-status-badge paused">${uiIcon('pause')}已停用</span>`);
     }
 
     if (msgCfg.log_channel_id) {
       if (msgCfg.channel_exists === false) {
-        badges.push('<span class="rule-status-badge paused">⚠️ 頻道不存在</span>');
+        badges.push(`<span class="rule-status-badge paused">${uiIcon('alert')}頻道不存在</span>`);
       } else if (msgCfg.everyone_visible === false) {
-        badges.push('<span class="rule-scope-badge">🔒 僅管理員可見</span>');
+        badges.push(`<span class="rule-scope-badge">${uiIcon('lock')}僅管理員可見</span>`);
       } else if (msgCfg.everyone_visible === true) {
-        badges.push('<span class="rule-scope-badge">🔓 一般成員可見</span>');
+        badges.push(`<span class="rule-scope-badge">${uiIcon('unlock')}一般成員可見</span>`);
       }
     }
     container.innerHTML = badges.join('');
@@ -1749,7 +1763,7 @@
         const uid = btn.getAttribute('data-user-id');
         const uname = btn.getAttribute('data-user-name') || uid;
         showConfirmModal({
-          title: '⚠️ 確認刪除警告紀錄',
+          title: '確認刪除警告紀錄',
           message: `確定要刪除「${uname}」的警告 #${wid} 嗎？此操作無法復原。`,
           confirmText: '確認刪除',
           cancelText: '取消',
@@ -1831,7 +1845,7 @@
     btnClearManageMsg.addEventListener('click', () => {
       if (!currentGuildId) return;
       showConfirmModal({
-        title: '⚠️ 確認停用訊息紀錄',
+        title: '確認停用訊息紀錄',
         message: '確定要停用此伺服器的訊息修改與刪除紀錄嗎？原有紀錄頻道與歷史訊息將被保留。',
         confirmText: '確認停用',
         cancelText: '取消',
@@ -1947,7 +1961,7 @@
       const memberObj = currentMembers.find((m) => String(m.id) === uid);
       const memberLabel = memberObj ? (memberObj.name || memberObj.username || uid) : uid;
       showConfirmModal({
-        title: '⚠️ 確認清空成員警告',
+        title: '確認清空成員警告',
         message: `確定要永久清空「${memberLabel}」在本伺服器的全部警告紀錄嗎？此操作無法復原。`,
         confirmText: '確認清空',
         cancelText: '取消',
@@ -2416,9 +2430,9 @@
     if (!container) return;
     const badges = [];
     if (cfg.bot_in_guild === false) {
-      badges.push('<span class="rr-meta-pill bp-warn-pill">⚠️ 機器人尚未加入此伺服器</span>');
+      badges.push(`<span class="rr-meta-pill bp-warn-pill">${uiIcon('alert')}機器人尚未加入此伺服器</span>`);
     } else if (cfg.can_change_nick === false) {
-      badges.push('<span class="rr-meta-pill bp-warn-pill">⚠️ 缺少「更改暱稱」權限</span>');
+      badges.push(`<span class="rr-meta-pill bp-warn-pill">${uiIcon('alert')}缺少「更改暱稱」權限</span>`);
     }
     container.innerHTML = badges.join('');
   }
@@ -3131,7 +3145,7 @@
     btnResetBotProfile.addEventListener('click', () => {
       if (!currentGuildId) return;
       showConfirmModal({
-        title: '⚠️ 確認重設機器人檔案',
+        title: '確認重設機器人檔案',
         message: '確定要重設機器人在本伺服器的暱稱、字體、名稱顏色、伺服器頭像與橫幅嗎？此操作將立即同步至 Discord。',
         confirmText: '確認重設',
         cancelText: '取消',
@@ -3196,7 +3210,7 @@
       const item = document.createElement('div');
       item.className = 'reply-block-item';
       const removeBtnHtml = ruleDraftReplies.length > 1
-        ? `<button type="button" class="btn-remove-reply-block" data-idx="${idx}">✕ 移除</button>`
+        ? `<button type="button" class="btn-remove-reply-block" data-idx="${idx}">${uiIcon('x')}移除</button>`
         : '';
 
       item.innerHTML = `
@@ -3227,7 +3241,7 @@
           ? `「${previewRaw.length > 36 ? `${previewRaw.slice(0, 36)}…` : previewRaw}」`
           : '（空白回覆區塊）';
         showConfirmModal({
-          title: '🗑️ 確認移除回覆區塊',
+          title: '確認移除回覆區塊',
           message: `確定要移除第 #${idx + 1} 則回覆區塊${previewText}嗎？移除後需點擊「儲存規則」才會套用變更。`,
           confirmText: '確認移除',
           cancelText: '取消',
@@ -3292,31 +3306,31 @@
       }
 
       const statusBadge = r.is_paused
-        ? '<span class="rule-status-badge paused">⏸️ 已暫停</span>'
-        : '<span class="rule-status-badge active">● 啟用中</span>';
+        ? `<span class="rule-status-badge paused">${uiIcon('pause')}已暫停</span>`
+        : `<span class="rule-status-badge active">${uiIcon('dot')}啟用中</span>`;
 
       card.innerHTML = `
         <div class="rule-card-header">
           <div class="rule-card-title-group">
             <span class="rule-title">${escapeHtml(r.name || '未命名規則')}</span>
             ${statusBadge}
-            <span class="rule-scope-badge">📍 ${escapeHtml(channelName)}</span>
+            <span class="rule-scope-badge">${uiIcon('pin')}${escapeHtml(channelName)}</span>
           </div>
           <div class="rule-actions-row">
-            <button class="btn-icon-action btn-edit-rule" data-id="${r.id}" type="button">✏️ 編輯</button>
-            <button class="btn-icon-action btn-toggle-rule" data-id="${r.id}" type="button">${r.is_paused ? '▶️ 啟用' : '⏸️ 暫停'}</button>
-            <button class="btn-icon-action delete btn-del-rule" data-id="${r.id}" type="button">🗑️ 刪除</button>
+            <button class="btn-icon-action btn-edit-rule" data-id="${r.id}" type="button">${uiIcon('pencil')}編輯</button>
+            <button class="btn-icon-action btn-toggle-rule" data-id="${r.id}" type="button">${r.is_paused ? `${uiIcon('play')}啟用` : `${uiIcon('pause')}暫停`}</button>
+            <button class="btn-icon-action delete btn-del-rule" data-id="${r.id}" type="button">${uiIcon('trash')}刪除</button>
           </div>
         </div>
         <div class="rule-card-body">
           <div class="rule-section-block">
-            <span class="rule-section-label">🔑 觸發關鍵字（符合任一即觸發）</span>
+            <span class="rule-section-label">${uiIcon('key')}觸發關鍵字（符合任一即觸發）</span>
             <div class="rule-keywords-row">
               ${keywordsHtml}
             </div>
           </div>
           <div class="rule-section-block">
-            <span class="rule-section-label">💬 自動回覆內容${repliesList.length > 1 ? `（共 ${repliesList.length} 則隨機回覆）` : ''}</span>
+            <span class="rule-section-label">${uiIcon('message')}自動回覆內容${repliesList.length > 1 ? `（共 ${repliesList.length} 則隨機回覆）` : ''}</span>
             <div class="rule-replies-list">${repliesHtml}</div>
           </div>
         </div>
@@ -3456,7 +3470,7 @@
     const ruleTitle = rule && rule.name ? `「${rule.name}」` : '這條';
 
     showConfirmModal({
-      title: '⚠️ 確認刪除自動回覆規則',
+      title: '確認刪除自動回覆規則',
       message: `確定要刪除${ruleTitle}自動回覆規則嗎？刪除後將無法復原。`,
       confirmText: '確認刪除',
       cancelText: '取消',
@@ -3534,7 +3548,7 @@
           return `
             <div class="rr-pair-item">
               ${renderEmojiHtml(p.emoji)}
-              <span class="rr-pair-arrow">→</span>
+              <span class="rr-pair-arrow">${uiIcon('arrow-right')}</span>
               <span class="rr-role-badge" style="color: ${roleColor};">
                 <span class="rr-role-dot" style="background: ${roleColor};"></span>
                 <span class="rr-role-text">@ ${escapeHtml(roleName)}</span>
@@ -3545,25 +3559,25 @@
         .join('');
 
       const strictBadge = msg.strict
-        ? '<span class="rr-meta-pill strict-on">🛡️ 僅限有效表符：開啟</span>'
-        : '<span class="rr-meta-pill strict-off">🔓 僅限有效表符：關閉</span>';
+        ? `<span class="rr-meta-pill strict-on">${uiIcon('shield')}僅限有效表符：開啟</span>`
+        : `<span class="rr-meta-pill strict-off">${uiIcon('unlock')}僅限有效表符：關閉</span>`;
 
       const jumpLinkHtml = jumpUrl
-        ? `<a href="${jumpUrl}" target="_blank" rel="noopener noreferrer" class="rr-meta-pill" style="text-decoration: none; color: #93c5fd;">🔗 前往訊息</a>`
+        ? `<a href="${jumpUrl}" target="_blank" rel="noopener noreferrer" class="rr-meta-pill" style="text-decoration: none; color: #93c5fd;">${uiIcon('link')}前往訊息</a>`
         : '';
 
       card.innerHTML = `
         <div class="rr-card-header">
           <div class="rr-meta-group">
-            <span class="rr-meta-pill">📢 <strong>${escapeHtml(channelLabel)}</strong></span>
-            <span class="rr-meta-pill">📨 訊息 ID：<code>${escapeHtml(msgId)}</code></span>
+            <span class="rr-meta-pill">${uiIcon('megaphone')}<strong>${escapeHtml(channelLabel)}</strong></span>
+            <span class="rr-meta-pill">${uiIcon('mail')}訊息 ID：<code>${escapeHtml(msgId)}</code></span>
             ${strictBadge}
             ${jumpLinkHtml}
           </div>
           <div class="rr-actions-row">
-            <button class="btn-icon-action btn-edit-rr" data-msg-id="${escapeHtml(msgId)}" type="button">✏️ 編輯配置</button>
-            <button class="btn-icon-action btn-toggle-rr-strict" data-msg-id="${escapeHtml(msgId)}" type="button">${msg.strict ? '🔓 關閉限制' : '🛡️ 開啟限制'}</button>
-            <button class="btn-icon-action delete btn-del-rr" data-msg-id="${escapeHtml(msgId)}" type="button">🗑️ 刪除訊息</button>
+            <button class="btn-icon-action btn-edit-rr" data-msg-id="${escapeHtml(msgId)}" type="button">${uiIcon('pencil')}編輯配置</button>
+            <button class="btn-icon-action btn-toggle-rr-strict" data-msg-id="${escapeHtml(msgId)}" type="button">${msg.strict ? `${uiIcon('unlock')}關閉限制` : `${uiIcon('shield')}開啟限制`}</button>
+            <button class="btn-icon-action delete btn-del-rr" data-msg-id="${escapeHtml(msgId)}" type="button">${uiIcon('trash')}刪除訊息</button>
           </div>
         </div>
         <div class="rr-pairs-grid">
@@ -3665,14 +3679,14 @@
         <div class="rr-editor-emoji-cell">
           ${renderEmojiHtml(pair.emoji)}
         </div>
-        <span class="rr-pair-arrow">→</span>
+        <span class="rr-pair-arrow">${uiIcon('arrow-right')}</span>
         <div class="rr-editor-role-select">
           <select class="form-control rr-draft-role-select" data-idx="${idx}">
             ${fallbackOption}
             ${roleOptionsHtml}
           </select>
         </div>
-        <button type="button" class="btn-icon-action danger delete btn-rr-remove-pair" data-idx="${idx}">✕ 移除</button>
+        <button type="button" class="btn-icon-action danger delete btn-rr-remove-pair" data-idx="${idx}">${uiIcon('x')}移除</button>
       `;
       modalRrPairsList.appendChild(row);
     });
@@ -3694,7 +3708,7 @@
         const roleObj = currentRoles.find((r) => String(r.id) === String(pair.role_id));
         const roleLabel = roleObj ? `@${roleObj.name}` : `身分組 ID: ${pair.role_id || '未知'}`;
         showConfirmModal({
-          title: '🗑️ 確認移除表符身分組配對',
+          title: '確認移除表符身分組配對',
           message: `確定要移除此組配對（${roleLabel}）嗎？移除後點擊儲存即會套用變更。`,
           confirmText: '確認移除',
           cancelText: '取消',
@@ -3801,7 +3815,7 @@
   function openCreateReactionRoleModal() {
     if (!modalReactionRole || !currentGuildId) return;
 
-    if (modalRrTitle) modalRrTitle.textContent = '➕ 新增表符身分組訊息';
+    if (modalRrTitle) modalRrTitle.textContent = '新增表符身分組訊息';
     if (modalRrMessageId) modalRrMessageId.value = '';
     if (modalRrMetaInfo) {
       modalRrMetaInfo.style.display = 'none';
@@ -3840,7 +3854,7 @@
     const channelObj = currentChannels.find((c) => String(c.id) === chanId);
     const channelLabel = channelObj ? `# ${channelObj.name}` : (chanId ? `頻道 ID: ${chanId}` : '未知頻道');
 
-    if (modalRrTitle) modalRrTitle.textContent = '✏️ 編輯表符身分組配置';
+    if (modalRrTitle) modalRrTitle.textContent = '編輯表符身分組配置';
     if (modalRrMessageId) modalRrMessageId.value = String(msg.message_id);
     if (modalRrChannelGroup) modalRrChannelGroup.style.display = 'none';
     if (modalRrStrict) modalRrStrict.checked = Boolean(msg.strict);
@@ -3852,8 +3866,8 @@
     if (modalRrMetaInfo) {
       modalRrMetaInfo.style.display = 'flex';
       modalRrMetaInfo.innerHTML = `
-        <span class="rr-meta-pill">📢 頻道：<strong>${escapeHtml(channelLabel)}</strong></span>
-        <span class="rr-meta-pill">📨 訊息 ID：<code>${escapeHtml(String(msg.message_id))}</code></span>
+        <span class="rr-meta-pill">${uiIcon('megaphone')}頻道：<strong>${escapeHtml(channelLabel)}</strong></span>
+        <span class="rr-meta-pill">${uiIcon('mail')}訊息 ID：<code>${escapeHtml(String(msg.message_id))}</code></span>
       `;
     }
     if (btnModalRrSubmit) {
@@ -3996,7 +4010,7 @@
   function deleteReactionRoleMessage(messageId) {
     if (!currentGuildId || !messageId) return;
     showConfirmModal({
-      title: '⚠️ 確認刪除表符身分組訊息',
+      title: '確認刪除表符身分組訊息',
       message: `確定要刪除訊息 ID (${messageId}) 的表符身分組設定嗎？此操作將清除資料庫綁定並一併刪除 Discord 頻道中的該則領取訊息，無法復原。`,
       confirmText: '確認刪除',
       cancelText: '取消',
@@ -4085,7 +4099,7 @@
   }
 
   // ============================================================================
-  // 👑 擁有者專區邏輯 (嚴格後台保護，只有 is_owner 為 True 時運作)
+  // 擁有者專區邏輯 (嚴格後台保護，只有 is_owner 為 True 時運作)
   // ============================================================================
 
   // 擁有者子分頁切換
@@ -4382,7 +4396,7 @@
   }
 
   async function reloadModule(modName) {
-    if (reloadOutput) reloadOutput.textContent = `⏳ 正在重載模組 [${modName}] 並同步指令樹...`;
+    if (reloadOutput) reloadOutput.textContent = `正在重載模組 [${modName}] 並同步指令樹...`;
     showToast(`正在重載 ${modName}...`);
 
     try {
@@ -4395,15 +4409,15 @@
       if (res.ok) {
         showToast(data.message);
         if (reloadOutput) {
-          reloadOutput.textContent = `✅ ${stripStatusEmoji(data.message)}\n指令同步狀態：${data.sync_summary}`;
+          reloadOutput.textContent = `${stripStatusEmoji(data.message)}\n指令同步狀態：${data.sync_summary}`;
         }
       } else {
         showToast(data.message || '重載失敗', 'error');
-        if (reloadOutput) reloadOutput.textContent = `❌ ${stripStatusEmoji(data.message || '重載失敗')}`;
+        if (reloadOutput) reloadOutput.textContent = `失敗：${stripStatusEmoji(data.message || '重載失敗')}`;
       }
     } catch (err) {
       showToast('重載模組時發生連線錯誤', 'error');
-      if (reloadOutput) reloadOutput.textContent = `❌ 例外錯誤：${err.message}`;
+      if (reloadOutput) reloadOutput.textContent = `例外錯誤：${err.message}`;
     }
   }
 
@@ -4411,16 +4425,16 @@
 
   if (btnSyncAllCommands) {
     btnSyncAllCommands.addEventListener('click', async () => {
-      if (reloadOutput) reloadOutput.textContent = '⏳ 正在強制向 Discord 官方重新同步指令樹...';
+      if (reloadOutput) reloadOutput.textContent = '正在強制向 Discord 官方重新同步指令樹...';
       try {
         const res = await fetch('/api/panel/owner/sync-commands', { method: 'POST' });
         const data = await res.json();
         if (res.ok) {
           showToast(data.message);
-          if (reloadOutput) reloadOutput.textContent = `✅ ${stripStatusEmoji(data.message)}`;
+          if (reloadOutput) reloadOutput.textContent = stripStatusEmoji(data.message);
         } else {
           showToast(data.message || '同步失敗', 'error');
-          if (reloadOutput) reloadOutput.textContent = `❌ ${stripStatusEmoji(data.message || '同步失敗')}`;
+          if (reloadOutput) reloadOutput.textContent = `失敗：${stripStatusEmoji(data.message || '同步失敗')}`;
         }
       } catch (err) {
         showToast('指令同步請求失敗', 'error');
@@ -4768,11 +4782,11 @@
   let statusRotationMaxItems = 20;
   let statusDragFromIdx = null;
   const STATUS_ACTIVITY_OPTIONS = [
-    { value: 'playing', label: '🎮 正在玩 (Playing)' },
-    { value: 'listening', label: '🎧 正在聽 (Listening)' },
-    { value: 'watching', label: '👀 正在觀看 (Watching)' },
-    { value: 'competing', label: '🏆 競爭中 (Competing)' },
-    { value: 'custom', label: '✨ 自訂狀態 (Custom)' },
+    { value: 'playing', label: '正在玩 (Playing)' },
+    { value: 'listening', label: '正在聽 (Listening)' },
+    { value: 'watching', label: '正在觀看 (Watching)' },
+    { value: 'competing', label: '競爭中 (Competing)' },
+    { value: 'custom', label: '自訂狀態 (Custom)' },
   ];
 
   function getStatusRotationRowEls(listEl) {
@@ -4798,7 +4812,7 @@
     const dragHandle = document.createElement('span');
     dragHandle.className = 'status-item-drag-handle';
     dragHandle.title = '拖曳調整順序';
-    dragHandle.textContent = '☰';
+    dragHandle.innerHTML = uiIcon('grip');
 
     const idxSpan = document.createElement('span');
     idxSpan.className = 'status-item-index';
@@ -4846,7 +4860,8 @@
     upBtn.type = 'button';
     upBtn.className = 'btn-icon-action btn-status-item-up';
     upBtn.title = '上移一位';
-    upBtn.textContent = '⬆️';
+    upBtn.innerHTML = uiIcon('arrow-up');
+    upBtn.setAttribute('aria-label', '上移一位');
     upBtn.setAttribute('data-idx', String(index));
     upBtn.disabled = index === 0;
 
@@ -4854,7 +4869,8 @@
     downBtn.type = 'button';
     downBtn.className = 'btn-icon-action btn-status-item-down';
     downBtn.title = '下移一位';
-    downBtn.textContent = '⬇️';
+    downBtn.innerHTML = uiIcon('arrow-down');
+    downBtn.setAttribute('aria-label', '下移一位');
     downBtn.setAttribute('data-idx', String(index));
     downBtn.disabled = index >= totalCount - 1;
 
@@ -4862,7 +4878,7 @@
     moveBtn.type = 'button';
     moveBtn.className = 'btn-icon-action btn-status-item-move';
     moveBtn.title = '輸入目標編號移動位置';
-    moveBtn.textContent = '🔢 排序';
+    moveBtn.innerHTML = `${uiIcon('sort')}排序`;
     moveBtn.setAttribute('data-idx', String(index));
     moveBtn.disabled = totalCount <= 1;
 
@@ -4870,7 +4886,8 @@
     removeBtn.type = 'button';
     removeBtn.className = 'btn-icon-action danger delete btn-remove-status-item';
     removeBtn.title = '刪除此狀態訊息';
-    removeBtn.textContent = '🗑️';
+    removeBtn.innerHTML = uiIcon('trash');
+    removeBtn.setAttribute('aria-label', '刪除此狀態訊息');
     removeBtn.setAttribute('data-idx', String(index));
 
     actionsWrap.appendChild(upBtn);
@@ -4940,7 +4957,7 @@
       const rawText = String(textInput.value || '').trim();
       const previewText = rawText ? `「${rawText}」` : '（未填寫文字）';
       showConfirmModal({
-        title: '🗑️ 確認刪除狀態訊息',
+        title: '確認刪除狀態訊息',
         message: `確定要刪除第 #${displayIdx} 則狀態訊息${previewText}嗎？刪除後需點擊「儲存設定」才會套用至機器人。`,
         confirmText: '確認刪除',
         cancelText: '取消',
@@ -5233,7 +5250,7 @@
   if (btnResetStatusRotation) {
     btnResetStatusRotation.addEventListener('click', () => {
       showConfirmModal({
-        title: '⚠️ 確認重設狀態訊息輪替',
+        title: '確認重設狀態訊息輪替',
         message: '確定要將狀態訊息輪替設定重設為系統預設清單嗎？目前自訂的狀態清單與輪替間隔將被覆蓋。',
         confirmText: '確認重設',
         cancelText: '取消',
@@ -5622,7 +5639,7 @@
 
   function triggerRevokePermissionConfirm(uid) {
     showConfirmModal({
-      title: '⚠️ 確認撤銷個人檔案權限',
+      title: '確認撤銷個人檔案權限',
       message: `確定要撤銷使用者 (Discord ID: ${uid}) 的個人檔案編輯權限嗎？撤銷後該使用者將無法再編輯其個人主頁。`,
       confirmText: '確認撤銷',
       cancelText: '取消',
@@ -5650,7 +5667,7 @@
 
   function triggerQuickAuthorizeConfirm(tid, uid) {
     showConfirmModal({
-      title: '✅ 確認發放個人檔案權限',
+      title: '確認發放個人檔案權限',
       message: `確定要快捷發放個人檔案編輯權限予 Discord ID: ${uid} 嗎？`,
       confirmText: '確認發放',
       cancelText: '取消',
@@ -5678,7 +5695,7 @@
 
   function triggerRejectApplicationConfirm(tid) {
     showConfirmModal({
-      title: '⚠️ 確認拒絕申請單據',
+      title: '確認拒絕申請單據',
       message: `確定要拒絕個人檔案申請單據 #${tid} 嗎？`,
       confirmText: '確認拒絕',
       cancelText: '取消',
@@ -6067,7 +6084,7 @@
       btn.addEventListener('click', () => {
         const uid = btn.getAttribute('data-uid');
         showConfirmModal({
-          title: '🔓 確認解除使用者封鎖',
+          title: '確認解除使用者封鎖',
           message: `確定要解除使用者 (Discord ID: ${uid}) 的封鎖嗎？解除後該使用者將可重新申請個人檔案編輯權限。`,
           confirmText: '確認解除',
           cancelText: '取消',
@@ -6141,7 +6158,7 @@
       return;
     }
     showConfirmModal({
-      title: '⛔ 確認封鎖使用者',
+      title: '確認封鎖使用者',
       message: `確定要封鎖此使用者 (${defaultName || userId}) 並同步撤銷其個人檔案編輯權限嗎？`,
       confirmText: '確認封鎖',
       cancelText: '取消',
@@ -6421,7 +6438,7 @@
   function formatDurationMs(ms) {
     const val = Number(ms || 0);
     if (!val || val < 0) return '待解析';
-    if (val >= 86400000) return '🔴 直播';
+    if (val >= 86400000) return '直播';
     const totalSec = Math.floor(val / 1000);
     const hrs = Math.floor(totalSec / 3600);
     const mins = Math.floor((totalSec % 3600) / 60);
@@ -6465,7 +6482,6 @@
     const inputName = document.getElementById('input-edit-playlist-name');
     const selectPublic = document.getElementById('select-edit-playlist-public');
     const shareCodeEl = document.getElementById('personal-share-code-value');
-    const visBadge = document.getElementById('personal-playlist-vis-badge');
     const countBadge = document.getElementById('personal-track-count-badge');
 
     if (!personalPlaylistData) {
@@ -6488,15 +6504,6 @@
       }
 
       if (shareCodeEl) shareCodeEl.textContent = personalPlaylistData.share_code || '------';
-      if (visBadge) {
-        if (personalPlaylistData.is_public) {
-          visBadge.textContent = '🌐 公開歌單';
-          visBadge.className = 'perm-badge member';
-        } else {
-          visBadge.textContent = '🔒 私人歌單';
-          visBadge.className = 'perm-badge admin';
-        }
-      }
       const tracks = Array.isArray(personalPlaylistData.tracks) ? personalPlaylistData.tracks : [];
       if (countBadge) {
         countBadge.textContent = `${tracks.length} / ${personalMaxTracks} 首`;
@@ -6569,7 +6576,8 @@
       const title = String(t.title || '未知曲目');
       const author = String(t.author || '未知演出者');
       const uri = t.uri ? String(t.uri) : '';
-      const dur = t.is_stream ? '🔴 直播' : formatDurationMs(t.length);
+      const isLive = Boolean(t.is_stream) || Number(t.length || 0) >= 86400000;
+      const dur = isLive ? '直播' : formatDurationMs(t.length);
       const titleHtml = uri
         ? `<a href="${escapeHtmlText(uri)}" target="_blank" rel="noreferrer" class="playlist-track-link">${escapeHtmlText(title)}</a>`
         : `<span class="playlist-track-title-text">${escapeHtmlText(title)}</span>`;
@@ -6577,22 +6585,22 @@
       return `
         <div class="personal-track-row" draggable="true" data-track-idx="${idx}">
           <div class="personal-track-left">
-            <span class="personal-track-drag-handle" title="拖曳調整順序">☰</span>
+            <span class="personal-track-drag-handle" title="拖曳調整順序">${uiIcon('grip')}</span>
             <span class="personal-track-index">#${idx + 1}</span>
             <div class="personal-track-info">
               <div class="personal-track-title">${titleHtml}</div>
               <div class="personal-track-meta">
-                <span>👤 ${escapeHtmlText(author)}</span>
+                <span>${uiIcon('user')}${escapeHtmlText(author)}</span>
                 <span>•</span>
-                <span>⏱️ ${escapeHtmlText(dur)}</span>
+                <span>${isLive ? uiIcon('dot', 'is-live') : uiIcon('clock')}${escapeHtmlText(dur)}</span>
               </div>
             </div>
           </div>
           <div class="personal-track-actions">
-            <button type="button" class="btn-icon-action btn-track-up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="上移一位">⬆️</button>
-            <button type="button" class="btn-icon-action btn-track-down" data-idx="${idx}" ${idx === tracks.length - 1 ? 'disabled' : ''} title="下移一位">⬇️</button>
-            <button type="button" class="btn-icon-action btn-track-move" data-idx="${idx}" title="輸入目標編號移動位置">🔢 排序</button>
-            <button type="button" class="btn-icon-action danger delete btn-track-del" data-idx="${idx}" title="從歌單刪除此曲目">🗑️ 刪除</button>
+            <button type="button" class="btn-icon-action btn-track-up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="上移一位" aria-label="上移一位">${uiIcon('arrow-up')}</button>
+            <button type="button" class="btn-icon-action btn-track-down" data-idx="${idx}" ${idx === tracks.length - 1 ? 'disabled' : ''} title="下移一位" aria-label="下移一位">${uiIcon('arrow-down')}</button>
+            <button type="button" class="btn-icon-action btn-track-move" data-idx="${idx}" title="輸入目標編號移動位置">${uiIcon('sort')}排序</button>
+            <button type="button" class="btn-icon-action danger delete btn-track-del" data-idx="${idx}" title="從歌單刪除此曲目">${uiIcon('trash')}刪除</button>
           </div>
         </div>
       `;
@@ -6642,7 +6650,7 @@
         const track = (personalPlaylistData?.tracks || [])[idx];
         const trackTitle = track ? (track.title || '此歌曲') : '此歌曲';
         showConfirmModal({
-          title: '🗑️ 確認刪除歌曲',
+          title: '確認刪除歌曲',
           message: `確定要從歌單中移除第 #${idx + 1} 首「${trackTitle}」嗎？此操作將即時更新資料庫。`,
           confirmText: '確認刪除',
           cancelText: '取消',
@@ -6751,11 +6759,11 @@
       return `
         <div class="personal-saved-card">
           <div class="personal-saved-info">
-            <div class="personal-saved-title">🎵 ${plName} <span class="cmd-badge">${code}</span></div>
+            <div class="personal-saved-title">${uiIcon('music')}${plName} <span class="cmd-badge">${code}</span></div>
             <div class="personal-saved-meta">擁有者：${ownerName} • 共 ${count} 首歌曲</div>
           </div>
           <button type="button" class="btn-icon-action danger delete btn-remove-saved-pl" data-owner-id="${ownerId}">
-            🗑️ 移除收藏
+            ${uiIcon('trash')}移除收藏
           </button>
         </div>
       `;
@@ -6768,7 +6776,7 @@
         const pl = (personalSavedPlaylists || []).find((p) => String(p.user_id) === String(ownerId));
         const plName = pl ? (pl.name || '此歌單') : '此歌單';
         showConfirmModal({
-          title: '🔖 確認移除收藏歌單',
+          title: '確認移除收藏歌單',
           message: `確定要將「${plName}」從你的已收藏分享歌單中移除嗎？`,
           confirmText: '確認移除',
           cancelText: '取消',
@@ -6855,7 +6863,7 @@
       if (saveBtn) {
         saveBtn.disabled = true;
         saveBtn.setAttribute('aria-busy', 'true');
-        saveBtn.innerHTML = '<span>💾 儲存中...</span>';
+        saveBtn.innerHTML = `${uiIcon('hourglass')}<span>儲存中...</span>`;
       }
       try {
         const res = await fetch('/api/panel/user/playlist', {
@@ -6905,7 +6913,7 @@
     btnRegenShareCode.addEventListener('click', () => {
       if (!personalPlaylistData) return;
       showConfirmModal({
-        title: '🔄 確定要重新產生分享碼嗎？',
+        title: '確定要重新產生分享碼嗎？',
         message: `重新產生後，舊的分享碼「${personalPlaylistData.share_code}」將立即失效，且其他用戶先前透過舊分享碼儲存的歌單連結也會一併失效。`,
         confirmText: '確認重新產生',
         cancelText: '取消',
@@ -6936,7 +6944,7 @@
     btnDeletePlaylist.addEventListener('click', () => {
       if (!personalPlaylistData) return;
       showConfirmModal({
-        title: '⚠️ 確認刪除個人歌單',
+        title: '確認刪除個人歌單',
         message: `確定要永久刪除歌單「${personalPlaylistData.name}」（共 ${(personalPlaylistData.tracks || []).length} 首）嗎？此操作無法復原，且分享碼將立即失效。`,
         confirmText: '確認刪除歌單',
         cancelText: '取消',
@@ -6987,7 +6995,7 @@
       if (submitBtn) {
         submitBtn.disabled = true;
         submitBtn.setAttribute('aria-busy', 'true');
-        submitBtn.innerHTML = '<span>⏳ 新增中...</span>';
+        submitBtn.innerHTML = `${uiIcon('hourglass')}<span>新增中...</span>`;
       }
       if (statusBox) statusBox.hidden = false;
       const loadingToast = showToast('新增中...，正在解析曲目資訊', 'info', {
@@ -7169,7 +7177,7 @@
       const count = Array.isArray(p.tracks) ? p.tracks.length : 0;
       return `
         <button type="button" class="official-playlist-item" data-official-id="${escapeHtmlText(p.id)}" aria-haspopup="dialog">
-          <span class="official-playlist-item-name">🏅 ${escapeHtmlText(p.name)}</span>
+          <span class="official-playlist-item-name">${uiIcon('medal')}${escapeHtmlText(p.name)}</span>
           <span class="official-playlist-item-side">
             <span class="cmd-badge">${count} 首</span>
             <span aria-hidden="true">›</span>
@@ -7190,7 +7198,7 @@
     const titleEl = document.getElementById('modal-official-playlist-title');
     const countBadge = document.getElementById('official-track-count-badge');
     const tracks = Array.isArray(pl.tracks) ? pl.tracks : [];
-    if (titleEl) titleEl.textContent = `🏅 ${pl.name}`;
+    if (titleEl) titleEl.textContent = pl.name;
     if (countBadge) countBadge.textContent = `${tracks.length} / ${officialMaxTracks} 首`;
     renderOfficialTracksList();
   }
@@ -7235,16 +7243,16 @@
             <div class="personal-track-info">
               <div class="personal-track-title">${titleHtml}</div>
               <div class="personal-track-meta">
-                <span>👤 ${escapeHtmlText(author)}</span>
+                <span>${uiIcon('user')}${escapeHtmlText(author)}</span>
                 <span>•</span>
-                <span>⏱️ ${escapeHtmlText(formatDurationMs(t.length))}</span>
+                <span>${uiIcon('clock')}${escapeHtmlText(formatDurationMs(t.length))}</span>
               </div>
             </div>
           </div>
           <div class="personal-track-actions">
-            <button type="button" class="btn-icon-action btn-official-up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="上移一位">⬆️</button>
-            <button type="button" class="btn-icon-action btn-official-down" data-idx="${idx}" ${idx === tracks.length - 1 ? 'disabled' : ''} title="下移一位">⬇️</button>
-            <button type="button" class="btn-icon-action danger delete btn-official-del" data-idx="${idx}" title="從官方歌單刪除此曲目">🗑️ 刪除</button>
+            <button type="button" class="btn-icon-action btn-official-up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="上移一位" aria-label="上移一位">${uiIcon('arrow-up')}</button>
+            <button type="button" class="btn-icon-action btn-official-down" data-idx="${idx}" ${idx === tracks.length - 1 ? 'disabled' : ''} title="下移一位" aria-label="下移一位">${uiIcon('arrow-down')}</button>
+            <button type="button" class="btn-icon-action danger delete btn-official-del" data-idx="${idx}" title="從官方歌單刪除此曲目">${uiIcon('trash')}刪除</button>
           </div>
         </div>
       `;
@@ -7272,7 +7280,7 @@
         const idx = Number(btn.getAttribute('data-idx'));
         const trackTitle = tracks[idx] ? (tracks[idx].title || '此歌曲') : '此歌曲';
         showConfirmModal({
-          title: '🗑️ 確認刪除歌曲',
+          title: '確認刪除歌曲',
           message: `確定要從官方歌單「${pl.name}」移除第 #${idx + 1} 首「${trackTitle}」嗎？`,
           confirmText: '確認刪除',
           cancelText: '取消',
@@ -7345,7 +7353,7 @@
       const pl = getSelectedOfficialPlaylist();
       if (!pl) return;
       showConfirmModal({
-        title: '🗑️ 確認刪除官方歌單',
+        title: '確認刪除官方歌單',
         message: `確定要永久刪除官方歌單「${pl.name}」嗎？所有使用者將無法再播放此歌單，且無法復原。`,
         confirmText: '確認刪除',
         cancelText: '取消',
@@ -7383,7 +7391,7 @@
       if (submitBtn) {
         submitBtn.disabled = true;
         submitBtn.setAttribute('aria-busy', 'true');
-        submitBtn.innerHTML = '<span>⏳ 新增中...</span>';
+        submitBtn.innerHTML = `${uiIcon('hourglass')}<span>新增中...</span>`;
       }
       if (statusBox) statusBox.hidden = false;
       const loadingToast = showToast('新增中...，正在解析曲目資訊', 'info', {

@@ -22,6 +22,7 @@
 </head>
 
 <body class="site-night">
+  {% include '_panel_icons.html' %}
   {% set shell_is_bot_owner = is_owner %}
   {% set shell_logout_divider = true %}
   {% include '_site_shell.html' %}
@@ -112,14 +113,14 @@
       {% if not guilds %}
       <!-- 已登入但無可管理伺服器：精簡提示與邀請按鈕 -->
       <div class="no-guilds-card">
-        <div class="no-guilds-icon">⚠️</div>
+        <div class="no-guilds-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg></div>
         <h3 class="no-guilds-title">您目前沒有可管理的伺服器</h3>
         <p class="no-guilds-desc">
           僅會顯示您擁有「<strong>管理伺服器</strong>」或「<strong>管理者</strong>」權限的伺服器。
         </p>
         <div class="no-guilds-actions">
           <a class="btn secondary" href="{{ invite_url }}" target="_blank" rel="noreferrer">
-            <span>🚀 邀請機器人加入新伺服器</span>
+            <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-send"></use></svg>邀請機器人加入新伺服器</span>
           </a>
         </div>
       </div>
@@ -142,9 +143,9 @@
             <h4 class="server-name card-server-name" title="{{ g.name }}">{{ g.name }}</h4>
             <div class="card-server-status">
               {% if g.bot_in_guild %}
-              <span class="server-status in-guild status-badge">🟢 機器人在線</span>
+              <span class="server-status in-guild status-badge"><svg class="ui-icon is-online" aria-hidden="true" focusable="false"><use href="#i-dot"></use></svg>機器人在線</span>
               {% else %}
-              <span class="server-status not-in-guild status-badge">⚪ 尚未邀請</span>
+              <span class="server-status not-in-guild status-badge"><svg class="ui-icon is-offline" aria-hidden="true" focusable="false"><use href="#i-dot"></use></svg>尚未邀請</span>
               {% endif %}
             </div>
           </div>
@@ -177,13 +178,13 @@
       <!-- 伺服器未加入機器人提示卡 -->
       <div id="bot-invite-banner" class="invite-banner" style="display: none;">
         <div class="invite-banner-content">
-          <span class="invite-banner-icon">🤖</span>
+          <span class="invite-banner-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-bot"></use></svg></span>
           <div>
             <h4>機器人尚未加入此伺服器</h4>
           </div>
         </div>
         <a id="btn-invite-to-guild" class="btn primary" href="{{ invite_url }}" target="_blank" rel="noreferrer">
-          <span>🚀 立即授權邀請加入</span>
+          <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-send"></use></svg>立即授權邀請加入</span>
         </a>
       </div>
       {% endif %}
@@ -208,35 +209,35 @@
         {% if guilds %}
         <nav class="sidebar-nav sidebar-server-nav" id="sidebar-server-nav" aria-label="伺服器設定分類">
           <button class="nav-tab active" data-tab="tab-welcome" type="button">
-            <span class="tab-icon">👋</span>
+            <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-user-plus"></use></svg></span>
             <span>歡迎訊息與身分組</span>
           </button>
           <button class="nav-tab" data-tab="tab-music" type="button">
-            <span class="tab-icon">🎵</span>
+            <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-music"></use></svg></span>
             <span>音樂點歌文字頻道</span>
           </button>
           <button class="nav-tab" data-tab="tab-auto-reply" type="button">
-            <span class="tab-icon">💬</span>
+            <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-message"></use></svg></span>
             <span>關鍵字自動回覆</span>
           </button>
           <button class="nav-tab" data-tab="tab-reaction-roles" type="button">
-            <span class="tab-icon">🎭</span>
+            <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-smile-plus"></use></svg></span>
             <span>表符身分組配置</span>
           </button>
           <button class="nav-tab" data-tab="tab-ai" type="button">
-            <span class="tab-icon">🤖</span>
+            <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-bot"></use></svg></span>
             <span>AI 智慧助手設定</span>
           </button>
           <button class="nav-tab" data-tab="tab-manage" type="button">
-            <span class="tab-icon">🛡️</span>
+            <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-shield"></use></svg></span>
             <span>伺服器管理</span>
           </button>
           <button class="nav-tab" data-tab="tab-bot-profile" type="button">
-            <span class="tab-icon">🎨</span>
+            <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-palette"></use></svg></span>
             <span>機器人檔案設定</span>
           </button>
           <button class="nav-tab" data-tab="tab-commands" type="button">
-            <span class="tab-icon">📜</span>
+            <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-file-text"></use></svg></span>
             <span>可用指令狀態</span>
           </button>
         </nav>
@@ -244,11 +245,11 @@
 
         <nav class="sidebar-nav sidebar-personal-nav" id="sidebar-personal-nav" aria-label="個人設定分類">
           <button class="personal-subtab-btn active" data-personal-tab="tab-personal-profile" data-anchor="profile" type="button">
-            <span class="tab-icon">🪪</span>
+            <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-id-card"></use></svg></span>
             <span>個人檔案</span>
           </button>
           <button class="personal-subtab-btn" data-personal-tab="tab-personal" data-anchor="playlist" type="button">
-            <span class="tab-icon">🎵</span>
+            <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-music"></use></svg></span>
             <span>個人歌單</span>
           </button>
         </nav>
@@ -259,15 +260,15 @@
             <div class="sidebar-group-label">經濟系統設定</div>
             <div class="sidebar-owner-items">
               <button class="owner-subtab-btn active" data-subtab="owner-sub-economy-base" data-tag="Economy Settings" data-title="基礎與簽到設定" type="button">
-                <span class="tab-icon">💰</span>
+                <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-coins"></use></svg></span>
                 <span>基礎與簽到設定</span>
               </button>
               <button class="owner-subtab-btn" data-subtab="owner-sub-economy-games" data-tag="Economy Games" data-title="小遊戲倍率設定" type="button">
-                <span class="tab-icon">🎲</span>
+                <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-dice"></use></svg></span>
                 <span>小遊戲倍率設定</span>
               </button>
               <button class="owner-subtab-btn" data-subtab="owner-sub-users" data-tag="Economy Users" data-title="玩家金幣帳戶" type="button">
-                <span class="tab-icon">🏦</span>
+                <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-bank"></use></svg></span>
                 <span>玩家金幣帳戶</span>
               </button>
             </div>
@@ -277,15 +278,15 @@
             <div class="sidebar-group-label">授權與違規管理</div>
             <div class="sidebar-owner-items">
               <button class="owner-subtab-btn" data-subtab="owner-sub-profile-auth" data-tag="Profile Authorization" data-title="編輯權限與申請審核" type="button">
-                <span class="tab-icon">🪪</span>
+                <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-id-card"></use></svg></span>
                 <span>編輯權限與申請審核</span>
               </button>
               <button class="owner-subtab-btn" data-subtab="owner-sub-blocked-users" data-tag="Moderation" data-title="封鎖黑名單管理" type="button">
-                <span class="tab-icon">⛔</span>
+                <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-ban"></use></svg></span>
                 <span>封鎖黑名單管理</span>
               </button>
               <button class="owner-subtab-btn" data-subtab="owner-sub-ai-guilds" data-tag="AI Access" data-title="AI 伺服器授權名單" type="button">
-                <span class="tab-icon">🤖</span>
+                <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-bot"></use></svg></span>
                 <span>AI 伺服器授權名單</span>
               </button>
             </div>
@@ -295,15 +296,15 @@
             <div class="sidebar-group-label">機器人全域設定</div>
             <div class="sidebar-owner-items">
               <button class="owner-subtab-btn" data-subtab="owner-sub-bot-defaults" data-tag="Bot Defaults" data-title="所有伺服器預設值" type="button">
-                <span class="tab-icon">⚙️</span>
+                <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-sliders"></use></svg></span>
                 <span>所有伺服器預設值</span>
               </button>
               <button class="owner-subtab-btn" data-subtab="owner-sub-status-rotation" data-tag="Status Rotation" data-title="狀態訊息輪替" type="button">
-                <span class="tab-icon">✨</span>
+                <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-sparkles"></use></svg></span>
                 <span>狀態訊息輪替</span>
               </button>
               <button class="owner-subtab-btn" data-subtab="owner-sub-official-playlists" data-tag="Official Playlists" data-title="官方歌單" type="button">
-                <span class="tab-icon">🏅</span>
+                <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-medal"></use></svg></span>
                 <span>官方歌單</span>
               </button>
             </div>
@@ -313,15 +314,15 @@
             <div class="sidebar-group-label">系統維護設定</div>
             <div class="sidebar-owner-items">
               <button class="owner-subtab-btn" data-subtab="owner-sub-reload" data-tag="Module Reload" data-title="模組熱重載" type="button">
-                <span class="tab-icon">🔄</span>
+                <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg></span>
                 <span>模組熱重載</span>
               </button>
               <button class="owner-subtab-btn" data-subtab="owner-sub-sync" data-tag="Command Sync" data-title="指令同步與日誌" type="button">
-                <span class="tab-icon">📡</span>
+                <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-radio"></use></svg></span>
                 <span>指令同步與日誌</span>
               </button>
               <button class="owner-subtab-btn" data-subtab="owner-sub-quota" data-tag="API Quotas" data-title="外部 API 配額" type="button">
-                <span class="tab-icon">📊</span>
+                <span class="tab-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-chart"></use></svg></span>
                 <span>外部 API 配額</span>
               </button>
             </div>
@@ -338,7 +339,7 @@
         <div id="tab-welcome" class="tab-pane active">
           <div class="pane-header">
             <div class="tag">Welcome Module</div>
-            <h2>👋 歡迎訊息與新成員自動身分組</h2>
+            <h2><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-user-plus"></use></svg>歡迎訊息與新成員自動身分組</h2>
           </div>
 
           <form id="form-welcome" class="panel-form">
@@ -386,7 +387,7 @@
         <div id="tab-music" class="tab-pane">
           <div class="pane-header">
             <div class="tag">Music Module</div>
-            <h2>🎵 專屬點歌與音樂文字頻道</h2>
+            <h2><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-music"></use></svg>專屬點歌與音樂文字頻道</h2>
           </div>
 
           <form id="form-music" class="panel-form">
@@ -414,7 +415,7 @@
             <div class="pane-header-flex">
               <div>
                 <div class="tag">Auto Reply Module</div>
-                <h2>💬 關鍵字自動回覆規則管理</h2>
+                <h2><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-message"></use></svg>關鍵字自動回覆規則管理</h2>
               </div>
               <button id="btn-add-auto-reply" class="btn primary" type="button">
                 <span>＋ 新增回覆規則</span>
@@ -433,7 +434,7 @@
             <div class="pane-header-flex">
               <div>
                 <div class="tag">Reaction Roles Module</div>
-                <h2>🎭 表符身分組配置管理</h2>
+                <h2><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-smile-plus"></use></svg>表符身分組配置管理</h2>
               </div>
               <button id="btn-add-reaction-role" class="btn primary" type="button">
                 <span>＋ 新增身分組訊息</span>
@@ -537,14 +538,14 @@
         <div id="tab-manage" class="tab-pane">
           <div class="pane-header">
             <div class="tag">Manage Module</div>
-            <h2>🛡️ 伺服器管理</h2>
+            <h2><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-shield"></use></svg>伺服器管理</h2>
           </div>
 
           <div class="manage-sections-stack">
             <!-- 訊息修改與刪除紀錄設定 -->
             <section class="manage-section-card" aria-labelledby="manage-msg-history-heading">
               <div class="manage-section-header">
-                <h3 id="manage-msg-history-heading" class="manage-section-title">📜 訊息修改與刪除紀錄</h3>
+                <h3 id="manage-msg-history-heading" class="manage-section-title"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-file-text"></use></svg>訊息修改與刪除紀錄</h3>
                 <div id="manage-msg-history-badges" class="manage-status-badges"></div>
               </div>
 
@@ -563,7 +564,7 @@
                       <option value="">-- 未設定 --</option>
                     </select>
                     <button type="button" id="btn-create-manage-msg-channel" class="btn secondary manage-btn-auto-create">
-                      <span>✨ 自動建立</span>
+                      <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-sparkles"></use></svg>自動建立</span>
                     </button>
                   </div>
                 </div>
@@ -589,7 +590,7 @@
             <!-- 成員警告紀錄管理 -->
             <section class="manage-section-card" aria-labelledby="manage-warnings-heading">
               <div class="manage-section-header pane-header-flex">
-                <h3 id="manage-warnings-heading" class="manage-section-title">⚠️ 成員警告紀錄</h3>
+                <h3 id="manage-warnings-heading" class="manage-section-title"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>成員警告紀錄</h3>
                 <button type="button" id="btn-open-manage-warn-modal" class="btn primary">
                   <span>＋ 新增警告</span>
                 </button>
@@ -606,7 +607,7 @@
                   id="input-manage-warn-search"
                   class="form-control manage-warn-search-input"
                   autocomplete="off"
-                  placeholder="🔍 搜尋成員或警告原因..."
+                  placeholder="搜尋成員或警告原因..."
                 />
                 <button type="button" id="btn-manage-warnings-clear" class="btn btn-clear-setting manage-btn-clear-member" style="display: none;">
                   <span>清空該成員警告</span>
@@ -624,7 +625,7 @@
         <div id="tab-bot-profile" class="tab-pane">
           <div class="pane-header">
             <div class="tag">Bot Profile</div>
-            <h2 id="bot-profile-heading">🎨 機器人伺服器檔案設定</h2>
+            <h2 id="bot-profile-heading"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-palette"></use></svg>機器人伺服器檔案設定</h2>
           </div>
 
           <div class="bp-cards-stack">
@@ -649,7 +650,7 @@
                       alt="機器人橫幅預覽"
                       hidden
                     />
-                    <span class="bp-media-hover-overlay" aria-hidden="true">📷 更換橫幅</span>
+                    <span class="bp-media-hover-overlay" aria-hidden="true"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-camera"></use></svg>更換橫幅</span>
                     <button
                       type="button"
                       id="btn-reset-bot-banner"
@@ -657,7 +658,7 @@
                       title="清除伺服器橫幅"
                       aria-label="清除伺服器橫幅"
                       hidden
-                    >✕</button>
+                    ><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-x"></use></svg></button>
                   </div>
                   <div class="bp-discord-profile-body">
                     <div
@@ -675,7 +676,7 @@
                         height="68"
                         alt="機器人頭像預覽"
                       />
-                      <span class="bp-avatar-hover-overlay" aria-hidden="true">📷</span>
+                      <span class="bp-avatar-hover-overlay" aria-hidden="true"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-camera"></use></svg></span>
                       <span class="bp-discord-status-dot" aria-hidden="true"></span>
                       <button
                         type="button"
@@ -684,7 +685,7 @@
                         title="還原預設頭像"
                         aria-label="還原預設頭像"
                         hidden
-                      >✕</button>
+                      ><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-x"></use></svg></button>
                     </div>
                     <div class="bp-discord-identity">
                       <div class="bp-discord-name-line">
@@ -699,7 +700,7 @@
                 <!-- 右欄：Discord 聊天室訊息與成員名單預覽 -->
                 <div class="bp-discord-context-stack">
                   <div class="bp-discord-chat-box">
-                    <div class="bp-preview-micro-label">💬 聊天室訊息預覽</div>
+                    <div class="bp-preview-micro-label"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-message"></use></svg>聊天室訊息預覽</div>
                     <div class="bp-discord-chat-row">
                       <img
                         id="bot-profile-chat-avatar"
@@ -721,7 +722,7 @@
                   </div>
 
                   <div class="bp-discord-member-box">
-                    <div class="bp-preview-micro-label">👥 成員名單預覽</div>
+                    <div class="bp-preview-micro-label"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-users"></use></svg>成員名單預覽</div>
                     <div class="bp-discord-member-row">
                       <div class="bp-discord-member-avatar-wrap">
                         <img
@@ -761,7 +762,7 @@
                 <legend class="visually-hidden">名稱與字體</legend>
                 <div class="rr-card-header">
                   <div class="rr-meta-group">
-                    <span class="bp-card-title">🏷️ 伺服器名稱與字體</span>
+                    <span class="bp-card-title"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-tag"></use></svg>伺服器名稱與字體</span>
                     <span id="bot-profile-nick-meta" class="rr-meta-pill">0 / 32 字元</span>
                   </div>
                 </div>
@@ -796,7 +797,7 @@
                 <legend class="visually-hidden">名稱顏色</legend>
                 <div class="rr-card-header">
                   <div class="rr-meta-group">
-                    <span class="bp-card-title">🎨 機器人名稱顏色</span>
+                    <span class="bp-card-title"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-palette"></use></svg>機器人名稱顏色</span>
                     <span id="bot-profile-color-header-pill" class="rr-meta-pill">
                       <span id="bot-profile-color-header-dot" class="rr-role-dot" style="background: #94a3b8;"></span>
                       <span id="bot-profile-color-header-text">預設無色</span>
@@ -1008,11 +1009,11 @@
         <div id="tab-commands" class="tab-pane">
           <div class="pane-header">
             <div class="tag">Commands Status</div>
-            <h2>📜 機器人在該伺服器啟用的指令清單</h2>
+            <h2><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-file-text"></use></svg>機器人在該伺服器啟用的指令清單</h2>
           </div>
 
           <div class="commands-search-row">
-            <input autocomplete="off" type="text" id="command-search-input" class="form-control" placeholder="🔍 搜尋指令名稱或說明..." />
+            <input autocomplete="off" type="text" id="command-search-input" class="form-control" placeholder="搜尋指令名稱或說明..." />
           </div>
 
           <div id="commands-table-container" class="commands-table-wrapper">
@@ -1383,11 +1384,11 @@
                   <div class="form-group">
                     <label for="status-rotation-online-status">機器人上線狀態</label>
                     <select id="status-rotation-online-status" class="form-control">
-                      <option value="online">🟢 線上 (Online)</option>
-                      <option value="mobile">📱 手機上線 (Mobile)</option>
-                      <option value="idle">🌙 閒置 (Idle)</option>
-                      <option value="dnd">⛔ 請勿打擾 (Do Not Disturb)</option>
-                      <option value="invisible">👻 隱身 (Invisible)</option>
+                      <option value="online">線上 (Online)</option>
+                      <option value="mobile">手機上線 (Mobile)</option>
+                      <option value="idle">閒置 (Idle)</option>
+                      <option value="dnd">請勿打擾 (Do Not Disturb)</option>
+                      <option value="invisible">隱身 (Invisible)</option>
                     </select>
                   </div>
                 </div>
@@ -1442,7 +1443,7 @@
                   required
                 />
                 <button type="submit" id="btn-create-official-playlist" class="btn btn-save-setting">
-                  <span>➕ 建立官方歌單</span>
+                  <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg>建立官方歌單</span>
                 </button>
               </form>
             </div>
@@ -1652,7 +1653,7 @@
         <div id="tab-personal-profile" class="tab-pane">
           <div class="pane-header">
             <div class="tag">Personal Profile</div>
-            <h2>🪪 個人檔案</h2>
+            <h2><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-id-card"></use></svg>個人檔案</h2>
           </div>
 
           <div class="personal-playlist-card personal-profile-card">
@@ -1668,11 +1669,11 @@
                 <span class="personal-profile-username">@{{ user.username }} · ID {{ user.id }}</span>
               </div>
               {% if personal_profile and personal_profile.authorized %}
-              <span class="personal-profile-status-badge is-authorized">✅ 已獲得編輯權限</span>
+              <span class="personal-profile-status-badge is-authorized"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-check-circle"></use></svg>已獲得編輯權限</span>
               {% elif personal_profile and personal_profile.latest_ticket and personal_profile.latest_ticket.status == 'pending' %}
-              <span class="personal-profile-status-badge is-pending">⏳ 申請審核中</span>
+              <span class="personal-profile-status-badge is-pending"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-hourglass"></use></svg>申請審核中</span>
               {% else %}
-              <span class="personal-profile-status-badge is-locked">🔒 尚未開通個人主頁</span>
+              <span class="personal-profile-status-badge is-locked"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-lock"></use></svg>尚未開通個人主頁</span>
               {% endif %}
             </div>
 
@@ -1683,7 +1684,7 @@
             <div class="personal-share-code-box">
               <div class="share-code-top-row">
                 <div class="share-code-title-group">
-                  <span class="share-code-title">🔗 專屬個人主頁網址</span>
+                  <span class="share-code-title"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-link"></use></svg>專屬個人主頁網址</span>
                 </div>
                 <div class="share-code-display-row">
                   <code id="personal-profile-url-value" class="share-code-pill">{{ personal_profile.profile_url }}</code>
@@ -1694,14 +1695,14 @@
                     data-profile-url="{{ personal_profile.profile_url }}"
                     title="複製個人主頁網址"
                   >
-                    <span>📋 複製連結</span>
+                    <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-copy"></use></svg>複製連結</span>
                   </button>
                 </div>
               </div>
             </div>
             <div class="personal-profile-actions">
               <a id="btn-open-personal-profile" class="btn primary" href="{{ personal_profile.profile_url }}">
-                <span>✨ 前往個人主頁編輯器</span>
+                <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-sparkles"></use></svg>前往個人主頁編輯器</span>
               </a>
             </div>
             {% elif personal_profile and personal_profile.latest_ticket and personal_profile.latest_ticket.status == 'pending' %}
@@ -1714,7 +1715,7 @@
             </div>
             <div class="personal-profile-actions">
               <a class="btn secondary" href="/support?category=profile">
-                <span>📝 查看支援申請頁</span>
+                <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-note"></use></svg>查看支援申請頁</span>
               </a>
             </div>
             {% else %}
@@ -1723,7 +1724,7 @@
             </p>
             <div class="personal-profile-actions">
               <a id="btn-apply-personal-profile" class="btn primary" href="/support?category=profile">
-                <span>📝 立即申請個人檔案權限</span>
+                <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-note"></use></svg>立即申請個人檔案權限</span>
               </a>
             </div>
             {% endif %}
@@ -1734,13 +1735,13 @@
         <div id="tab-personal" class="tab-pane">
           <div class="pane-header">
             <div class="tag">Personal Settings · Music Playlist</div>
-            <h2>🎵 個人歌單</h2>
+            <h2><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-music"></use></svg>個人歌單</h2>
           </div>
 
           <!-- 狀態 1：尚未建立歌單時顯示的建立表單 -->
           <div id="personal-playlist-empty" class="personal-playlist-card" style="display: none;">
             <div class="personal-empty-header">
-              <span class="personal-empty-icon">💿</span>
+              <span class="personal-empty-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-disc"></use></svg></span>
               <div>
                 <h3>建立你的專屬音樂歌單</h3>
               </div>
@@ -1754,14 +1755,14 @@
                 <div class="form-group">
                   <label for="select-create-playlist-public">歌單公開權限</label>
                   <select id="select-create-playlist-public" class="form-control">
-                    <option value="0">🔒 私人歌單（僅自己或持有 6 碼分享碼者可播放）</option>
-                    <option value="1">🌐 公開歌單（同伺服器成員可在 /music_play 選單中直接點播）</option>
+                    <option value="0">私人歌單</option>
+                    <option value="1">公開歌單</option>
                   </select>
                 </div>
               </div>
               <div class="form-actions">
                 <button type="submit" id="btn-create-personal-playlist" class="btn btn-save-setting">
-                  <span>➕ 立即建立個人歌單</span>
+                  <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg>立即建立個人歌單</span>
                 </button>
               </div>
             </form>
@@ -1774,14 +1775,14 @@
               <form id="form-update-personal-playlist" class="personal-meta-form" autocomplete="off">
                 <div class="form-row-2">
                   <div class="form-group">
-                    <label for="input-edit-playlist-name">✏️ 歌單名稱</label>
+                    <label for="input-edit-playlist-name"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-pencil"></use></svg>歌單名稱</label>
                     <input type="text" id="input-edit-playlist-name" class="form-control" maxlength="50" autocomplete="off" required />
                   </div>
                   <div class="form-group">
-                    <label for="select-edit-playlist-public">👁️ 公開權限設定</label>
+                    <label for="select-edit-playlist-public"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-eye"></use></svg>公開權限設定</label>
                     <select id="select-edit-playlist-public" class="form-control">
-                      <option value="0">🔒 私人歌單（僅自己或透過分享碼可點播）</option>
-                      <option value="1">🌐 公開歌單（同伺服器成員可於 /music_play 選單直接看到）</option>
+                      <option value="0">私人歌單</option>
+                      <option value="1">公開歌單</option>
                     </select>
                   </div>
                 </div>
@@ -1790,16 +1791,15 @@
                 <div class="personal-share-code-box">
                   <div class="share-code-top-row">
                     <div class="share-code-title-group">
-                      <span class="share-code-title">🔑 專屬 6 碼跨服分享碼</span>
-                      <span id="personal-playlist-vis-badge" class="perm-badge member">🔒 私人</span>
+                      <span class="share-code-title"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-key"></use></svg>專屬分享碼</span>
                     </div>
                     <div class="share-code-display-row">
                       <code id="personal-share-code-value" class="share-code-pill">------</code>
-                      <button type="button" id="btn-copy-share-code" class="btn secondary btn-sm-pill" title="複製分享碼">
-                        <span>📋 複製</span>
+                      <button type="button" id="btn-copy-share-code" class="btn secondary btn-sm-pill btn-icon-only" title="複製分享碼" aria-label="複製分享碼">
+                        <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-copy"></use></svg>
                       </button>
-                      <button type="button" id="btn-regen-share-code" class="btn secondary btn-sm-pill" title="重新產生分享碼（舊碼將立即失效）">
-                        <span>🔄 重新產生</span>
+                      <button type="button" id="btn-regen-share-code" class="btn secondary btn-sm-pill btn-icon-only" title="重新產生分享碼（舊碼將立即失效）" aria-label="重新產生分享碼">
+                        <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-refresh"></use></svg>
                       </button>
                     </div>
                   </div>
@@ -1807,10 +1807,10 @@
 
                 <div class="personal-meta-actions">
                   <button type="submit" id="btn-save-playlist-meta" class="btn btn-save-setting">
-                    <span>💾 儲存歌單設定</span>
+                    <span>儲存設定</span>
                   </button>
                   <button type="button" id="btn-delete-personal-playlist" class="btn btn-clear-setting danger">
-                    <span>🗑️ 刪除歌單</span>
+                    <span>刪除歌單</span>
                   </button>
                 </div>
               </form>
@@ -1820,7 +1820,7 @@
             <div class="personal-playlist-card" style="margin-top: 20px;">
               <div class="personal-tracks-header">
                 <div>
-                  <h3 class="personal-section-title">🎶 歌單曲目列表</h3>
+                  <h3 class="personal-section-title"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-list-music"></use></svg>歌單曲目列表</h3>
                 </div>
                 <span id="personal-track-count-badge" class="cmd-badge">0 / 500 首</span>
               </div>
@@ -1832,7 +1832,7 @@
                   type="text"
                   id="input-add-playlist-track"
                   class="form-control"
-                  placeholder="輸入歌曲名稱 / 關鍵字，或貼上 YouTube / SoundCloud 網址..."
+                  placeholder="輸入歌曲名稱或網址"
                   autocomplete="off"
                   autocapitalize="off"
                   spellcheck="false"
@@ -1840,7 +1840,7 @@
                   required
                 />
                 <button type="submit" id="btn-add-playlist-track" class="btn btn-save-setting">
-                  <span>➕ 新增歌曲</span>
+                  <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg>新增歌曲</span>
                 </button>
               </form>
               <div id="playlist-add-status" class="playlist-add-status" role="status" aria-live="polite" hidden>
@@ -1854,7 +1854,7 @@
                   type="search"
                   id="input-filter-playlist-tracks"
                   class="form-control"
-                  placeholder="🔍 在歌單中篩選曲名或演出者..."
+                  placeholder="在歌單中篩選曲名或演出者..."
                   autocomplete="off"
                   autocapitalize="off"
                   spellcheck="false"
@@ -1880,7 +1880,7 @@
           <div id="personal-saved-card" class="personal-playlist-card" style="margin-top: 20px;">
             <div class="personal-tracks-header">
               <div>
-                <h3 class="personal-section-title">🔖 已收藏的分享歌單</h3>
+                <h3 class="personal-section-title"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-bookmark"></use></svg>已收藏的分享歌單</h3>
               </div>
             </div>
 
@@ -1897,7 +1897,7 @@
                 required
               />
               <button type="submit" id="btn-save-share-code" class="btn secondary">
-                <span>🔖 透過分享碼收藏歌單</span>
+                <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-bookmark"></use></svg>透過分享碼收藏歌單</span>
               </button>
             </form>
 
@@ -1963,7 +1963,7 @@
     <div id="modal-reaction-role" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="modal-rr-title" aria-hidden="true">
       <div class="modal-card modal-rr-card">
         <div class="modal-header">
-          <h3 id="modal-rr-title">✏️ 編輯表符身分組配置</h3>
+          <h3 class="modal-title-with-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-smile-plus"></use></svg><span id="modal-rr-title">編輯表符身分組配置</span></h3>
           <button id="modal-rr-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
         </div>
         <form id="form-modal-reaction-role" class="modal-body">
@@ -1971,7 +1971,7 @@
           <div id="modal-rr-meta-info" class="rr-modal-meta-bar"></div>
 
           <div id="modal-rr-channel-group" class="form-group" style="display: none;">
-            <label for="modal-rr-channel">📢 發送目標文字頻道</label>
+            <label for="modal-rr-channel"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-megaphone"></use></svg>發送目標文字頻道</label>
             <select id="modal-rr-channel" class="form-control">
               <option value="">-- 請選擇要發送領取訊息的文字頻道 --</option>
             </select>
@@ -1980,17 +1980,17 @@
           <div class="form-group checkbox-group">
             <label class="custom-checkbox-label">
               <input type="checkbox" id="modal-rr-strict" checked />
-              <span>🛡️ 開啟「僅限有效表符」（成員點擊非綁定表符時，機器人自動移除該反應）</span>
+              <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-shield"></use></svg>開啟「僅限有效表符」（成員點擊非綁定表符時，機器人自動移除該反應）</span>
             </label>
           </div>
 
           <div class="form-group">
-            <label id="modal-rr-pairs-label">🧩 目前表符與身分組配對清單 (最多 20 組)</label>
+            <label id="modal-rr-pairs-label"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-list"></use></svg>目前表符與身分組配對清單 (最多 20 組)</label>
             <div id="modal-rr-pairs-list" class="rr-editor-pairs-list" role="group" aria-labelledby="modal-rr-pairs-label"></div>
           </div>
 
           <div class="rr-add-pair-box">
-            <label for="modal-rr-new-emoji" class="rr-add-pair-title">➕ 新增表符配對</label>
+            <label for="modal-rr-new-emoji" class="rr-add-pair-title"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg>新增表符配對</label>
             <div class="rr-add-pair-controls">
               <input autocomplete="off" type="text" id="modal-rr-new-emoji" class="form-control rr-emoji-input" placeholder="輸入表情符號 (如 🎉) 或點選下方表符" />
               <select id="modal-rr-new-role" class="form-control rr-role-select">
@@ -2006,11 +2006,11 @@
           </div>
 
           <div class="form-group">
-            <label for="modal-rr-content" id="modal-rr-content-label">📝 領取訊息文字 (可選填同步更新 Discord 訊息內文)</label>
+            <label for="modal-rr-content" id="modal-rr-content-label"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-note"></use></svg>領取訊息文字 (可選填同步更新 Discord 訊息內文)</label>
             <textarea autocomplete="off" id="modal-rr-content" class="form-control" rows="3" placeholder="留空則保持原 Discord 訊息文字不變；或勾選下方自動排版"></textarea>
             <label class="custom-checkbox-label" style="margin-top: 4px;">
               <input type="checkbox" id="modal-rr-auto-sync-text" />
-              <span>✨ 儲存時依上方配對清單自動排版 Discord 訊息文字</span>
+              <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-sparkles"></use></svg>儲存時依上方配對清單自動排版 Discord 訊息文字</span>
             </label>
           </div>
 
@@ -2030,7 +2030,7 @@
     <div id="modal-manage-warn" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="modal-manage-warn-title" aria-hidden="true">
       <div class="modal-card">
         <div class="modal-header">
-          <h3 id="modal-manage-warn-title">⚠️ 新增成員警告</h3>
+          <h3 class="modal-title-with-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg><span id="modal-manage-warn-title">新增成員警告</span></h3>
           <button id="modal-manage-warn-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
         </div>
         <form id="form-modal-manage-warn" class="modal-body" autocomplete="off">
@@ -2070,7 +2070,7 @@
     <div id="modal-confirm-clear" class="modal-backdrop" style="display: none;" role="alertdialog" aria-modal="true" aria-labelledby="modal-confirm-title" aria-describedby="modal-confirm-message" aria-hidden="true">
       <div class="modal-card modal-confirm-card">
         <div class="modal-header">
-          <h3 id="modal-confirm-title">⚠️ 確認清除設定</h3>
+          <h3 class="modal-title-with-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg><span id="modal-confirm-title">確認清除設定</span></h3>
           <button id="modal-confirm-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
         </div>
         <div class="modal-body">
@@ -2134,7 +2134,7 @@
     <div id="modal-official-playlist" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="modal-official-playlist-title" aria-hidden="true">
       <div class="modal-card modal-official-playlist-card">
         <div class="modal-header">
-          <h3 id="modal-official-playlist-title">🏅 官方歌單</h3>
+          <h3 class="modal-title-with-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-medal"></use></svg><span id="modal-official-playlist-title">官方歌單</span></h3>
           <button id="modal-official-playlist-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
         </div>
         <div class="modal-body">
@@ -2142,10 +2142,10 @@
             <span id="official-track-count-badge" class="cmd-badge">0 / 500 首</span>
             <div class="official-modal-actions">
               <button type="button" id="btn-rename-official-playlist" class="btn secondary btn-sm-pill">
-                <span>✏️ 重新命名</span>
+                <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-pencil"></use></svg>重新命名</span>
               </button>
               <button type="button" id="btn-delete-official-playlist" class="btn btn-clear-setting danger btn-sm-pill">
-                <span>🗑️ 刪除歌單</span>
+                <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-trash"></use></svg>刪除歌單</span>
               </button>
             </div>
           </div>
@@ -2164,7 +2164,7 @@
               required
             />
             <button type="submit" id="btn-add-official-track" class="btn btn-save-setting">
-              <span>➕ 新增歌曲</span>
+              <span><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-plus"></use></svg>新增歌曲</span>
             </button>
           </form>
           <div id="official-add-status" class="playlist-add-status" role="status" aria-live="polite" hidden>
@@ -2184,7 +2184,7 @@
     <div id="modal-block-user-confirm" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="modal-block-user-title" aria-hidden="true">
       <div class="modal-card modal-confirm-card" style="max-width: 480px; width: 92%;">
         <div class="modal-header">
-          <h3 id="modal-block-user-title">⛔ 確認封鎖使用者</h3>
+          <h3 class="modal-title-with-icon"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#i-ban"></use></svg><span id="modal-block-user-title">確認封鎖使用者</span></h3>
           <button id="modal-block-user-close" class="btn-close-modal" type="button" aria-label="關閉">&times;</button>
         </div>
         <form id="form-modal-block-user" class="modal-body" autocomplete="off">

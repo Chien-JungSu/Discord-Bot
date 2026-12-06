@@ -649,23 +649,21 @@ button.dropdown-item.dropdown-owner-btn span {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%) !important;
-  color: #ffffff !important;
-  border: 1px solid rgba(248, 113, 113, 0.55) !important;
+  /* 二次確認彈框的最後一步：唯一使用紅色實心的按鈕 */
+  background: #e5484d;
+  color: #ffffff;
+  border: 1px solid transparent;
   font-weight: 700;
-  border-radius: 9999px !important;
   min-height: 44px;
   padding: 10px 22px;
   cursor: pointer;
-  box-shadow: inset 0 1px 1.5px rgba(255, 255, 255, 0.35), 0 6px 18px rgba(239, 68, 68, 0.35) !important;
-  transition: all 0.2s ease;
+  box-shadow: 0 14px 32px -18px rgba(229, 72, 77, 0.9);
 }
 
-.btn-confirm-danger:hover {
-  background: linear-gradient(135deg, #f87171 0%, #ef4444 100%) !important;
-  border-color: rgba(252, 165, 165, 0.8) !important;
+.btn-confirm-danger:hover:not(:disabled) {
+  background: #f2555a;
+  color: #ffffff;
   transform: translateY(-1px);
-  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.5), 0 8px 24px rgba(239, 68, 68, 0.45) !important;
 }
 
 /* ---------- 邀請橫幅 ---------- */
@@ -856,7 +854,8 @@ button.dropdown-item.dropdown-owner-btn span {
 
 @media (max-width: 480px) {
   .personal-mode .sidebar-personal-nav {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
   }
 }
 
@@ -884,7 +883,8 @@ button.dropdown-item.dropdown-owner-btn span {
 }
 
 .personal-profile-identity {
-  flex: 1;
+  /* 名稱區至少保留 180px，空間不足時讓狀態徽章換到下一行，而不是把名稱擠成直條 */
+  flex: 1 1 180px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -893,12 +893,14 @@ button.dropdown-item.dropdown-owner-btn span {
 
 .personal-profile-identity h3 {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: 1.18rem;
   font-weight: 800;
   color: #ffffff;
 }
 
 .personal-profile-username {
+  overflow-wrap: anywhere;
   font-size: 0.86rem;
   color: var(--muted);
   font-family: monospace;
@@ -1033,7 +1035,8 @@ button.dropdown-item.dropdown-owner-btn span {
 
 @media (max-width: 480px) {
   .sidebar-owner-items {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
   }
 }
 
@@ -1318,47 +1321,85 @@ select.form-control option,
   accent-color: var(--primary);
 }
 
+/* ==========================================================================
+   控制面板按鈕系統（夜空設計語言）
+   依「這顆按鈕會做什麼」分成五種外觀，整個控制面板共用：
+   - 主要（.btn.primary、.btn-save-setting）：Discord 藍紫色實心，儲存、新增、送出等主要行動
+     （控制面板操作頻繁，改用與標籤同色系的藍紫色，避免整頁都是亮橘色而顯得突兀）
+   - 次要（.btn.secondary）：深色底＋細邊框，取消、複製、重新整理等輔助操作
+   - 危險（.btn-clear-setting、.btn.danger）：紅色外框，清除、刪除、封鎖等破壞性操作（點擊後仍需二次確認）
+   - 確認危險（.btn-confirm-danger）：紅色實心，只出現在二次確認彈框的最後一步
+   - 警示（.btn.warning）：琥珀色外框，影響全部伺服器的批次操作
+   清單列內的小工具按鈕（.btn-icon-action 等）另見檔案末段「清單列工具按鈕」。
+   ========================================================================== */
 .form-actions {
   display: flex;
-  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
   margin-top: 10px;
 }
 
-/* ---------- 綠色配色：儲存設定按鈕 ---------- */
+.site-night .btn {
+  min-height: 44px;
+  padding: 10px 20px;
+  font-size: 0.92rem;
+  line-height: 1.25;
+  font-family: inherit;
+  white-space: nowrap;
+  transition: background-color 0.18s ease,
+              border-color 0.18s ease,
+              color 0.18s ease,
+              box-shadow 0.18s ease,
+              transform 0.18s ease;
+}
+
+/* 控制面板不使用舊的玻璃掃光 */
+.site-night .btn::before {
+  display: none;
+}
+
+.site-night .btn:disabled,
+.site-night .btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+/* ---------- 主要：儲存設定／新增／送出（含未儲存提示列的「儲存設定」） ----------
+   控制面板的主要色改用 Discord 藍紫；以 body.site-night 提高權重，覆寫 night.css 的琥珀色 .btn.primary */
+.site-night {
+  --panel-accent: #5865f2;
+  --panel-accent-hover: #6b77f6;
+  --panel-accent-press: #4752c4;
+}
+
 .btn-save-setting,
-.btn-save-setting:visited {
-  background: linear-gradient(135deg, rgba(52, 211, 153, 0.24) 0%, rgba(16, 185, 129, 0.12) 100%) !important;
-  border: 1px solid rgba(52, 211, 153, 0.5) !important;
-  color: #ffffff !important;
-  box-shadow: inset 0 1px 1.5px 0 rgba(255, 255, 255, 0.45),
-              inset 0 -1px 2px 0 rgba(0, 0, 0, 0.3),
-              0 8px 24px rgba(16, 185, 129, 0.28),
-              0 0 16px rgba(52, 211, 153, 0.2) !important;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+.btn-save-setting:visited,
+body.site-night .btn.primary,
+body.site-night .btn.primary:visited {
+  background: var(--panel-accent);
+  border: 1px solid transparent;
+  color: #ffffff;
+  box-shadow: 0 12px 28px -18px rgba(88, 101, 242, 0.9);
   cursor: pointer;
 }
 
-.btn-save-setting:hover {
-  background: linear-gradient(135deg, rgba(52, 211, 153, 0.38) 0%, rgba(16, 185, 129, 0.2) 100%) !important;
-  border-color: rgba(52, 211, 153, 0.8) !important;
-  box-shadow: inset 0 1px 2px 0 rgba(255, 255, 255, 0.65),
-              0 12px 32px rgba(16, 185, 129, 0.38),
-              0 0 24px rgba(52, 211, 153, 0.32) !important;
-  color: #ffffff !important;
-  transform: translateY(-2px) scale(1.02);
+.btn-save-setting:hover:not(:disabled),
+body.site-night .btn.primary:hover:not(:disabled) {
+  background: var(--panel-accent-hover);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 16px 32px -18px rgba(88, 101, 242, 1);
+  transform: translateY(-1px);
 }
 
-.btn-save-setting:active {
-  transform: scale(0.96);
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4) !important;
-}
-
-.btn-save-setting:disabled,
-.btn-save-setting:disabled:hover,
-.btn-save-setting:disabled:active {
-  opacity: 0.65;
-  cursor: not-allowed;
-  transform: none;
+.btn-save-setting:active:not(:disabled),
+body.site-night .btn.primary:active:not(:disabled) {
+  background: var(--panel-accent-press);
+  transform: translateY(0);
+  box-shadow: none;
 }
 
 .visually-hidden {
@@ -1373,7 +1414,7 @@ select.form-control option,
   border: 0;
 }
 
-/* ---------- 紅色配色：清除設定／危險操作按鈕（刪除歌單、清除設定） ---------- */
+/* ---------- 危險：清除設定／刪除歌單／封鎖（紅色外框，不搶主要按鈕的視線） ---------- */
 .btn-clear-setting,
 .btn-clear-setting:visited,
 .btn.danger,
@@ -1384,114 +1425,93 @@ select.form-control option,
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 12px 22px;
-  border-radius: 9999px;
-  font-size: 0.95rem;
+  background: transparent;
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  color: #fca5a5;
   font-weight: 700;
   text-decoration: none;
-  background: linear-gradient(135deg, rgba(248, 113, 113, 0.22) 0%, rgba(239, 68, 68, 0.1) 100%) !important;
-  border: 1px solid rgba(248, 113, 113, 0.45) !important;
-  color: #ffffff !important;
-  box-shadow: inset 0 1px 1.5px 0 rgba(255, 255, 255, 0.4),
-              inset 0 -1px 2px 0 rgba(0, 0, 0, 0.3),
-              0 8px 24px rgba(239, 68, 68, 0.25),
-              0 0 16px rgba(248, 113, 113, 0.18) !important;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  box-shadow: none;
   cursor: pointer;
-  transition: transform 0.28s var(--motion-spring),
-              background 0.25s ease,
-              border-color 0.25s ease,
-              box-shadow 0.25s ease,
-              color 0.2s ease;
 }
 
-.btn-clear-setting:hover,
-.btn.danger:hover,
-.btn-danger:hover {
-  background: linear-gradient(135deg, rgba(248, 113, 113, 0.35) 0%, rgba(239, 68, 68, 0.18) 100%) !important;
-  border-color: rgba(248, 113, 113, 0.8) !important;
-  box-shadow: inset 0 1px 2px 0 rgba(255, 255, 255, 0.6),
-              0 12px 32px rgba(239, 68, 68, 0.35),
-              0 0 24px rgba(248, 113, 113, 0.3) !important;
-  color: #ffffff !important;
-  transform: translateY(-2px) scale(1.02);
+.btn-clear-setting:hover:not(:disabled),
+.btn.danger:hover:not(:disabled),
+.btn-danger:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: #f87171;
+  color: #fecaca;
+  transform: translateY(-1px);
 }
 
-.btn-clear-setting:active,
-.btn.danger:active,
-.btn-danger:active {
-  transform: scale(0.96);
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4) !important;
+.btn-clear-setting:active:not(:disabled),
+.btn.danger:active:not(:disabled),
+.btn-danger:active:not(:disabled) {
+  background: rgba(248, 113, 113, 0.2);
+  transform: translateY(0);
 }
 
 .btn-danger-action {
-  color: #f87171 !important;
-  border-color: rgba(248, 113, 113, 0.35) !important;
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.35);
 }
 
 .btn-danger-action:hover {
-  background: rgba(248, 113, 113, 0.2) !important;
-  border-color: #f87171 !important;
+  background: rgba(248, 113, 113, 0.12);
+  border-color: #f87171;
 }
 
-/* ---------- 貨幣管理：綠色「加值」按鈕 ---------- */
-.btn-currency-add,
-.btn-currency-add:visited {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.38) 0%, rgba(5, 150, 105, 0.24) 100%) !important;
-  border: 1px solid rgba(52, 211, 153, 0.65) !important;
-  color: #ffffff !important;
-  font-weight: 600;
-  box-shadow: inset 0 1px 1.5px 0 rgba(255, 255, 255, 0.45),
-              0 4px 14px rgba(16, 185, 129, 0.32),
-              0 0 12px rgba(52, 211, 153, 0.22) !important;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+/* ---------- 警示：套用到所有伺服器等批次操作（琥珀色外框） ---------- */
+.btn.warning,
+.btn.warning:visited {
+  background: transparent;
+  border: 1px solid rgba(242, 165, 22, 0.55);
+  color: #fcd37a;
+  box-shadow: none;
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.btn-currency-add:hover {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.55) 0%, rgba(5, 150, 105, 0.38) 100%) !important;
-  border-color: rgba(52, 211, 153, 0.95) !important;
-  box-shadow: inset 0 1px 2px 0 rgba(255, 255, 255, 0.7),
-              0 8px 24px rgba(16, 185, 129, 0.45),
-              0 0 18px rgba(52, 211, 153, 0.35) !important;
-  color: #ffffff !important;
-  transform: translateY(-2px) scale(1.02);
+.btn.warning:hover:not(:disabled) {
+  background: rgba(242, 165, 22, 0.12);
+  border-color: var(--night-amber, #f2a516);
+  color: #ffe2a3;
+  transform: translateY(-1px);
 }
 
-.btn-currency-add:active {
-  transform: scale(0.96);
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4) !important;
-}
-
-/* ---------- 貨幣管理：紅色「扣款」按鈕 ---------- */
+/* ---------- 貨幣管理：加值（綠框）／扣款（紅框），與「設定為」次要按鈕並排 ---------- */
+.btn-currency-add,
+.btn-currency-add:visited,
 .btn-currency-deduct,
 .btn-currency-deduct:visited {
-  background: linear-gradient(135deg, rgba(239, 68, 68, 0.38) 0%, rgba(220, 38, 38, 0.24) 100%) !important;
-  border: 1px solid rgba(248, 113, 113, 0.65) !important;
-  color: #ffffff !important;
-  font-weight: 600;
-  box-shadow: inset 0 1px 1.5px 0 rgba(255, 255, 255, 0.4),
-              0 4px 14px rgba(239, 68, 68, 0.32),
-              0 0 12px rgba(248, 113, 113, 0.22) !important;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  background: transparent;
+  font-weight: 700;
+  box-shadow: none;
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.btn-currency-deduct:hover {
-  background: linear-gradient(135deg, rgba(239, 68, 68, 0.55) 0%, rgba(220, 38, 38, 0.38) 100%) !important;
-  border-color: rgba(248, 113, 113, 0.95) !important;
-  box-shadow: inset 0 1px 2px 0 rgba(255, 255, 255, 0.7),
-              0 8px 24px rgba(239, 68, 68, 0.45),
-              0 0 18px rgba(248, 113, 113, 0.35) !important;
-  color: #ffffff !important;
-  transform: translateY(-2px) scale(1.02);
+.btn-currency-add,
+.btn-currency-add:visited {
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  color: #6ee7b7;
 }
 
-.btn-currency-deduct:active {
-  transform: scale(0.96);
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4) !important;
+.btn-currency-add:hover:not(:disabled) {
+  background: rgba(52, 211, 153, 0.12);
+  border-color: #34d399;
+  color: #a7f3d0;
+  transform: translateY(-1px);
+}
+
+.btn-currency-deduct,
+.btn-currency-deduct:visited {
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  color: #fca5a5;
+}
+
+.btn-currency-deduct:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: #f87171;
+  color: #fecaca;
+  transform: translateY(-1px);
 }
 
 /* ---------- 關鍵字自動回覆卡片清單 ---------- */
@@ -1639,60 +1659,54 @@ select.form-control option,
   word-break: break-word;
 }
 
+/* ---------- 清單列工具按鈕（編輯／暫停／上下移動／刪除等） ----------
+   比表單底部的主要按鈕小一階：深色底＋細邊框；刪除類改成紅字紅框 */
 .btn-icon-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  color: #ffffff;
+  gap: 6px;
+  min-height: 36px;
+  background: var(--night-overlay, #1b2236);
+  border: 1px solid var(--night-line-strong, #36415c);
+  color: var(--night-ink, #e8ecf4);
   padding: 6px 12px;
   border-radius: 10px;
-  font-size: 0.82rem;
+  font-size: 0.84rem;
   font-weight: 600;
+  font-family: inherit;
   white-space: nowrap;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
 }
 
 .btn-icon-action:hover:not(:disabled) {
-  background: rgba(141, 180, 255, 0.16);
-  border-color: rgba(141, 180, 255, 0.45);
-  transform: translateY(-1px);
+  background: #222b42;
+  border-color: rgba(141, 180, 255, 0.6);
+  color: #ffffff;
 }
 
 .btn-icon-action:disabled {
   opacity: 0.4;
   cursor: not-allowed;
-  transform: none;
 }
 
 .btn-icon-action.delete,
 .btn-icon-action.danger,
 .btn-icon-action.btn-track-del,
 .btn-icon-action.btn-remove-saved-pl {
-  color: #f87171 !important;
-  border-color: rgba(248, 113, 113, 0.45) !important;
-  background: rgba(248, 113, 113, 0.12) !important;
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.4);
+  background: transparent;
 }
 
-.btn-icon-action.delete:hover,
-.btn-icon-action.danger:hover,
-.btn-icon-action.btn-track-del:hover,
-.btn-icon-action.btn-remove-saved-pl:hover {
-  background: rgba(248, 113, 113, 0.28) !important;
-  border-color: rgba(248, 113, 113, 0.8) !important;
-  color: #ffffff !important;
-  box-shadow: 0 0 14px rgba(248, 113, 113, 0.35);
-  transform: translateY(-1px);
-}
-
-.btn-icon-action.delete:active,
-.btn-icon-action.danger:active,
-.btn-icon-action.btn-track-del:active,
-.btn-icon-action.btn-remove-saved-pl:active {
-  transform: scale(0.96);
+.btn-icon-action.delete:hover:not(:disabled),
+.btn-icon-action.danger:hover:not(:disabled),
+.btn-icon-action.btn-track-del:hover:not(:disabled),
+.btn-icon-action.btn-remove-saved-pl:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: #f87171;
+  color: #fecaca;
 }
 
 .empty-rules-hint {
@@ -1927,11 +1941,13 @@ select.form-control option,
 }
 
 .btn-remove-reply-block {
-  background: rgba(248, 113, 113, 0.12);
-  border: 1px solid rgba(248, 113, 113, 0.3);
-  color: #f87171;
+  background: transparent;
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  color: #fca5a5;
   border-radius: 8px;
-  padding: 3px 9px;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-family: inherit;
   font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
@@ -1939,8 +1955,9 @@ select.form-control option,
 }
 
 .btn-remove-reply-block:hover {
-  background: rgba(248, 113, 113, 0.25);
-  color: #ffffff;
+  background: rgba(248, 113, 113, 0.12);
+  border-color: #f87171;
+  color: #fecaca;
 }
 
 .reply-block-textarea {
@@ -2050,11 +2067,13 @@ select.rr-draft-role-select {
 }
 
 .btn-rr-remove-pair {
-  background: rgba(248, 113, 113, 0.12);
-  border: 1px solid rgba(248, 113, 113, 0.3);
-  color: #f87171;
-  border-radius: 8px;
-  padding: 6px 10px;
+  background: transparent;
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  color: #fca5a5;
+  border-radius: 10px;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-family: inherit;
   font-size: 0.8rem;
   cursor: pointer;
   white-space: nowrap;
@@ -2062,8 +2081,9 @@ select.rr-draft-role-select {
 }
 
 .btn-rr-remove-pair:hover {
-  background: rgba(248, 113, 113, 0.25);
-  color: #ffffff;
+  background: rgba(248, 113, 113, 0.12);
+  border-color: #f87171;
+  color: #fecaca;
 }
 
 .rr-add-pair-box {
@@ -2528,13 +2548,28 @@ html.modal-open {
 }
 
 .btn-close-modal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  padding: 0;
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
+  border-radius: 10px;
   color: var(--muted);
-  font-size: 1.5rem;
-  cursor: pointer;
+  font-size: 1.4rem;
+  font-family: inherit;
   line-height: 1;
-  padding: 2px 6px;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.btn-close-modal:hover {
+  background: var(--night-overlay, #1b2236);
+  border-color: var(--night-line-strong, #36415c);
+  color: #ffffff;
 }
 
 .modal-body {
@@ -2573,7 +2608,6 @@ html.modal-open {
 .modal-footer .btn {
   min-height: 44px;
   padding: 10px 22px;
-  border-radius: 9999px;
 }
 
 /* ---------- Toast 提示通知 (右下角) 與回到頂部按鈕位置協調 ---------- */
@@ -2712,15 +2746,13 @@ progress.loading-spinner::-moz-progress-bar {
   right: max(20px, calc((100% - 1040px) / 2));
   bottom: 18px;
   z-index: 260;
-  background: rgba(15, 23, 42, 0.94);
-  border: 1px solid rgba(141, 180, 255, 0.42);
-  border-radius: 18px;
-  padding: 12px 20px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65),
-              0 0 24px rgba(141, 180, 255, 0.14),
-              inset 0 1px 1.5px rgba(255, 255, 255, 0.22);
-  backdrop-filter: blur(28px) saturate(200%);
-  -webkit-backdrop-filter: blur(28px) saturate(200%);
+  /* 夜空實色卡片：與面板卡片同色，左側藍紫色條提示「有變更待儲存」 */
+  background: var(--night-raised, #151b2b);
+  border: 1px solid var(--night-line-strong, #36415c);
+  border-left: 3px solid var(--panel-accent, #5865f2);
+  border-radius: 16px;
+  padding: 12px 16px 12px 20px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -2746,9 +2778,10 @@ progress.loading-spinner::-moz-progress-bar {
 }
 
 .unsaved-bar-text {
+  min-width: 0;
   font-size: clamp(0.88rem, 0.851rem + 0.124vw, 0.95rem);
   font-weight: 700;
-  color: #ffffff;
+  color: var(--night-ink, #e8ecf4);
   letter-spacing: 0.02em;
   text-align: left;
 }
@@ -2765,7 +2798,6 @@ progress.loading-spinner::-moz-progress-bar {
   min-height: 38px !important;
   padding: 8px 18px !important;
   font-size: 0.88rem !important;
-  border-radius: 9999px !important;
 }
 
 /* ---------- AI 封測未授權提示卡片 ---------- */
@@ -2972,37 +3004,42 @@ progress.loading-spinner::-moz-progress-bar {
 }
 
 .btn-ai-auth {
-  padding: 8px 16px;
-  font-size: 0.85rem;
+  min-height: 36px;
+  padding: 6px 14px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  font-family: inherit;
   border-radius: 10px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  white-space: nowrap;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
 }
 
+/* 授權＝主要行動（藍紫實心）；撤銷＝危險（紅框） */
 .btn-ai-auth.btn-grant {
-  background: linear-gradient(135deg, #10b981, #059669);
-  color: #fff;
-  border: none;
-  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);
+  background: var(--panel-accent, #5865f2);
+  color: #ffffff;
+  border: 1px solid transparent;
 }
 
 .btn-ai-auth.btn-grant:hover {
-  filter: brightness(1.1);
-  transform: translateY(-1px);
+  background: var(--panel-accent-hover, #6b77f6);
 }
 
 .btn-ai-auth.btn-revoke {
-  background: rgba(239, 68, 68, 0.15);
-  color: #f87171;
-  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: transparent;
+  color: #fca5a5;
+  border: 1px solid rgba(248, 113, 113, 0.45);
 }
 
 .btn-ai-auth.btn-revoke:hover {
-  background: rgba(239, 68, 68, 0.25);
-  border-color: rgba(239, 68, 68, 0.6);
+  background: rgba(248, 113, 113, 0.12);
+  border-color: #f87171;
+  color: #fecaca;
 }
 
 /* ---------- 響應式斷點 ---------- */
@@ -3060,9 +3097,11 @@ progress.loading-spinner::-moz-progress-bar {
     border-radius: 16px;
   }
 
+  /* 直向排列時不可換行：多行 flex 的子元素只會撐到自身內容寬度，長頻道名稱會超出卡片 */
   .rule-card-header,
   .rr-card-header {
     flex-direction: column;
+    flex-wrap: nowrap;
     align-items: stretch;
     gap: 10px;
   }
@@ -3132,17 +3171,26 @@ progress.loading-spinner::-moz-progress-bar {
     padding: 10px 12px;
   }
 
+  /* 手機版：金額輸入框與「覆寫」各佔一整列，加值／扣款並排；
+     改用格狀排列，避免直向 flex 把輸入框的 flex-basis（180px）當成高度而異常拉長 */
   .modify-row {
-    flex-direction: column;
-    align-items: stretch;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
+  }
+
+  .modify-row input.form-control,
+  .modify-row .form-control,
+  .modify-row #btn-set-balance {
+    grid-column: 1 / -1;
   }
 
   .modify-row input.form-control,
   .modify-row .form-control,
   .modify-row .btn {
     width: 100%;
-    height: 42px;
+    min-width: 0;
+    height: 44px;
   }
 
   /* 手機版指令清單：改為雙行卡片式結構，徹底解決表格欄位擠壓與直書斷行問題 */
@@ -3316,7 +3364,8 @@ progress.loading-spinner::-moz-progress-bar {
 
 @media (max-width: 480px) {
   .sidebar-nav {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
   }
 
   .rr-editor-pair-row {
@@ -3328,13 +3377,19 @@ progress.loading-spinner::-moz-progress-bar {
     display: none;
   }
 
-  .form-actions {
-    flex-direction: column;
+  /* 手機上按鈕並排平分一列（順序不變），按鈕多時自動換行 */
+  .form-actions,
+  .personal-meta-actions {
+    gap: 10px;
   }
 
-  .form-actions .btn {
-    width: 100%;
+  .form-actions .btn,
+  .personal-meta-actions .btn {
+    flex: 1 1 0;
+    min-width: max-content;
     justify-content: center;
+    padding-left: 14px;
+    padding-right: 14px;
   }
 }
 
@@ -3445,9 +3500,10 @@ progress.loading-spinner::-moz-progress-bar {
 }
 
 .btn-sm-pill {
-  min-height: 38px !important;
+  min-height: 36px !important;
   padding: 6px 14px !important;
   font-size: 0.84rem !important;
+  border-radius: 10px !important;
 }
 
 .personal-tracks-header {
@@ -3537,13 +3593,14 @@ progress.loading-spinner::-moz-progress-bar {
   min-height: 34px;
   padding: 6px 12px;
   border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid var(--night-line-strong, #36415c);
+  background: var(--night-overlay, #1b2236);
   color: #e2e8f0;
   font-size: 0.84rem;
   font-weight: 600;
+  font-family: inherit;
   cursor: pointer;
-  transition: all 0.16s ease;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
   white-space: nowrap;
 }
 
@@ -3556,17 +3613,15 @@ progress.loading-spinner::-moz-progress-bar {
 .btn-page-nav:hover:not(:disabled),
 .btn-page-num:hover:not(:disabled) {
   background: rgba(141, 180, 255, 0.14);
-  border-color: rgba(141, 180, 255, 0.45);
+  border-color: rgba(141, 180, 255, 0.6);
   color: #ffffff;
-  transform: translateY(-1px);
 }
 
 .btn-page-num.active {
-  background: rgba(141, 180, 255, 0.22);
+  background: rgba(141, 180, 255, 0.18);
   border-color: #8db4ff;
-  color: #8db4ff;
+  color: #dbe6ff;
   font-weight: 800;
-  box-shadow: 0 0 12px rgba(141, 180, 255, 0.2);
 }
 
 .btn-page-nav:disabled,
@@ -4207,21 +4262,27 @@ progress.loading-spinner::-moz-progress-bar {
 }
 
 .btn-refresh-list {
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: var(--text, #f8fafc);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-height: 36px;
+  background: var(--night-overlay, #1b2236);
+  border: 1px solid var(--night-line-strong, #36415c);
+  color: var(--night-ink, #e8ecf4);
   padding: 6px 12px;
-  border-radius: 8px;
-  font-size: 0.8rem;
+  border-radius: 10px;
+  font-size: 0.84rem;
   font-weight: 600;
+  font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 0.18s ease, border-color 0.18s ease;
 }
 
 .btn-refresh-list:hover {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(141, 180, 255, 0.45);
+  background: #222b42;
+  border-color: rgba(141, 180, 255, 0.6);
 }
 
 .auth-filter-pills {
@@ -4232,10 +4293,12 @@ progress.loading-spinner::-moz-progress-bar {
 }
 
 .auth-filter-btn {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  min-height: 32px;
+  background: var(--night-overlay, #1b2236);
+  border: 1px solid var(--night-line, #252e42);
   color: var(--muted, #94a3b8);
-  padding: 5px 10px;
+  font-family: inherit;
+  padding: 5px 12px;
   border-radius: 999px;
   font-size: 0.78rem;
   font-weight: 600;
@@ -4389,11 +4452,12 @@ progress.loading-spinner::-moz-progress-bar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 7px;
-  font-size: 0.78rem;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 0.8rem;
   font-weight: 600;
+  font-family: inherit;
   cursor: pointer;
   text-decoration: none;
   white-space: nowrap;
@@ -4401,30 +4465,36 @@ progress.loading-spinner::-moz-progress-bar {
 }
 
 .auth-btn-neutral {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: var(--text, #f8fafc);
+  background: var(--night-overlay, #1b2236);
+  border: 1px solid var(--night-line-strong, #36415c);
+  color: var(--night-ink, #e8ecf4);
 }
 
 .auth-btn-neutral:hover {
-  background: rgba(255, 255, 255, 0.15);
+  background: #222b42;
+  border-color: rgba(141, 180, 255, 0.6);
 }
 
 .auth-btn-unblock {
-  background: rgba(52, 211, 153, 0.15);
-  border: 1px solid rgba(52, 211, 153, 0.35);
-  color: #34d399;
+  background: transparent;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+.auth-btn-unblock:hover {
+  background: rgba(52, 211, 153, 0.12);
+  border-color: #34d399;
 }
 
 .auth-btn-sm.danger {
-  background: rgba(239, 68, 68, 0.14);
-  border: 1px solid rgba(239, 68, 68, 0.32);
-  color: #f87171;
+  background: transparent;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
 }
 
 .auth-btn-sm.danger:hover {
-  background: rgba(239, 68, 68, 0.26);
-  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(248, 113, 113, 0.12);
+  border-color: #f87171;
   color: #fecaca;
 }
 
@@ -5671,4 +5741,207 @@ button.dropdown-item:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 3px;
   border-color: rgba(141, 180, 255, 0.45);
+}
+
+/* ==========================================================================
+   手機版排版細修（≤ 480px）
+   - 側欄分頁改成兩欄緊湊格狀，不必先捲過一整排選單才看到設定內容
+   - 長文字（頻道名稱、網址、統計標籤）一律在容器內換行或省略，不再超出卡片
+   ========================================================================== */
+.rule-card-title-group > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+#personal-profile-url-value {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: clamp(0.95rem, 0.85rem + 0.5vw, 1.15rem);
+}
+
+@media (max-width: 480px) {
+  .panel-sidebar {
+    padding: 14px;
+    border-radius: 20px;
+  }
+
+  .sidebar-header {
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+  }
+
+  .nav-tab,
+  .sidebar-owner-nav .owner-subtab-btn,
+  .sidebar-personal-nav .personal-subtab-btn {
+    gap: 8px;
+    min-height: 48px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    font-size: 0.84rem;
+    line-height: 1.3;
+    border-color: var(--night-line, #252e42);
+    background: rgba(14, 19, 32, 0.55);
+  }
+
+  .nav-tab.active,
+  .sidebar-owner-nav .owner-subtab-btn.active,
+  .sidebar-personal-nav .personal-subtab-btn.active {
+    border-color: rgba(141, 180, 255, 0.55);
+  }
+
+  .sidebar-owner-group + .sidebar-owner-group {
+    padding-top: 8px;
+  }
+
+  .sidebar-group-label {
+    padding: 0 4px 2px;
+  }
+
+  .auth-overview-strip {
+    gap: 6px;
+  }
+
+  .auth-overview-card {
+    padding: 10px;
+    min-width: 0;
+  }
+
+  .auth-overview-label {
+    font-size: 0.72rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .personal-profile-hero {
+    gap: 12px;
+  }
+
+  .personal-profile-actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}
+
+/* ==========================================================================
+   SVG 圖示（取代 emoji）
+   圖示庫在 templates/_panel_icons.html，以 <use href="#i-名稱"> 引用；
+   線條顏色跟隨文字（currentColor），大小跟隨字級（em），在各裝置上呈現一致
+   ========================================================================== */
+.ui-icon-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.ui-icon {
+  display: inline-block;
+  width: 1.1em;
+  height: 1.1em;
+  flex-shrink: 0;
+  vertical-align: -0.18em;
+  margin-inline-end: 0.4em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 本身已用 gap 排版或只放圖示的容器：不再額外留右側間距 */
+:is(.btn, .btn-icon-action, .btn-ai-auth, .rule-status-badge, .rule-scope-badge, .toast,
+    .modal-title-with-icon, .tab-icon, .toast-icon, .no-guilds-icon, .invite-banner-icon,
+    .personal-empty-icon, .personal-track-drag-handle, .status-item-drag-handle, .rr-pair-arrow,
+    .bp-avatar-hover-overlay) > .ui-icon {
+  margin-inline-end: 0;
+}
+
+/* 標題前的圖示用藍色點綴，與夜空的連結色一致 */
+:is(h2, h3, .manage-section-title, .bp-card-title, .share-code-title, .personal-section-title,
+    .rule-section-label, .bp-preview-micro-label, label) > .ui-icon {
+  color: var(--night-route, #8db4ff);
+}
+
+.tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.15em;
+}
+
+.modal-title-with-icon {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+#modal-confirm-clear .modal-title-with-icon > .ui-icon,
+#modal-block-user-confirm .modal-title-with-icon > .ui-icon {
+  color: #f87171;
+}
+
+#modal-manage-warn .modal-title-with-icon > .ui-icon {
+  color: #fbbf24;
+}
+
+/* 狀態圓點 */
+.ui-icon.is-online { color: #34d399; }
+.ui-icon.is-offline { color: #64748b; }
+.ui-icon.is-live { color: #f87171; }
+
+.rule-status-badge .ui-icon,
+.rule-scope-badge .ui-icon {
+  width: 1em;
+  height: 1em;
+}
+
+/* Toast 狀態圖示 */
+.toast-icon {
+  display: inline-flex;
+  font-size: 1.2rem;
+  flex-shrink: 0;
+}
+
+.toast.success .toast-icon { color: #34d399; }
+.toast.warning .toast-icon { color: #fbbf24; }
+.toast.error .toast-icon { color: #f87171; }
+.toast.info .toast-icon { color: var(--night-route, #8db4ff); }
+
+/* 大型裝飾圖示 */
+.no-guilds-icon,
+.invite-banner-icon,
+.personal-empty-icon {
+  display: inline-flex;
+  color: var(--night-route, #8db4ff);
+}
+
+.no-guilds-icon .ui-icon,
+.invite-banner-icon .ui-icon,
+.personal-empty-icon .ui-icon {
+  stroke-width: 1.6;
+}
+
+.no-guilds-icon {
+  color: #fbbf24;
+}
+
+.personal-track-drag-handle,
+.status-item-drag-handle {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* 只放圖示的按鈕（複製分享碼、重新產生）：正方形，靠 aria-label 與 title 說明用途 */
+.btn.btn-icon-only {
+  width: 40px;
+  min-width: 40px;
+  padding: 0 !important;
+}
+
+.btn.btn-icon-only .ui-icon {
+  width: 18px;
+  height: 18px;
 }
