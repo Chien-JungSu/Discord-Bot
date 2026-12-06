@@ -4873,3 +4873,108 @@ def test_home_status_numbers_count_up_only_after_first_scroll_into_view():
     # 「查看監控紀錄」在手機上不可在字中間斷行
     assert 'white-space: nowrap;' in css.split('.home-note .home-link {', 1)[1].split('}', 1)[0]
     assert 'white-space: nowrap;' in css.split('.live-num.is-text {', 1)[1].split('}', 1)[0]
+
+
+def test_footer_pages_main_fills_container_width():
+    """body 為直向 flex 時，main 的 margin: 0 auto 會改用內容寬度，長段落把 main 撐得比手機螢幕寬，
+    造成 docs／privacy 等頁面在手機上異常放大且無法縮回；main 必須明確撐滿容器寬度。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    common = open(_os.path.join(base, 'static', 'css', 'common.css'), encoding='utf-8').read()
+    block = common.split('body:has(> .site-footer) > main {', 1)[1].split('}', 1)[0]
+    assert 'width: 100%;' in block and 'min-width: 0;' in block
+
+
+def test_panel_button_system_and_mobile_layout():
+    """控制面板按鈕統一為夜空配色：儲存＝藍紫實心、清除／刪除＝紅框、二次確認＝紅色實心，
+    不再以 !important 堆疊舊的玻璃光暈；手機版分頁改兩欄、表單按鈕並排，長頻道名稱不超出卡片。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    css = open(_os.path.join(base, 'static', 'css', 'panel.css'), encoding='utf-8').read()
+
+    def block(selector):
+        return css.split(selector + ' {', 1)[1].split('}', 1)[0]
+
+    save = block('body.site-night .btn.primary,\nbody.site-night .btn.primary:visited')
+    assert 'var(--panel-accent)' in save and '!important' not in save
+    assert '--panel-accent: #5865f2;' in css
+    # 未儲存提示列也改為夜空實色卡片，儲存鈕沿用主要按鈕樣式
+    bar = block('.unsaved-changes-bar')
+    assert 'backdrop-filter' not in bar and 'var(--panel-accent' in bar
+    danger = block('.btn-danger,\n.btn-danger:visited')
+    assert 'background: transparent;' in danger and '!important' not in danger
+    confirm = block('.btn-confirm-danger,\n.btn-confirm-danger:visited')
+    assert '#e5484d' in confirm and '!important' not in confirm
+    assert '.btn.warning,' in css
+    mobile = css.split('@media (max-width: 480px) {\n  .sidebar-nav {', 1)[1].split('\n}', 1)[0]
+    assert 'grid-template-columns: repeat(2, minmax(0, 1fr));' in mobile
+    assert '.personal-meta-actions .btn {' in mobile and 'flex: 1 1 0;' in mobile
+    header = css.split('  .rule-card-header,\n  .rr-card-header {', 1)[1].split('}', 1)[0]
+    assert 'flex-wrap: nowrap;' in header
+    assert '  .modify-row {\n    display: grid;' in css
+
+
+
+def test_panel_uses_svg_icons_instead_of_emoji():
+    """控制面板介面圖示統一使用 SVG 圖示庫（_panel_icons.html），不再混用 emoji；
+    個人歌單分享碼區不顯示公開狀態標籤，複製／重新產生為純圖示按鈕並保留 aria-label。"""
+    import re as _re
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    html = open(_os.path.join(base, 'templates', 'panel.html'), encoding='utf-8').read()
+    js = open(_os.path.join(base, 'static', 'js', 'panel.js'), encoding='utf-8').read()
+    sprite = open(_os.path.join(base, 'templates', '_panel_icons.html'), encoding='utf-8').read()
+
+    assert "{% include '_panel_icons.html' %}" in html
+    assert 'personal-playlist-vis-badge' not in html
+    assert 'visBadge' not in js
+
+    emoji = _re.compile('[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50\u2B55\u231A-\u23FF]')
+    # 唯一允許的 emoji 為表符輸入框 placeholder 的範例字元
+    leftover = [m.group(0) for m in emoji.finditer(html)]
+    assert leftover == ['🎉'], leftover
+    js_code = '\n'.join(line for line in js.splitlines() if not line.strip().startswith('//'))
+    assert not emoji.search(js_code), emoji.search(js_code)
+
+    defined = set(_re.findall(r'<symbol id="i-([a-z0-9-]+)"', sprite))
+    used = set(_re.findall(r'href="#i-([a-z0-9-]+)"', html))
+    used |= set(_re.findall(r"uiIcon\('([a-z0-9-]+)'", js))
+    assert used and used <= defined, used - defined
+
+    for btn_id in ('btn-copy-share-code', 'btn-regen-share-code'):
+        tag = html.split(f'id="{btn_id}"', 1)[1].split('</button>', 1)[0]
+        assert 'aria-label=' in tag and '<svg class="ui-icon"' in tag
+
+
+def test_panel_sidebar_hover_peek_and_mobile_toggle():
+    """側欄分類摺疊：桌面（有滑鼠）平常為圖示軌道，游標停留／鍵盤聚焦時展開並推開內容（不重疊）、離開自動收回，
+    不再提供收合按鈕；手機收成一列目前分類，選好分類後自動收回。"""
+    base = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    html = open(_os.path.join(base, 'templates', 'panel.html'), encoding='utf-8').read()
+    js = open(_os.path.join(base, 'static', 'js', 'panel.js'), encoding='utf-8').read()
+    css = open(_os.path.join(base, 'static', 'css', 'panel.css'), encoding='utf-8').read()
+    sprite = open(_os.path.join(base, 'templates', '_panel_icons.html'), encoding='utf-8').read()
+
+    assert '<aside class="panel-sidebar" id="panel-sidebar">' in html
+    assert 'btn-sidebar-collapse' not in html and 'panel-left' not in sprite
+    assert 'id="btn-sidebar-nav-toggle"' in html and '<symbol id="i-chevron-down"' in sprite
+
+    assert 'function initSidebarCollapse()' in js and 'initSidebarCollapse();' in js
+    assert 'sidebarRail' not in js and 'localStorage.setItem(RAIL_KEY' not in js
+    for event in ('mouseenter', 'mouseleave', 'focusin', 'focusout'):
+        assert f"sidebar.addEventListener('{event}'" in js
+    assert "window.matchMedia('(min-width: 901px) and (hover: hover) and (pointer: fine)')" in js
+    assert "e.key !== 'Escape'" in js and 'setNavOpen(false);' in js
+
+    desktop = css.split('@media (min-width: 901px) and (hover: hover) and (pointer: fine) {', 1)[1].split('\n' + '}' + '\n', 1)[0]
+    assert 'grid-template-columns: 76px minmax(0, 1fr);' in desktop
+    # 展開時以網格欄寬讓出空間，側欄不再浮出蓋住設定內容
+    assert '.panel-content-grid.is-sidebar-peek {\n    grid-template-columns: 280px minmax(0, 1fr);' in desktop
+    assert 'z-index' not in desktop and 'width: 280px;' not in desktop
+    assert "grid.classList.toggle('is-sidebar-peek', isPeek);" in js
+    assert 'overflow: hidden;' in desktop and 'opacity: 0;' in desktop
+
+    # 收合時名稱位置改顯示伺服器頭像（個人設定為使用者頭像、管理員設定為機器人頭像）
+    assert '<span class="sidebar-server-avatar" id="sidebar-server-avatar" aria-hidden="true"></span>' in html
+    assert "setSidebarAvatar(imageSrcOf('.card-server-icon', chip), currentGuildName);" in js
+    assert "setSidebarAvatar(imageSrcOf('.topbar-user-avatar'), '個人');" in js
+    assert "setSidebarAvatar(imageSrcOf('.topbar-logo'), '炙彗');" in js
+    mobile = css.split('/* 收起時隱藏完整分類清單', 1)[1].split('}', 1)[0]
+    assert '.panel-sidebar:not(.is-nav-open) .sidebar-nav {' + '\n' + '    display: none !important;' in mobile
