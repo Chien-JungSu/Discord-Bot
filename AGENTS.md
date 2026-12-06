@@ -256,6 +256,8 @@
    - 全站統一採用首頁的夜空視覺：深藍實色底 `#0e1320`、卡片 `#151b2b`＋`#252e42` 細邊框（不使用背景模糊）、標題用 justfont 粉圓（Huninn）、連結 `#8db4ff`、主要行動按鈕為琥珀色 `#f2a516`、標籤為 Discord 藍紫色塊，卡片以游標聚光（藍紫光暈＋淡藍亮邊）回應滑鼠。
    - 首頁以外的頁面一律在 `<body>` 加上 `site-night`、載入粉圓字體，並在各頁專屬樣式**之後**載入 `static/css/night.css`；新增頁面或新元件時以 `night.css` 的 `--night-*` 變數為準，不得再引入天藍色 `#38bdf8` 主色或玻璃擬態背景模糊。
    - **個人主頁（`templates/profile.html`）例外**：版面主題由使用者自訂，不套用 `night.css`。
+   - **控制面板按鈕**：`panel.css` 統一按鈕外觀——主要（`.btn.primary`、`.btn-save-setting`，含未儲存提示列）為 Discord 藍紫實心 `--panel-accent: #5865f2`、次要為深色細邊框、破壞性操作為紅框、二次確認最後一步為紅色實心、全伺服器批次操作為琥珀色外框；新增按鈕時沿用上述類別，不要再另寫光暈或 `!important` 配色。
+   - **控制面板圖示與側欄摺疊**：介面圖示一律使用 `templates/_panel_icons.html` 的 SVG（`uiIcon()`），不再使用 emoji。側欄分類在桌面（> 900px 且有滑鼠）平常為圖示軌道（名稱位置改顯示伺服器頭像），游標停留或鍵盤聚焦時展開並把設定內容推開（不重疊）、離開自動收回（不提供收合按鈕，觸控大螢幕維持完整側欄）；手機（≤ 900px）收成一列「目前分類」，展開後選好分類即自動收回。新增分類按鈕時沿用 `.nav-tab`／`.personal-subtab-btn`／`.owner-subtab-btn` 與 `.tab-icon` 結構，摺疊功能即自動支援。
    - 全站頂部導覽列、內容區與頁尾同寬（最寬 1040px）並左右切齊；頁尾一律引入 `templates/_site_footer.html`（放在 `</body>` 前，由 `common.css` 推到頁面最底端），不得在個別頁面另寫頁尾或覆寫導覽列寬度。
    - 頂部導航下拉選單中的「按鈕」與「超連結」必須擁有完全相同的內距、字體、圓角與 Hover 樣式，禁止出現預設瀏覽器邊框或灰色突兀區塊。
    - 首頁（`templates/index.html`）樣式集中於 `static/css/home.css`，變數限定在 `body.page-home` 範圍內；首頁不載入 `index.css`、`tailwind.output.css` 與 `night.css`。調整夜空配色時，`home.css` 與 `night.css` 的對應色票必須同步修改（`tools/test_panel.py` 會比對兩者）。
