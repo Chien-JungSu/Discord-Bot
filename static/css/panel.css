@@ -5945,3 +5945,282 @@ button.dropdown-item:focus-visible {
   width: 18px;
   height: 18px;
 }
+
+/* ==========================================================================
+   側欄分類摺疊
+   - 桌面（> 900px，有滑鼠）：側欄平常為圖示軌道，游標停留自動浮出展開、離開自動收回
+   - 手機（≤ 900px）：分類清單收成一列「目前分類」，點開才展開，選好後自動收回
+   ========================================================================== */
+.sidebar-header-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.sidebar-header-actions .btn-back-to-servers {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.sidebar-header-actions .btn-back-to-servers span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-server-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.sidebar-server-identity .sidebar-server-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sidebar-server-identity .active-server-id {
+  white-space: nowrap;
+}
+
+.sidebar-server-avatar {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #8db4ff 0%, #5865f2 100%);
+  color: #ffffff;
+  font-size: 0.9rem;
+  font-weight: 800;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.sidebar-server-avatar:empty {
+  display: none;
+}
+
+.sidebar-server-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.sidebar-nav-toggle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.sidebar-nav-toggle {
+  display: none;
+}
+
+/* 桌面且有滑鼠：側欄平常是 76px 圖示軌道，游標停留（或鍵盤聚焦）時展開成 280px，
+   設定內容同步讓出寬度（不重疊）；游標離開後自動收回。觸控大螢幕維持完整側欄。 */
+@media (min-width: 901px) and (hover: hover) and (pointer: fine) {
+  .panel-content-grid {
+    grid-template-columns: 76px minmax(0, 1fr);
+    transition: grid-template-columns 0.22s var(--motion-smooth, ease);
+  }
+
+  .panel-content-grid.is-sidebar-peek {
+    grid-template-columns: 280px minmax(0, 1fr);
+  }
+
+  .panel-sidebar,
+  .owner-mode .panel-sidebar {
+    position: sticky;
+    top: 84px;
+    width: auto;
+    max-width: none;
+    padding: 14px 10px;
+    border-radius: 20px;
+    overflow: hidden;
+  }
+
+  /* 伺服器頭像固定在軌道正中，收合時填補名稱的位置，展開時名稱與 ID 接在右側 */
+  .panel-sidebar .sidebar-server-identity {
+    padding-left: 8px;
+  }
+
+  .panel-sidebar .sidebar-header {
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+  }
+
+  .panel-sidebar .sidebar-header-actions {
+    margin-bottom: 10px;
+  }
+
+  /* 圖示固定在軌道正中（左內距 =（按鈕寬 − 圖示寬）÷ 2），展開時圖示位置不動，只有文字淡入 */
+  .panel-sidebar .btn-back-to-servers {
+    justify-content: flex-start;
+    gap: 10px;
+    min-height: 40px;
+    padding: 0 0 0 19px;
+    white-space: nowrap;
+  }
+
+  .panel-sidebar .btn-back-to-servers svg {
+    flex: 0 0 16px;
+  }
+
+  .panel-sidebar .nav-tab,
+  .panel-sidebar .sidebar-owner-nav .owner-subtab-btn,
+  .panel-sidebar .sidebar-personal-nav .personal-subtab-btn {
+    justify-content: flex-start;
+    gap: 12px;
+    min-height: 44px;
+    padding: 0 0 0 17px;
+    border-radius: 12px;
+    white-space: nowrap;
+  }
+
+  .panel-sidebar .sidebar-nav .tab-icon {
+    flex: 0 0 20px;
+  }
+
+  .panel-sidebar .sidebar-nav {
+    gap: 6px;
+  }
+
+  .panel-sidebar .sidebar-owner-group + .sidebar-owner-group {
+    padding-top: 8px;
+  }
+
+  .panel-sidebar .btn-back-to-servers span,
+  .panel-sidebar .sidebar-server-meta,
+  .panel-sidebar .sidebar-group-label,
+  .panel-sidebar :is(.nav-tab, .owner-subtab-btn, .personal-subtab-btn) > span:not(.tab-icon) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity 0.12s ease;
+  }
+
+  .panel-sidebar.is-peek .btn-back-to-servers span,
+  .panel-sidebar.is-peek .sidebar-server-meta,
+  .panel-sidebar.is-peek .sidebar-group-label,
+  .panel-sidebar.is-peek :is(.nav-tab, .owner-subtab-btn, .personal-subtab-btn) > span:not(.tab-icon) {
+    opacity: 1;
+    transition-delay: 0.08s;
+  }
+}
+
+@media (max-width: 900px) {
+  .sidebar-nav-toggle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 52px;
+    padding: 8px 12px;
+    border-radius: 14px;
+    border: 1px solid rgba(141, 180, 255, 0.45);
+    background: rgba(141, 180, 255, 0.1);
+    color: #ffffff;
+    font: inherit;
+    font-weight: 700;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .sidebar-nav-toggle[hidden] {
+    display: none;
+  }
+
+  .sidebar-nav-toggle .tab-icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+  }
+
+  .sidebar-nav-toggle-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.3;
+  }
+
+  .sidebar-nav-toggle-group {
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: rgba(148, 163, 184, 0.9);
+  }
+
+  .sidebar-nav-toggle-group:empty {
+    display: none;
+  }
+
+  .sidebar-nav-toggle-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sidebar-nav-toggle-hint {
+    flex: 0 0 auto;
+    font-size: 0.78rem;
+    color: #8db4ff;
+  }
+
+  .sidebar-nav-toggle-chevron {
+    flex: 0 0 auto;
+    margin: 0;
+    color: #8db4ff;
+    transition: transform 0.2s ease;
+  }
+
+  .panel-sidebar.is-nav-open .sidebar-nav-toggle {
+    margin-bottom: 10px;
+  }
+
+  .panel-sidebar.is-nav-open .sidebar-nav-toggle-chevron {
+    transform: rotate(180deg);
+  }
+
+  .panel-sidebar.is-nav-open .sidebar-nav-toggle-hint {
+    display: none;
+  }
+
+  /* 收起時隱藏完整分類清單（需壓過各模式的 display: flex/grid !important） */
+  .panel-sidebar:not(.is-nav-open) .sidebar-nav {
+    display: none !important;
+  }
+
+  .panel-sidebar .sidebar-header {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .panel-sidebar .sidebar-header-actions {
+    order: 2;
+    flex: 0 0 auto;
+    margin-bottom: 0;
+  }
+
+  .panel-sidebar .sidebar-server-identity {
+    order: 1;
+    flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-content-grid,
+  .panel-sidebar,
+  .panel-sidebar *,
+  .sidebar-nav-toggle-chevron {
+    transition: none !important;
+  }
+}

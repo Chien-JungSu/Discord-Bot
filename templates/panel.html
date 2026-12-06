@@ -192,19 +192,34 @@
       <!-- 主要設定工作區 -->
       <div class="panel-content-grid">
         <!-- 側邊欄導航 (Tabs) -->
-        <aside class="panel-sidebar">
+        <aside class="panel-sidebar" id="panel-sidebar">
           <div class="sidebar-header">
+            <div class="sidebar-header-actions">
             <button id="btn-back-to-servers" class="btn-back-to-servers" type="button" title="返回上層選單">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                 <path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/>
               </svg>
               <span>{% if panel_section in ('personal', 'owner') %}返回控制面板{% else %}返回伺服器選擇{% endif %}</span>
             </button>
-            <div class="sidebar-server-meta">
-              <span id="active-server-display" class="active-server-name">載入中...</span>
-              <span id="active-server-id-display" class="active-server-id">ID: --</span>
+            </div>
+            <div class="sidebar-server-identity">
+              <span class="sidebar-server-avatar" id="sidebar-server-avatar" aria-hidden="true"></span>
+              <div class="sidebar-server-meta">
+                <span id="active-server-display" class="active-server-name">載入中...</span>
+                <span id="active-server-id-display" class="active-server-id">ID: --</span>
+              </div>
             </div>
           </div>
+
+          <button id="btn-sidebar-nav-toggle" class="sidebar-nav-toggle" type="button" aria-expanded="false">
+            <span class="tab-icon" id="sidebar-nav-toggle-icon" aria-hidden="true"></span>
+            <span class="sidebar-nav-toggle-text">
+              <span class="sidebar-nav-toggle-group" id="sidebar-nav-toggle-group"></span>
+              <span class="sidebar-nav-toggle-label" id="sidebar-nav-toggle-label">設定分類</span>
+            </span>
+            <span class="sidebar-nav-toggle-hint">切換</span>
+            <svg class="ui-icon sidebar-nav-toggle-chevron" aria-hidden="true" focusable="false"><use href="#i-chevron-down"></use></svg>
+          </button>
 
         {% if guilds %}
         <nav class="sidebar-nav sidebar-server-nav" id="sidebar-server-nav" aria-label="伺服器設定分類">

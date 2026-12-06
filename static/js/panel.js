@@ -523,6 +523,22 @@
     }
   }
 
+  // 側欄頭像：伺服器設定顯示伺服器圖示（無圖示時顯示名稱前兩字），個人設定顯示使用者頭像，管理員設定顯示機器人頭像
+  const sidebarServerAvatar = document.getElementById('sidebar-server-avatar');
+  function setSidebarAvatar(src, fallbackText = '') {
+    if (!sidebarServerAvatar) return;
+    if (src) {
+      sidebarServerAvatar.innerHTML = `<img src="${escapeHtmlText(src)}" alt="" decoding="async" />`;
+    } else {
+      sidebarServerAvatar.textContent = String(fallbackText || '').slice(0, 2);
+    }
+  }
+
+  function imageSrcOf(selector, root = document) {
+    const img = root && root.querySelector ? root.querySelector(selector) : null;
+    return img && img.getAttribute ? (img.getAttribute('src') || '') : '';
+  }
+
   function setBackButtonLabel(labelText) {
     if (!btnBackToServers) return;
     const labelSpan = btnBackToServers.querySelector ? btnBackToServers.querySelector('span') : null;
@@ -686,6 +702,7 @@
 
     setBackButtonLabel('返回控制面板');
     setIconLabel(activeServerDisplay, 'crown', '炙彗JI器人 (管理員設定)');
+    setSidebarAvatar(imageSrcOf('.topbar-logo'), '炙彗');
     if (activeServerIdDisplay) activeServerIdDisplay.textContent = '系統管理專區';
 
     switchTab('tab-owner', { updateUrl: false });
@@ -710,6 +727,7 @@
 
     setBackButtonLabel('返回控制面板');
     setIconLabel(activeServerDisplay, 'user', '個人設定');
+    setSidebarAvatar(imageSrcOf('.topbar-user-avatar'), '個人');
     if (activeServerIdDisplay) activeServerIdDisplay.textContent = '個人檔案與音樂歌單';
 
     personalSubtabBtns.forEach((btn) => {
@@ -848,6 +866,7 @@
 
     if (activeServerDisplay) activeServerDisplay.textContent = currentGuildName;
     if (activeServerIdDisplay) activeServerIdDisplay.textContent = `ID: ${currentGuildId}`;
+    setSidebarAvatar(imageSrcOf('.card-server-icon', chip), currentGuildName);
 
     if (botInviteBanner) {
       botInviteBanner.style.display = botInGuild ? 'none' : 'flex';
@@ -7514,6 +7533,136 @@
       openPanelHome({ updateUrl: false, push: false });
     }
   }
+
+  // ---------- 側欄分類摺疊 ----------
+  // 桌面（> 900px 且有滑鼠）：側欄平常是圖示軌道，游標停留或鍵盤聚焦時浮出展開，離開後自動收回。
+  // 手機（≤ 900px）：分類清單預設收起，只顯示一列「目前分類」，點開才展開完整清單，選好後自動收回。
+  function initSidebarCollapse() {
+    if (typeof document.querySelector !== 'function') return;
+    const sidebar = document.getElementById('panel-sidebar');
+    if (!sidebar || !sidebar.classList) return;
+    const grid = document.querySelector('.panel-content-grid');
+
+    const navToggle = document.getElementById('btn-sidebar-nav-toggle');
+    const toggleIcon = document.getElementById('sidebar-nav-toggle-icon');
+    const toggleGroup = document.getElementById('sidebar-nav-toggle-group');
+    const toggleLabel = document.getElementById('sidebar-nav-toggle-label');
+    const NAV_BUTTON_SELECTOR = '.nav-tab, .personal-subtab-btn, .owner-subtab-btn';
+    const PEEK_OPEN_DELAY = 120;   // 游標掠過不誤觸展開
+    const PEEK_CLOSE_DELAY = 260;  // 游標短暫滑出不立刻收回
+    const peekMedia = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 901px) and (hover: hover) and (pointer: fine)')
+      : null;
+    let peekTimer = null;
+
+    const buttonLabel = (btn) => {
+      const span = btn && btn.querySelector ? btn.querySelector('span:not(.tab-icon)') : null;
+      return span ? String(span.textContent || '').trim() : '';
+    };
+
+    function setPeek(isOpen) {
+      clearTimeout(peekTimer);
+      peekTimer = null;
+      const isPeek = Boolean(isOpen && peekMedia && peekMedia.matches);
+      sidebar.classList.toggle('is-peek', isPeek);
+      if (grid) grid.classList.toggle('is-sidebar-peek', isPeek);
+    }
+
+    function schedulePeek(isOpen, delay) {
+      clearTimeout(peekTimer);
+      peekTimer = setTimeout(() => setPeek(isOpen), delay);
+    }
+
+    sidebar.addEventListener('mouseenter', () => schedulePeek(true, PEEK_OPEN_DELAY));
+    sidebar.addEventListener('mouseleave', () => schedulePeek(false, PEEK_CLOSE_DELAY));
+    sidebar.addEventListener('focusin', () => setPeek(true));
+    sidebar.addEventListener('focusout', (e) => {
+      const next = e ? e.relatedTarget : null;
+      if (next && typeof sidebar.contains === 'function' && sidebar.contains(next)) return;
+      if (typeof sidebar.matches === 'function' && sidebar.matches(':hover')) return;
+      setPeek(false);
+    });
+    if (peekMedia && typeof peekMedia.addEventListener === 'function') {
+      peekMedia.addEventListener('change', () => setPeek(false));
+    }
+
+    function currentNav() {
+      if (viewServerSettings && viewServerSettings.classList.contains('owner-mode')) {
+        return document.getElementById('sidebar-owner-nav');
+      }
+      if (viewServerSettings && viewServerSettings.classList.contains('personal-mode')) {
+        return document.getElementById('sidebar-personal-nav');
+      }
+      return document.getElementById('sidebar-server-nav');
+    }
+
+    function syncNavToggle() {
+      if (!navToggle) return;
+      const nav = currentNav();
+      navToggle.hidden = !nav;
+      if (!nav) return;
+      navToggle.setAttribute('aria-controls', nav.id);
+      const active = nav.querySelector('.nav-tab.active, .personal-subtab-btn.active, .owner-subtab-btn.active')
+        || nav.querySelector(NAV_BUTTON_SELECTOR);
+      if (!active) return;
+      const iconEl = active.querySelector('.tab-icon');
+      if (toggleIcon) toggleIcon.innerHTML = iconEl ? iconEl.innerHTML : '';
+      const group = active.closest ? active.closest('.sidebar-owner-group') : null;
+      const groupLabel = group ? group.querySelector('.sidebar-group-label') : null;
+      if (toggleGroup) toggleGroup.textContent = groupLabel ? String(groupLabel.textContent || '').trim() : '';
+      if (toggleLabel) toggleLabel.textContent = buttonLabel(active);
+    }
+
+    function setNavOpen(isOpen) {
+      sidebar.classList.toggle('is-nav-open', isOpen);
+      if (navToggle) {
+        navToggle.setAttribute('aria-expanded', String(isOpen));
+        navToggle.setAttribute('aria-label', `${isOpen ? '收起' : '展開'}設定分類，目前為 ${toggleLabel ? toggleLabel.textContent : ''}`);
+      }
+    }
+
+    if (navToggle) {
+      navToggle.addEventListener('click', () => setNavOpen(!sidebar.classList.contains('is-nav-open')));
+    }
+
+    // 點選分類後（各按鈕自己的處理先執行完）收回清單並更新目前分類
+    sidebar.addEventListener('click', (e) => {
+      const target = e && e.target && e.target.closest ? e.target.closest(NAV_BUTTON_SELECTOR) : null;
+      if (!target) return;
+      syncNavToggle();
+      setNavOpen(false);
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!sidebar.classList.contains('is-nav-open')) return;
+      if (e && e.target && typeof sidebar.contains === 'function' && sidebar.contains(e.target)) return;
+      setNavOpen(false);
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (!e || e.key !== 'Escape') return;
+      if (sidebar.classList.contains('is-peek')) setPeek(false);
+      if (!sidebar.classList.contains('is-nav-open')) return;
+      setNavOpen(false);
+      if (navToggle && typeof navToggle.focus === 'function') navToggle.focus();
+    });
+
+    // 分頁由網址、返回鍵或程式切換時也要同步目前分類；切換模式（伺服器／個人／管理員）一律收回清單
+    if (typeof MutationObserver === 'function') {
+      new MutationObserver(syncNavToggle).observe(sidebar, { subtree: true, attributes: true, attributeFilter: ['class'] });
+      if (viewServerSettings) {
+        new MutationObserver(() => {
+          setNavOpen(false);
+          syncNavToggle();
+        }).observe(viewServerSettings, { attributes: true, attributeFilter: ['class'] });
+      }
+    }
+
+    syncNavToggle();
+    setNavOpen(false);
+  }
+
+  initSidebarCollapse();
 
   // ---------- 初始化動作 ----------
   document.addEventListener('DOMContentLoaded', () => {
