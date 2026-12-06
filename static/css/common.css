@@ -399,6 +399,14 @@ body:has(> .site-footer) {
   flex-direction: column;
 }
 
+/* 直向 flex 中 margin: 0 auto 會讓 main 改用內容寬度（fit-content），
+   長段落會把 main 撐得比手機螢幕還寬，造成頁面異常放大且無法縮回；
+   明確指定 width: 100% 讓 main 回到容器寬度，再由 max-width 限制上限 */
+body:has(> .site-footer) > main {
+  width: 100%;
+  min-width: 0;
+}
+
 .site-footer {
   width: 100%;
   max-width: 1040px;
